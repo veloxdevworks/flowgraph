@@ -101,6 +101,21 @@ const MIGRATION_V7 = `
 ALTER TABLE checkpoints ADD COLUMN fg_channel_versions TEXT;
 `;
 
+const CHECKPOINT_MIGRATIONS = [
+  { version: 1, sql: MIGRATION_V1 },
+  { version: 2, sql: MIGRATION_V2 },
+  { version: 3, sql: MIGRATION_V3 },
+  { version: 4, sql: MIGRATION_V4 },
+  { version: 5, sql: MIGRATION_V5 },
+  { version: 6, sql: MIGRATION_V6 },
+
+  { version: 7, sql: MIGRATION_V7 },
+  { version: 8, sql: CHUNK_MIGRATION },
+];
+
+/** Highest checkpoint schema this package can read and migrate to. */
+export const SQLITE_CHECKPOINT_SCHEMA_VERSION = CHECKPOINT_MIGRATIONS.at(-1)!.version;
+
 interface IdRow {
   checkpoint_id: string;
 }
@@ -158,18 +173,8 @@ export function migrateSqliteCheckpointRetention(db: SqliteDatabase): number {
       asRow<{ v: number | null }>(
         db.prepare(`SELECT MAX(version) AS v FROM fg_schema_migrations WHERE component = 'checkpoint'`).get(),
       )?.v ?? 0;
-    const steps = [
-      { version: 1, sql: MIGRATION_V1 },
-      { version: 2, sql: MIGRATION_V2 },
-      { version: 3, sql: MIGRATION_V3 },
-      { version: 4, sql: MIGRATION_V4 },
-      { version: 5, sql: MIGRATION_V5 },
-      { version: 6, sql: MIGRATION_V6 },
-
-      { version: 7, sql: MIGRATION_V7 },
-      { version: 8, sql: CHUNK_MIGRATION },
-    ];
-    const latest = steps[steps.length - 1]?.version ?? 0;
+    const steps = CHECKPOINT_MIGRATIONS;
+    const latest = SQLITE_CHECKPOINT_SCHEMA_VERSION;
     if (current > latest) {
       throw new Error(
         `${db.name}: checkpoint schema version ${current} is newer than this flowgraph supports (${latest}); upgrade flowgraph`,

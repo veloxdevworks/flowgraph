@@ -130,6 +130,7 @@ export async function openSqliteBackend(pathOrOptions: string | SqliteBackendOpt
 export { SqliteSaver };
 export {
   FG_CHECKPOINT_TYPE,
+  SQLITE_CHECKPOINT_SCHEMA_VERSION,
   FlowgraphSqliteSaver,
   type FlowgraphSqliteSaverOptions,
   migrateSqliteCheckpointRetention,
