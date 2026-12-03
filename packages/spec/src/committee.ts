@@ -119,16 +119,20 @@ export function createCommitteeGraph(input: CommitteeConfig): GraphSpec {
       : `[${rosterRef(seat)}]`),
     with: {
       mode: "rules", match: "allMatches",
-      routes: members.map(s => ({
-        name: s.id, when: expr(`len(input.${s.id}) > 0`), to: s.id,
-      })),
+      routes: [
+        ...members.map(s => ({ name: s.id, when: expr(`len(input.${s.id}) > 0`), to: s.id })),
+        { default: true, to: "empty-panel" },
+      ],
       output: { map: {
-        selectedIds: "{{ result }}",
+        selectedIds: "{{ result == 'empty-panel' ? [] : result }}",
         panel: expr(`{ members: ${collected}, supervisor: config.vars.committee.supervisor, reason: ${reason} }`),
         // A loop, checkpoint continuation or new input must start with fresh responses.
         ...Object.fromEntries(members.map(s => [replyChannel(s), "{{ null }}"])),
       } },
     },
+  }, {
+    id: "empty-panel", type: "fail", name: "Empty panel",
+    with: { reason: "Committee dispatch selected no members." },
   });
   for (const seat of members) {
     const ref = rosterRef(seat);

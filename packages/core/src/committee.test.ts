@@ -110,6 +110,22 @@ describe("Committee subgraph preset", () => {
     }
   });
 
+  it("reports an empty panel when an edited dispatch has no eligible members", async () => {
+    const spec = createCommitteeGraph(config);
+    expect(validateSpec(spec).map(diagnostic => diagnostic.code)).not.toContain("ROUTER_NO_DEFAULT");
+    const dispatch = spec.nodes.find(node => node.id === "dispatch")!;
+    dispatch.input = Object.fromEntries(Object.keys(dispatch.input!).map(id => [id, []]));
+    const calls: string[] = [];
+    const provider = createScriptedProvider("test", req => {
+      calls.push(req.model!);
+      return { output: {}, stopReason: "done" };
+    });
+    const graph = await compileGraph(spec, { providers: [provider] });
+    const run = await graph.run({ input: {} });
+    expect(run.error?.message).toContain("Committee dispatch selected no members");
+    expect(calls).toEqual([]);
+  });
+
   it("rejects a supervisor choice outside the eligible unpinned seats before dispatch", async () => {
     const calls: string[] = [];
     const provider = createScriptedProvider("test", (req) => {
