@@ -184,3 +184,5 @@ export type {
 } from "./hitl-merge.js";
 
 export { diagnosticsFromZodIssues, editDistance, suggestKey } from "./zod-diagnostics.js";
+
+export { createCommitteeGraph, readCommitteeConfig, type CommitteeConfig, type CommitteeMember } from "./committee.js";

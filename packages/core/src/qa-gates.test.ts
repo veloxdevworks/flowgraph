@@ -154,9 +154,11 @@ describe("PLAT-319: independent gate deadlines", () => {
 });
 
 describe("PLAT-329: ask_human choices", () => {
-  async function compiled() {
+  async function compiled(args: Record<string, unknown> = {
+    question: "color?", choices: ["red", "blue"], justification: "The palette depends on the brand color.",
+  }) {
     const provider = createScriptedProvider("qa-human", async (_req, ctx) => ({
-      output: await ctx.invokeTool("ask_human", { question: "color?", choices: ["red", "blue"] }),
+      output: await ctx.invokeTool("ask_human", args),
       stopReason: "done",
     }));
     return compileGraph(
@@ -177,12 +179,21 @@ describe("PLAT-329: ask_human choices", () => {
       { providers: [provider] },
     );
   }
+  it.each([undefined, "   "])("returns a recoverable tool error before asking without a justification (%s)", async justification => {
+    const g = await compiled({ question: "color?", justification });
+    const result = await g.run({ threadId: "missing-reason" });
+    expect(result.status).toBe("completed");
+    expect(result.state.answer).toMatchObject({ isError: true, error: { message: expect.stringContaining("justification") } });
+  });
   it("rejects invalid choices with a new prompt and can accept a later valid choice", async () => {
     const g = await compiled();
     await g.run({ threadId: "choice" });
     const invalid = await g.resume({ threadId: "choice", resume: "purple" });
     expect(invalid.status).toBe("interrupted");
-    expect(JSON.stringify(invalid.interrupts)).toContain("validationError");
+    expect(invalid.interrupts?.[0]).toMatchObject({
+      validationError: expect.any(String),
+      payload: { data: { justification: "The palette depends on the brand color.", __nodeId: "ask" } },
+    });
     const result = await g.resume({ threadId: "choice", resume: "blue" });
     expect(result.status).toBe("completed");
     expect(result.state.answer).toEqual({ answer: "blue" });

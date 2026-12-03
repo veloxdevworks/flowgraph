@@ -10,14 +10,15 @@ import { AgentWithSchema } from "@flowgraph/spec";
 import { renderDeep, stringifyRendered } from "@flowgraph/expr";
 import { defineNode, type CompiledNode, type BuildContext, type NodeResult } from "../registry.js";
 import type { NodeRunContext } from "../context.js";
-import { providerFor, providerNamesFor } from "../providers/registry.js";
+import { getTool, providerFor, providerNamesFor } from "../providers/registry.js";
 import { modelRequest } from "../providers/model-choice.js";
 import { normalizeTools, expandSkillTools, mergeTools, type ToolRef, type ToolWiring } from "../providers/tools.js";
 import { expandMcpTools, requireMcpHub } from "../mcp/expand.js";
 import type { AgentRequest, ProviderRunContext, TokenUsage } from "../providers/types.js";
+import { askHuman, askHumanTool, legacyAskHuman } from "../providers/ask-human.js";
 import { checkToolCall, reportToolResult } from "../providers/governance.js";
 import { loadResolvedAgent } from "./agent-runner.js";
-import { assertAgentRefAllowed, nodePolicyOf } from "../node-policy.js";
+import { assertAgentRefAllowed, assertToolAllowed, nodePolicyOf } from "../node-policy.js";
 import { applyOutput } from "./output.js";
 import { createLegacyWriteCursor, LEGACY_TOOL_SCOPE, type LegacyToolScope } from "../memory/handle.js";
 import { MEMORY_RUNTIME, type MemoryRuntime } from "../memory/runtime.js";
@@ -166,10 +167,25 @@ export const agentNode = defineNode<Config>({
         const replayStore = runScope?.replay ?? new ReplayStore();
         const cacheKey = replayNodeKey(runScope?.path ?? [], ctx.nodeId);
         await bindNodeReplay(ctx,cacheKey);
-        const requestIdentity=toolArgsHash({provider:providerName,request:req});
-        const savedIdentity=replayStore.get(cacheKey,"agent:request");
-        if(savedIdentity!==undefined&&savedIdentity!==requestIdentity)throw new ReplayMismatchError(`Agent "${ctx.nodeId}" request changed while recovering completed steps; fork into a new execution instead of reusing incompatible results`);
-        replayStore.set(cacheKey,"agent:request",requestIdentity);
+        let requestIdentity = toolArgsHash({ provider: providerName, request: req });
+        const savedIdentity = replayStore.get(cacheKey, "agent:request");
+        if (savedIdentity !== undefined && savedIdentity !== requestIdentity) {
+          // Finish an in-flight request with the exact tool contract that raised its interrupt.
+          const legacyTools = specs.map(tool => tool.kind === "function" && tool.ref === "ask_human"
+            ? { ...tool, ...legacyAskHuman }
+            : tool);
+          const legacyIdentity = toolArgsHash({ provider: providerName, request: { ...req, tools: legacyTools } });
+          if (savedIdentity !== legacyIdentity || getTool("ask_human") !== askHumanTool) {
+            throw new ReplayMismatchError(`Agent "${ctx.nodeId}" request changed while recovering completed steps; fork into a new execution instead of reusing incompatible results`);
+          }
+          req.tools = legacyTools;
+          requestIdentity = legacyIdentity;
+          executors.set("ask_human", async (args, toolCtx) => {
+            assertToolAllowed(nodePolicyOf(toolCtx), "ask_human", 'agent tool "ask_human"');
+            return askHuman(args, toolCtx, true);
+          });
+        }
+        replayStore.set(cacheKey, "agent:request", requestIdentity);
         await replayStore.flush(cacheKey);
         let toolSeq = 0;
         // Older builds counted every tool write on the outermost agent's

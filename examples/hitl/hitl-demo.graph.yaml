@@ -44,8 +44,9 @@ nodes:
     when: "{{ state.approval.approved }}"
     with:
       system: >
-        You help complete tasks. If anything is ambiguous, use ask_human once
-        before answering.
+        Check the task for the information you need. If a missing detail would
+        change your answer, use ask_human once and explain how the answer
+        will affect the summary.
       prompt: "{{ state.task }}"
       tools:
         - function: ask_human
