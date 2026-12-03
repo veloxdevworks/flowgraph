@@ -33,9 +33,14 @@ export const mockProvider: ProviderAdapter = defineProvider({
     const maxSteps = req.maxSteps ?? req.tools.length;
     for (const tool of req.tools.slice(0, maxSteps)) {
       ctx.emit("tool.call", { tool: tool.name });
-      const result = await ctx.invokeTool(tool.name, { prompt: req.prompt });
+      const needsJustification = tool.kind === "function" && tool.ref === "ask_human" &&
+        Array.isArray(tool.schema?.required) && tool.schema.required.includes("justification");
+      const args = needsJustification
+        ? { question: req.prompt, justification: "The mock agent uses the operator’s answer to complete this step." }
+        : { prompt: req.prompt };
+      const result = await ctx.invokeTool(tool.name, args);
       ctx.emit("tool.result", { tool: tool.name, result });
-      steps.push({ type: "tool_call", tool: tool.name, args: { prompt: req.prompt }, result });
+      steps.push({ type: "tool_call", tool: tool.name, args, result });
       toolResults[tool.name] = result;
     }
 

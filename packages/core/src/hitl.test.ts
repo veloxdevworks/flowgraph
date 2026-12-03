@@ -1,6 +1,9 @@
 import { describe, it, expect } from "vitest";
 import { compileGraph } from "./compiler.js";
 import { mockProvider } from "./providers/index.js";
+import { registerTool } from "./providers/registry.js";
+import { askHuman, askHumanTool, legacyAskHuman } from "./providers/ask-human.js";
+import type { FlowgraphEvent } from "./events.js";
 import type { GraphSpec } from "@flowgraph/spec";
 
 function hitlGraph(
@@ -417,8 +420,8 @@ describe("parallel HITL interrupts", () => {
 });
 
 describe("ask_human tool", () => {
-  it("interrupts with kind question and resumes with an answer", async () => {
-    const spec = {
+  function questionGraph(): GraphSpec {
+    return {
       apiVersion: "flowgraph/v1",
       kind: "Graph",
       metadata: { name: "ask-human" },
@@ -441,11 +444,22 @@ describe("ask_human tool", () => {
       ],
       runtime: { checkpoint: { enabled: true, backend: "memory" } },
     } as unknown as GraphSpec;
+  }
 
-    const compiled = await compileGraph(spec, { providers: [mockProvider] });
+  it("retains the justification in the interrupt, checkpoint and run event", async () => {
+    const events: FlowgraphEvent[] = [];
+    const compiled = await compileGraph(questionGraph(), {
+      providers: [mockProvider], sinks: [event => { events.push(event); }],
+    });
     const r1 = await compiled.run({ threadId: "ask-t1", onInterrupt: "fail" });
     expect(r1.status).toBe("interrupted");
-    expect(r1.interrupts?.[0]?.kind).toBe("question");
+    const interrupt = {
+      kind: "question", reason: "Need clarification",
+      payload: { data: { justification: expect.any(String), __nodeId: "agent" } },
+    };
+    expect(r1.interrupts?.[0]).toMatchObject(interrupt);
+    expect((await compiled.getState("ask-t1"))?.interrupts?.[0]).toMatchObject(interrupt);
+    expect(events.find(event => event.type === "interrupt.raised")?.data).toMatchObject({ interrupts: [interrupt] });
 
     const r2 = await compiled.resume({
       threadId: "ask-t1",
@@ -455,6 +469,23 @@ describe("ask_human tool", () => {
     expect(r2.status).toBe("completed");
     const out = r2.state["answer"] as { toolResults: Record<string, { answer: string }> };
     expect(out.toolResults["ask_human"]?.answer).toBe("use option B");
+  });
+
+  it("resumes an agent paused with the previous ask_human tool contract", async () => {
+    const compiled = await compileGraph(questionGraph(), { providers: [mockProvider] });
+    registerTool({ name: "ask_human", ...legacyAskHuman, handler: (args, ctx) => askHuman(args, ctx, true) });
+    try {
+      const raised = await compiled.run({ threadId: "legacy-ask" });
+      expect(raised.status).toBe("interrupted");
+      expect(raised.interrupts?.[0]?.payload).toMatchObject({ data: { question: "Need clarification" } });
+      expect(raised.interrupts?.[0]?.payload).not.toHaveProperty("data.justification");
+    } finally {
+      registerTool(askHumanTool);
+    }
+
+    const result = await compiled.resume({ threadId: "legacy-ask", resume: { answer: "desktop" } });
+    expect(result.status).toBe("completed");
+    expect(result.state["answer"]).toMatchObject({ toolResults: { ask_human: { answer: "desktop" } } });
   });
 
   it("form mode validates resume against JSON Schema", async () => {

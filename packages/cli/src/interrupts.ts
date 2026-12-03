@@ -98,6 +98,15 @@ function interruptData(it: InterruptInfo): Record<string, unknown> | undefined {
   return data as Record<string, unknown>;
 }
 
+/** The human-facing question, including agent-supplied context when present. */
+export function formatInterruptReason(it: InterruptInfo, fallback = it.id): string {
+  const reason = it.reason ?? fallback;
+  const justification = interruptData(it)?.["justification"];
+  return typeof justification === "string" && justification.trim()
+    ? `${reason}\nWhy I’m asking\n${justification}`
+    : reason;
+}
+
 /** Prompt text shown before collecting an interrupt answer. */
 export function formatInterruptPrompt(it: InterruptInfo): string {
   const body = formatInterruptBody(it);
@@ -121,7 +130,7 @@ function selectHint(data: Record<string, unknown> | undefined, key: string): str
 
 function formatInterruptBody(it: InterruptInfo): string {
   const kind = it.kind ?? "approval";
-  const reason = it.reason ?? it.id;
+  const reason = formatInterruptReason(it);
   const data = interruptData(it);
 
   if (kind === "question") {

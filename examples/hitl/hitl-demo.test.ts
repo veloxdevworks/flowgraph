@@ -8,7 +8,10 @@ const graphPath = path.join(__dirname, "hitl-demo.graph.yaml");
 
 const mainProvider = createScriptedProvider("main", async (req, ctx) => {
   if (req.tools.some((t) => t.name === "ask_human") && req.prompt.includes("quarterly")) {
-    await ctx.invokeTool("ask_human", { question: "What aspect should I focus on?" });
+    await ctx.invokeTool("ask_human", {
+      question: "What aspect should I focus on?",
+      justification: "The task names the quarterly report but gives no audience or priority. Your answer determines which metrics I highlight.",
+    });
     return {
       output: { text: "Clarified focus area." },
       stopReason: "done",
@@ -44,6 +47,9 @@ describe("hitl-demo example", () => {
     });
     expect(second.status).toBe("interrupted");
     expect(second.interrupts?.[0]?.kind).toBe("question");
+    expect(second.interrupts?.[0]?.payload).toMatchObject({
+      data: { justification: expect.stringContaining("which metrics I highlight") },
+    });
 
     const done = await graph.resume({
       threadId: "hitl-ex-1",
