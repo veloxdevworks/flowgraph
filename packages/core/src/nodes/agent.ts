@@ -14,7 +14,7 @@ import { getTool, providerFor, providerNamesFor } from "../providers/registry.js
 import { modelRequest } from "../providers/model-choice.js";
 import { normalizeTools, expandSkillTools, mergeTools, type ToolRef, type ToolWiring } from "../providers/tools.js";
 import { expandMcpTools, requireMcpHub } from "../mcp/expand.js";
-import type { AgentRequest, ProviderRunContext, TokenUsage } from "../providers/types.js";
+import { unsupportedThinking, type AgentRequest, type ProviderRunContext, type TokenUsage } from "../providers/types.js";
 import { askHuman, askHumanTool, legacyAskHuman } from "../providers/ask-human.js";
 import { checkToolCall, reportToolResult } from "../providers/governance.js";
 import { loadResolvedAgent } from "./agent-runner.js";
@@ -151,9 +151,18 @@ export const agentNode = defineNode<Config>({
           ...modelRequest(nodeModel, providerName, ctx.config.defaults),
           maxSteps: config.maxSteps,
           maxTokens: config.maxTokens,
+          ...(config.thinking ? { thinking: config.thinking } : {}),
           permission: config.permission ?? ctx.config.permission ?? "auto",
           streaming: config.streaming,
         };
+
+        const unsupported = unsupportedThinking(req.thinking, provider.capabilities);
+        if (unsupported.length > 0) {
+          throw Object.assign(
+            new Error(`agent node "${String(nodeSpec["id"])}": provider "${providerName}" does not support with.thinking.${unsupported.join(", with.thinking.")}`),
+            { code: "PROVIDER_THINKING_UNSUPPORTED", retryable: false },
+          );
+        }
 
         const governance = {
           node: ctx,

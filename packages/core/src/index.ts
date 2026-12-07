@@ -303,6 +303,9 @@ export {
 } from "./providers/index.js";
 export { effectiveModel, modelRequest } from "./providers/model-choice.js";
 export type { ModelSource } from "./providers/model-choice.js";
+export { agentOutputProblem, validateAgentOutput } from "./runtime/agent-output.js";
+export { loadImageAttachments, type LoadedImage } from "./providers/images.js";
+export { DEFAULT_IMAGE_TOKENS, unsupportedThinking, type AgentThinking } from "./providers/types.js";
 export type {
   ProviderAdapter,
   ProviderPlugin,
@@ -362,10 +365,16 @@ export {
   agentNode,
   intelligentNode,
   subgraphNode,
+  spawnNode,
+  awaitNode,
   mapNode,
   mcpNode,
   hitlNode,
 } from "./nodes/index.js";
+
+// Background child runs (spawn / await)
+export { spawnAwaitDiagnostics, type SpawnHandle, type SpawnRecord } from "./nodes/spawn.js";
+export { backgroundRun, cancelBackgroundRun, type BackgroundRun } from "./runtime/background-runs.js";
 
 // Shared node & runtime helpers for node packages
 export {

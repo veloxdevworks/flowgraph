@@ -47,9 +47,111 @@ export interface MapTask {
   count: number;
 }
 
-export function mapSyntheticIds(mapId: string): { workerId: string; joinId: string } {
+export function mapSyntheticIds(mapId: string): { workerId: string; joinId: string; waveId: string } {
   const safe = mapId.replace(/[^a-zA-Z0-9_-]/g, "_");
-  return { workerId: `mapw_${safe}`, joinId: `mapj_${safe}` };
+  return { workerId: `mapw_${safe}`, joinId: `mapj_${safe}`, waveId: `mapd_${safe}` };
+}
+
+/**
+ * The dependency plan a `dependsOn` map keeps in its collection bag, so later
+ * waves send the items and memo generation the map started with even if state
+ * changed in between.
+ */
+export interface MapPlan {
+  over: unknown[];
+  deps: number[][];
+  memoGeneration?: number;
+}
+
+const planError = (code: string, message: string) => Object.assign(new Error(message), { code, retryable: false });
+
+/**
+ * Resolve each item's `dependsOn` to item indexes and reject a plan that could
+ * never finish, before any item starts. Numbers are indexes; strings are ids
+ * rendered by `with.id`.
+ */
+export function planMapDependencies(
+  mapId: string,
+  config: Config,
+  over: unknown[],
+  scope: Record<string, unknown>,
+): number[][] {
+  const at = (index: number) => ({ ...scope, [config.as]: over[index], index });
+  const ids = new Map<string, number>();
+  if (config.id !== undefined) {
+    over.forEach((_, index) => {
+      const id = renderDeep(config.id, at(index));
+      if (typeof id !== "string" || !id) {
+        throw planError("MAP_ITEM_ID_INVALID", `map "${mapId}": item ${index} id rendered ${JSON.stringify(id) ?? "undefined"}; with.id must render a non-empty string.`);
+      }
+      const prior = ids.get(id);
+      if (prior !== undefined) {
+        throw planError("MAP_ITEM_ID_DUPLICATE", `map "${mapId}": items ${prior} and ${index} both have id "${id}"; dependsOn needs unique ids.`);
+      }
+      ids.set(id, index);
+    });
+  }
+  const label = (index: number) => {
+    const id = [...ids].find(([, i]) => i === index)?.[0];
+    return id === undefined ? `item ${index}` : `item ${index} ("${id}")`;
+  };
+  const deps = over.map((_, index) => {
+    const raw = renderDeep(config.dependsOn, at(index));
+    const values = raw == null || raw === "" ? [] : Array.isArray(raw) ? raw : [raw];
+    const out = new Set<number>();
+    for (const value of values) {
+      let dep: number | undefined;
+      if (typeof value === "number" && Number.isInteger(value)) {
+        if (value < 0 || value >= over.length) {
+          throw planError("MAP_DEPENDENCY_UNKNOWN", `map "${mapId}": ${label(index)} depends on index ${value}, but "over" has ${over.length} items.`);
+        }
+        dep = value;
+      } else if (typeof value === "string" && value) {
+        dep = ids.get(value);
+        if (dep === undefined) {
+          throw planError("MAP_DEPENDENCY_UNKNOWN", config.id === undefined
+            ? `map "${mapId}": ${label(index)} depends on "${value}", but ids need with.id; without it dependsOn takes item indexes.`
+            : `map "${mapId}": ${label(index)} depends on "${value}", which is not the id of any item.`);
+        }
+      } else {
+        throw planError("MAP_DEPENDENCY_UNKNOWN", `map "${mapId}": ${label(index)} dependsOn rendered ${JSON.stringify(value) ?? "undefined"}; use an item id (string) or index (integer).`);
+      }
+      if (dep === index) throw planError("MAP_DEPENDENCY_CYCLE", `map "${mapId}": ${label(index)} depends on itself.`);
+      out.add(dep);
+    }
+    return [...out].sort((a, b) => a - b);
+  });
+  // Kahn: whatever never becomes ready sits on or behind a cycle.
+  const remaining = new Map(deps.map((d, i) => [i, d.length]));
+  const ready = deps.flatMap((d, i) => (d.length ? [] : [i]));
+  const dependents = over.map(() => [] as number[]);
+  deps.forEach((d, i) => d.forEach((dep) => dependents[dep]!.push(i)));
+  while (ready.length) {
+    const done = ready.pop()!;
+    remaining.delete(done);
+    for (const next of dependents[done]!) {
+      const left = remaining.get(next)! - 1;
+      remaining.set(next, left);
+      if (left === 0) ready.push(next);
+    }
+  }
+  if (remaining.size) {
+    // Walk unfinished dependencies from a blocked item until one repeats: that is a cycle.
+    const path: number[] = [];
+    let current = remaining.keys().next().value!;
+    while (!path.includes(current)) {
+      path.push(current);
+      current = deps[current]!.find((dep) => remaining.has(dep))!;
+    }
+    const cycle = [...path.slice(path.indexOf(current)), current].map(label);
+    throw planError("MAP_DEPENDENCY_CYCLE", `map "${mapId}": dependency cycle ${cycle.join(" -> ")} (each waits on the next).`);
+  }
+  return deps;
+}
+
+/** Items not yet sent whose dependencies all finished; items behind a failed one never become ready. */
+export function readyMapItems(deps: number[][], sent: ReadonlySet<number>, finished: ReadonlySet<number>): number[] {
+  return deps.flatMap((d, i) => (!sent.has(i) && d.every((dep) => finished.has(dep)) ? [i] : []));
 }
 
 /** Run the inner node for one mapped item. */

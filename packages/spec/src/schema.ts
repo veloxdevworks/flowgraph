@@ -517,6 +517,20 @@ const AgentImageSourceSchema = z.union([
   }),
 ]);
 
+/**
+ * Per-node reasoning control. Each field maps onto one SDK option on the
+ * pinned adapters; a provider that cannot honor a field fails validation and
+ * the node, rather than ignoring it.
+ */
+export const AgentThinkingSchema = z
+  .object({
+    /** Claude: SDK `maxThinkingTokens`. 0 turns extended thinking off. */
+    budgetTokens: z.number().int().min(0).optional(),
+    /** Cursor: model parameters (`model.params`), ids and values from `Cursor.models.list()`. */
+    modelParams: z.record(z.string().min(1), z.string().min(1)).optional(),
+  })
+  .strict();
+
 export const AgentWithSchema = BaseWithSchema.extend({
   streaming: z.boolean().optional(),
   /** Reference to a reusable agent definition (AGENT.md), resolved at run time. */
@@ -544,6 +558,8 @@ export const AgentWithSchema = BaseWithSchema.extend({
   memory: AgentMemorySchema.optional(),
   /** Context budget and history management (see AgentContextSchema). */
   context: AgentContextSchema.optional(),
+  /** Reasoning control; overrides the provider's `thinking` field by field. */
+  thinking: AgentThinkingSchema.optional(),
 }).strict();
 
 // skill node
@@ -892,6 +908,32 @@ export const SubgraphWithSchema = BaseWithSchema.extend({
   }
 });
 
+// spawn node — start a child graph on its own thread and continue without waiting
+export const SpawnWithSchema = BaseWithSchema.extend({
+  stateMap: z
+    .object({
+      in: z
+        .record(z.string())
+        .optional()
+        .describe("Child channel ← parent channel or {{ }} expression"),
+    })
+    .strict()
+    .optional()
+    .describe("How parent state seeds the child, as for subgraph. Results come back through an await node"),
+}).strict();
+
+// await node — wait for a spawned child run and take its result
+export const AwaitWithSchema = BaseWithSchema.extend({
+  spawn: z
+    .string()
+    .regex(/^[a-zA-Z][a-zA-Z0-9_-]*$/, "spawn must be the id of a spawn node in this graph")
+    .describe("Id of the spawn node whose child run this node waits for"),
+  cancel: z
+    .boolean()
+    .optional()
+    .describe("Stop the child run instead of waiting for it; the result is { childThreadId, cancelled: true }"),
+}).strict();
+
 /** Names a template already binds, so a map item cannot take them. */
 const MAP_RESERVED_BINDINGS: ReadonlySet<string> = new Set([
   "index", "state", "input", "config", "run", "secret", "secrets", "issues", "memory", "result",
@@ -914,6 +956,16 @@ export const MapWithSchema = z.object({
     .default("item")
     .describe("Name the current item is bound to in the node body: {{ <as> }}. {{ index }} is its position."),
   concurrency: z.number().int().positive().optional().default(5),
+  id: z
+    .string()
+    .refine((s) => s.includes("{{"), { message: "id must be a template, such as {{ item.name }}: a constant would give every item the same id" })
+    .optional()
+    .describe("Per-item id that dependsOn strings name, such as {{ item.name }}; must render a unique non-empty string"),
+  dependsOn: z
+    .string()
+    .refine((s) => s.includes("{{"), { message: "dependsOn must be a template, such as {{ item.after }}: it is rendered once per item" })
+    .optional()
+    .describe("Per-item template rendering the items this item waits for: an id (string, needs with.id) or index (integer), an array of them, or null"),
   node: z
     .lazy((): typeof MapBodyNodeSchema => MapBodyNodeSchema)
     .describe("The node run once per item: a node spec whose id is optional"),
@@ -1315,13 +1367,27 @@ export const ClaudePermissionModeSchema = z.enum([
   "dontAsk",
 ]);
 
+/**
+ * The only keys `providers.<claude|cursor>.options` may carry. Everything the
+ * adapters read is a typed field; the bag is not forwarded to the SDK, so keys
+ * such as `apiKey` or `permissionMode` cannot be smuggled in through it.
+ */
+const AgentProviderOptionsSchema = z
+  .object({
+    /** Model ids this provider accepts (checked by `flowgraph validate`). */
+    models: z.array(z.string().min(1)).optional(),
+  })
+  .strict();
+
 export const ClaudeProviderConfigSchema = z.object({
   kind: z.literal("claude"),
   model: z.string().optional(),
   permissionMode: ClaudePermissionModeSchema.optional(),
   cwd: z.string().optional(),
   apiKeyEnv: z.string().optional(),
-  options: z.record(z.unknown()).optional(),
+  /** Default reasoning control for this provider's nodes; `with.thinking` overrides it. */
+  thinking: AgentThinkingSchema.pick({ budgetTokens: true }).strict().optional(),
+  options: AgentProviderOptionsSchema.optional(),
 });
 
 export const CursorRuntimeSchema = z.enum(["local", "cloud"]);
@@ -1331,7 +1397,11 @@ export const CursorProviderConfigSchema = z.object({
   model: z.string().optional(),
   runtime: CursorRuntimeSchema.optional(),
   apiKeyEnv: z.string().optional(),
-  options: z.record(z.unknown()).optional(),
+  /** Default reasoning control for this provider's nodes; `with.thinking` overrides it. */
+  thinking: AgentThinkingSchema.pick({ modelParams: true }).strict().optional(),
+  /** Follow-up turns spent repairing output that fails `with.schema` (0–2, default 2). */
+  outputRepairs: z.number().int().min(0).max(2).optional(),
+  options: AgentProviderOptionsSchema.optional(),
 });
 
 export const CliVendorSchema = z.enum(["claude", "cursor", "codex", "grok"]);
@@ -1585,7 +1655,7 @@ export const RuntimeSchema = z.object({
   retry: RetrySchema.optional(),
   timeoutDefault: DurationSchema.optional(),
   concurrency: z.number().int().positive().optional(),
-  /** Max LangGraph supersteps before abort (graph-level loops). Default: 25. */
+  /** Max LangGraph supersteps per invocation (graph-level loops). Default: 1000 (applied in `buildInvokeConfig`, packages/core/src/compiler.ts). Resume starts a new counter. */
   recursionLimit: z.number().int().positive().optional(),
   budget: z
     .object({

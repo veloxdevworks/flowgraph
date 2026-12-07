@@ -83,7 +83,7 @@ hitl node "intake" form: does not match schema: / must have required property 't
 agent node "triage" output: output does not match schema: /decision must be equal to one of the allowed values: "approve", "reject"
 ```
 
-`@flowgraph/spec` exports the validator (`validateJsonSchema`, `contractErrors`, `contractSchemaProblem`), so clients apply the engine's rule before submitting. Hosts that forbid runtime code generation (a Content-Security-Policy without `unsafe-eval`) cannot run Ajv; there `checkWorkshopOutput` returns `unverified: true` and the engine's check on resume is the one that counts.
+`@flowgraph/spec` exports the validator (`validateJsonSchema`, `contractErrors`, `contractSchemaProblem`), so clients apply the engine's rule before submitting. Hosts that forbid runtime code generation (a Content-Security-Policy without `unsafe-eval`) cannot run Ajv; there `checkWorkshopOutput` returns `unverified: true`, and `contractSchemaProblem` (so the `schema` fields of agent, hitl, wait and workshop nodes, and channel/input schemas) returns `undefined` instead of reporting an Ajv compile failure as an invalid schema. The engine host that can compile (`loadGraph` / `validateSpec` in Node) stays the authority for schema validity, and the engine's check on resume is the one that counts.
 
 **Form presentation** is not part of the schema. hitl (`form` / `review`) and workshop nodes take a separate `with.ui` block, passed to clients on the interrupt as `data.ui`:
 
@@ -235,7 +235,7 @@ nodes:
       collect: { to: findings }
 ```
 
-**Graph-level loops** (edges that route back to an earlier node) are bounded by `runtime.recursionLimit` (LangGraph supersteps; default 25):
+**Graph-level loops** (edges that route back to an earlier node) are bounded by `runtime.recursionLimit` (LangGraph supersteps per invocation; default 1,000, applied in `buildInvokeConfig` in `packages/core/src/compiler.ts`; resume starts a new counter):
 
 ```yaml
 runtime:
