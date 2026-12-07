@@ -99,7 +99,7 @@ A sandbox profile says what one node may reach: which folders it may read, which
 ```yaml
 sandboxes:
   docs-writer:
-    read: [src, docs]            # readable roots; relative to the node's workspace, or absolute
+    read: [.]                    # readable roots; relative to the node's workspace, or absolute
     write: [docs]                # writable roots; these are readable too
     commands:                    # command patterns
       - git status
@@ -129,16 +129,23 @@ Anything a profile does not list is refused. An omitted list allows nothing of t
 | What | How the profile is checked |
 |---|---|
 | Claude builtins (`Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash`, `WebFetch`, `WebSearch`, …) | In a `PreToolUse` hook, which Claude Code runs before its own allow rules. A builtin listed in `allowedTools` is still checked. A native tool the checker does not know is refused. |
-| Other providers' native tools | Through `checkToolCall`, before any `permission: ask` approval or `agent:beforeToolCall` hook. A hook that rewrites the arguments is checked again. |
+| Other providers' native tools | Through `checkToolCall`, before any `permission: ask` approval or `agent:beforeToolCall` hook. A hook that rewrites the arguments is checked again. A native tool the checker does not know is refused. |
 | `fs_*` tools (`@flowgraph/tools-fs`) | In each tool, on the resolved real path, on top of the `workspaceRoot` sandbox. |
 | `shell` nodes | Before spawn: the program and its arguments (or, with `shell: true`, the whole command line) and the working directory. |
 | `script` nodes | Before spawn: `permissions.fsRead` must lie in the readable roots and `fsWrite` in the writable ones. `childProcess: true` needs `commands: ["*"]`. Node 22 cannot keep a script off the network, so there a script runs under a profile only with `network: ["*"]`; Node 25 and later withhold network from scripts. |
 | Command skills | Before spawn, like a `shell` node. An executable skill runs its handler inside the engine process, which a profile cannot confine, so it is refused. |
-| `http` nodes | The URL's host, and the host of every redirect, must be in `network`. |
+| `http` nodes | The URL's host, and the host of every redirect, must be in `network`. Credentials headers are dropped on a redirect to another origin. |
+| `map` and `subgraph` nodes | Their profile applies to every node inside them (see below). |
 
-**Bash and shell command lines.** A line is split into its commands (`;`, `&&`, `||`, `|`, `&`, newlines). Every command must match a pattern. Every argument that names a path (contains `/`, starts with `~` or `.`, or names an existing entry in the working directory) must be inside the readable roots, after links are followed. A `>` / `>>` target must be inside the writable roots and a `<` source inside the readable ones. URLs in arguments must have a listed host. The working directory itself must be readable, since `ls` or `grep -r` with no path read it. A line that uses shell features whose effect cannot be known without running it is refused: `$x`, `${x}`, `$(…)`, backticks, process substitution, here-documents, subshells and brace groups. `cd`, `pushd` and `popd` are refused even when a pattern names them, because a later check could not follow the new directory.
+**Bash and shell command lines.** A line is split into its commands (`;`, `&&`, `||`, `|`, `&`, newlines). Every command must match a pattern. The working directory must be readable, since `ls` or `grep -r` with no path read it, so a profile for an agent or shell node usually lists `.` (the node's workspace) or a folder above it under `read`.
 
-**What a profile cannot see.** A command pattern grants a program. A program that runs code of its own (`python`, `node`, `sh -c`, `make`) can reach whatever the operating system lets it, so only allow such programs where that is acceptable. Network access by a command that is not a URL argument (`git push`, `npm install`) is not visible to these checks. Under Claude, Claude Code's own sandbox backs the profile for Bash (see [08 — Providers](./08-providers.md#3-adapter-claude-flowgraphprovider-claude)). MCP servers run outside the engine; their tools are not checked against a profile, and `validate` warns (`SANDBOX_MCP_UNCHECKED`).
+Every argument that names a path must be inside the readable roots, after links are followed one segment at a time (`lnk/..` is the parent of the link's target). An argument names a path when it contains `/`, starts with `.` or `~`, names an existing entry in the working directory, or follows option letters or `@` (`-C/etc`, `@/etc/passwd`); the values of `--flag=value`, `a:b` and `a,b` are checked the same way. The targets of programs and options known to write are checked against the writable roots instead: every operand of `rm`, `touch`, `mkdir`, `tee`, `chmod` and similar, the last operand of `cp`, `mv`, `ln`, `install` and `rsync`, the files of `sed -i`, and the values of `-o` and `--output`. A `>` / `>>` target must be inside the writable roots and a `<` source inside the readable ones. URLs in arguments must have a listed host. An argument with white space in it (a commit message, a search phrase) is treated as text and not checked.
+
+A line is refused when it uses shell features whose effect cannot be known without running it: `$x`, `${x}`, `$(…)`, backticks, `$'…'` quoting, brace expansion (`{a,b}`, `{1..3}`), process substitution, here-documents, subshells and brace groups, a glob with `..` after a wildcard, and `~user`. A leading `NAME=value` assignment is refused, because variables such as `LD_PRELOAD` or `GIT_SSH_COMMAND` make an allowed program run other code. `cd`, `pushd` and `popd` are refused even when a pattern names them, because a later check could not follow the new directory.
+
+**What a profile cannot see.** A command pattern grants a program. A program that runs code of its own or other programs (`python`, `node`, `sh -c`, `make`, `find -exec`, `xargs`, `git -c`, `npm run`) can reach whatever the operating system lets it, so only allow such programs where that is acceptable. Which other arguments a program writes to is not known in general: outside the programs and options listed above, an argument path is checked as a read. Network access by a command that is not a URL argument (`git push`, `npm install`) is not visible to these checks. Under Claude, Claude Code's own sandbox backs the profile for Bash (see [08 — Providers](./08-providers.md#3-adapter-claude-flowgraphprovider-claude)). MCP servers run outside the engine; their tools are not checked against a profile, and `validate` warns (`SANDBOX_MCP_UNCHECKED`).
+
+**Registered function tools** run under a profile only when they say how they relate to one: `registerTool({ …, sandbox: "checked" })` for a tool that checks its own access (the `fs_*` tools, and `start_service` / `restart_service`, which check the command, working directory and ready URL and refuse `env`), or `sandbox: "none"` for one that touches no files, programs or hosts (`ask_human`, `list_services`). Any other function tool is refused with `SANDBOX_DENIED` under a profile.
 
 ### Which nodes take a profile
 

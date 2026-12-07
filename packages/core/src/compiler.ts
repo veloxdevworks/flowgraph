@@ -3460,6 +3460,9 @@ function addCheckpointedMap(
     }
     const memo = createMapMemo(state, task, config.memoize);
     const itemId = `${mapId}[${task.index}]`;
+    // Items run under the map node's own sandbox profile as well as what it inherited.
+    const itemBase: Partial<RunContext> = { ...ctx.baseCtx };
+    attachNodeSandbox(itemBase, ctx.baseCtx, nodeSpec as unknown as Record<string, unknown>, ctx.graphWorkspace);
     const itemScope = { nodeId: itemId, nodeType: innerType, parentSpanId: mapId };
     const itemLgConfig = namespacedRunnableConfig(lgConfig, itemId);
 
@@ -3474,7 +3477,7 @@ function addCheckpointedMap(
               __parentSpanId: mapId,
             },
             state,
-            ctx.baseCtx,
+            itemBase,
             ctx.events,
             ctx.graphWorkspace,
             attempt,

@@ -2,6 +2,7 @@
  * Normalize tool refs, splitting skill and MCP refs for async expansion at run time.
  */
 
+import { SandboxDeniedError, sandboxesOf } from "../sandbox/profile.js";
 import type { ToolSpec } from "./types.js";
 import type { NodeRunContext } from "../context.js";
 import { assertNodeTypeAllowed, assertToolAllowed, BUILTIN_TOOL_TARGETS, nodePolicyOf } from "../node-policy.js";
@@ -141,6 +142,7 @@ export function normalizeTools(
         assertToolAllowed(nodePolicyOf(ctx), ref.function, `agent tool "${ref.function}"`);
         const d = getTool(ref.function);
         if (!d) throw new Error(`tool function "${ref.function}" is not registered (registerTool).`);
+        assertToolSandboxAware(ctx, d);
         return d.handler(args, ctx);
       });
     } else if ("node" in ref) {
@@ -172,6 +174,7 @@ export function normalizeTools(
             assertToolAllowed(nodePolicyOf(ctx), mapped, `agent builtin tool "${b}"`);
             const d = getTool(mapped);
             if (!d) throw new Error(`mapped builtin "${b}" → "${mapped}" is not registered.`);
+            assertToolSandboxAware(ctx, d);
             return d.handler(args, ctx);
           });
         } else {
@@ -185,6 +188,15 @@ export function normalizeTools(
   }
 
   return { normalized: { specs, executors }, mcpRefs, skillRefs };
+}
+
+/** Under a sandbox profile, refuse a registered tool that does not say it stays inside one. */
+function assertToolSandboxAware(ctx: object, def: { name: string; sandbox?: "checked" | "none" }): void {
+  const stack = sandboxesOf(ctx);
+  if (stack.length === 0 || def.sandbox !== undefined) return;
+  throw new SandboxDeniedError(
+    `tool "${def.name}" does not check a sandbox profile, so it cannot run under ${stack.at(-1)!.label} (a tool opts in with registerTool({ sandbox }))`,
+  );
 }
 
 /** Merge two NormalizedTools maps (appended specs; executors must not collide). */

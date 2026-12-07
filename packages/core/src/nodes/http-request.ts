@@ -113,7 +113,14 @@ async function sandboxedFetch(url: string, init: RequestInit, sandboxes: readonl
     const location = response.headers.get("location");
     if (response.status < 300 || response.status >= 400 || !location) return response;
     if (hop >= MAX_SANDBOX_REDIRECTS) throw new Error(`http request: more than ${MAX_SANDBOX_REDIRECTS} redirects`);
-    current = new URL(location, current).toString();
+    const next = new URL(location, current);
+    // Like fetch, credentials do not follow a redirect to another origin.
+    if (next.origin !== new URL(current).origin) {
+      const headers = new Headers(currentInit.headers);
+      for (const h of ["authorization", "cookie", "proxy-authorization"]) headers.delete(h);
+      currentInit = { ...currentInit, headers };
+    }
+    current = next.toString();
     // 303, and 301/302 after POST, continue as GET without a body, as fetch does.
     if (response.status === 303 || ((response.status === 301 || response.status === 302) && currentInit.method === "POST")) {
       const { body: _body, ...rest } = currentInit;
@@ -174,9 +181,14 @@ export async function performHttpRequest(
     signal: opts.signal ?? null,
   };
 
-  if (opts.sandboxes?.length && opts.outbound) assertSandboxUrl(opts.sandboxes, fullUrl, "http request");
   const response = opts.outbound
-    ? await guardedFetch(fullUrl, { method, headers: requestHeaders, body, signal: opts.signal ?? null }, opts.outbound)
+    ? await guardedFetch(fullUrl, {
+        method,
+        headers: requestHeaders,
+        body,
+        signal: opts.signal ?? null,
+        ...(opts.sandboxes?.length ? { onHop: (hop: URL) => assertSandboxUrl(opts.sandboxes!, hop.toString(), "http request") } : {}),
+      }, opts.outbound)
     : opts.sandboxes?.length
       ? await sandboxedFetch(fullUrl, requestInit, opts.sandboxes)
       : await fetch(fullUrl, requestInit);

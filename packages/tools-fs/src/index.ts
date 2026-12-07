@@ -68,6 +68,7 @@ export function registerFsTools(opts: FsToolsOptions): FsToolsRegistration {
   if (operations.includes("read")) {
     registerTool({
       name: "fs_read",
+      sandbox: "checked",
       description: "Read a text file relative to the graph workspace.",
       schema: {
         type: "object",
@@ -89,6 +90,7 @@ export function registerFsTools(opts: FsToolsOptions): FsToolsRegistration {
   if (operations.includes("list")) {
     registerTool({
       name: "fs_list",
+      sandbox: "checked",
       description: "List files in a directory relative to the graph workspace.",
       schema: {
         type: "object",
@@ -119,6 +121,7 @@ export function registerFsTools(opts: FsToolsOptions): FsToolsRegistration {
   if (operations.includes("write")) {
     registerTool({
       name: "fs_write",
+      sandbox: "checked",
       description: "Create or overwrite a text file relative to the graph workspace.",
       schema: {
         type: "object",
@@ -144,6 +147,7 @@ export function registerFsTools(opts: FsToolsOptions): FsToolsRegistration {
   if (operations.includes("edit")) {
     registerTool({
       name: "fs_edit",
+      sandbox: "checked",
       description: "Replace text in a file relative to the graph workspace.",
       schema: {
         type: "object",
@@ -174,6 +178,7 @@ export function registerFsTools(opts: FsToolsOptions): FsToolsRegistration {
   if (operations.includes("delete")) {
     registerTool({
       name: "fs_delete",
+      sandbox: "checked",
       description: "Delete a file relative to the graph workspace.",
       schema: {
         type: "object",

@@ -113,21 +113,35 @@ export function assertSandboxSupported(
 // Paths
 // ---------------------------------------------------------------------------
 
-/** The real path of `p`, following links; for a path that does not exist yet, its nearest existing parent's real path plus the rest. */
+/**
+ * Where `p` really points, resolved the way the OS does: one segment at a
+ * time, following each link before a later `..` is applied (so `lnk/..` is
+ * the parent of the link's target, not of the link). Segments past the first
+ * one that does not exist are joined as written.
+ */
 function realish(p: string): string {
-  const parts: string[] = [];
-  let cur = path.resolve(p);
-  for (;;) {
-    try {
-      const real = fs.realpathSync.native(cur);
-      return parts.length ? path.join(real, ...parts.reverse()) : real;
-    } catch {
-      const parent = path.dirname(cur);
-      if (parent === cur) return path.join(cur, ...parts.reverse());
-      parts.push(path.basename(cur));
-      cur = parent;
+  const absolute = path.isAbsolute(p) ? p : path.join(process.cwd(), p);
+  const segments = absolute.split(/[\\/]+/).filter(Boolean);
+  let cur = path.parse(absolute).root || "/";
+  let exists = true;
+  for (const seg of segments) {
+    if (seg === ".") continue;
+    if (seg === "..") {
+      cur = path.dirname(cur);
+      continue;
     }
+    const next = path.join(cur, seg);
+    if (exists) {
+      try {
+        cur = fs.realpathSync.native(next);
+        continue;
+      } catch {
+        exists = false;
+      }
+    }
+    cur = next;
   }
+  return cur;
 }
 
 function inside(candidate: string, root: string): boolean {
@@ -151,8 +165,12 @@ export function assertSandboxPath(
 ): void {
   if (stack.length === 0) return;
   if (target.includes("\0")) throw new SandboxDeniedError(`${where}: invalid path`);
-  const expanded = target === "~" || target.startsWith("~/") ? path.join(os.homedir(), target.slice(1)) : target;
-  const real = realish(path.resolve(cwd, expanded));
+  if (target.startsWith("~") && target !== "~" && !target.startsWith("~/")) {
+    throw new SandboxDeniedError(`${where}: "${target}" names another user's home or the shell's directory stack, which a sandbox profile cannot check`);
+  }
+  const expanded = target === "~" || target.startsWith("~/") ? os.homedir() + target.slice(1) : target;
+  // Joined as text, not normalized: realish applies `..` after following links.
+  const real = realish(path.isAbsolute(expanded) ? expanded : `${cwd}${path.sep}${expanded}`);
   for (const profile of stack) {
     if (!pathAllowed(profile, real, access)) {
       throw new SandboxDeniedError(
@@ -162,9 +180,15 @@ export function assertSandboxPath(
   }
 }
 
-/** The part of a glob before its first wildcard, as a directory to check. */
-function globBase(pattern: string): string {
+/**
+ * The part of a glob before its first wildcard, as a directory to check. A
+ * glob with a `..` segment could climb out of that directory, so it is refused.
+ */
+function globBase(pattern: string, where = "path"): string {
   const idx = pattern.search(/[*?[{]/);
+  if (idx >= 0 && /(^|[\\/{,])\.\.([\\/},]|$)/.test(pattern)) {
+    throw new SandboxDeniedError(`${where}: the pattern "${pattern}" climbs with .. after a wildcard, which a sandbox profile cannot check`);
+  }
   if (idx < 0) return pattern;
   const head = pattern.slice(0, idx);
   const slash = head.lastIndexOf("/");
@@ -231,9 +255,9 @@ export function commandMatches(pattern: string, argv: readonly string[]): boolea
 /** Programs that change the shell's working directory, which a later check could not follow. */
 const CWD_CHANGERS = new Set(["cd", "pushd", "popd"]);
 
-/** Pieces of a word that might name a path or URL: split on space and the separators of `--flag=value`, `a:b`, `a,b`. */
+/** Pieces of a word that might name a path or URL: split on the separators of `--flag=value`, `a:b`, `a,b`. */
 function pieces(word: string): string[] {
-  return word.split(/[\s=:,;'"()]+/).filter(Boolean);
+  return word.split(/[=:,;'"()]+/).filter(Boolean);
 }
 
 function isUrlPiece(word: string): string | undefined {
@@ -254,12 +278,57 @@ function existsRelative(piece: string, cwd: string): boolean {
   }
 }
 
+/** Programs whose path arguments are all written (created, changed or removed). */
+const WRITES_ALL = new Set(["rm", "rmdir", "touch", "mkdir", "tee", "truncate", "shred", "unlink", "chmod", "chown", "chgrp"]);
+/** Programs whose last path argument is written. */
+const WRITES_LAST = new Set(["cp", "mv", "ln", "install", "rsync", "scp"]);
+/** Options whose value is a file written (`-o x`, `-ox`, `--output=x`, `--output x`). */
+const WRITE_OPTIONS = new Set(["-o", "--output", "--out", "--outfile", "--output-file", "--log-file"]);
+
+/**
+ * How each argument of `argv` is used: `write` for the targets of programs
+ * and options known to write, `read` for every other argument. A pattern
+ * grants a program; any argument path it is given must still be in the roots.
+ */
+function argumentAccess(argv: readonly string[]): Array<{ word: string; access: SandboxAccess }> {
+  const program = path.basename(argv[0] ?? "");
+  const args = argv.slice(1);
+  const out: Array<{ word: string; access: SandboxAccess }> = [];
+  const operands = args.filter((a) => !a.startsWith("-"));
+  const lastOperand = operands.at(-1);
+  const inPlace = program === "sed" && args.some((a) => a === "-i" || a.startsWith("-i") || a === "--in-place");
+  for (let k = 0; k < args.length; k++) {
+    const word = args[k]!;
+    const eq = word.indexOf("=");
+    const option = eq > 0 ? word.slice(0, eq) : word;
+    if (WRITE_OPTIONS.has(option) && eq > 0) {
+      out.push({ word: word.slice(eq + 1), access: "write" });
+      continue;
+    }
+    if (WRITE_OPTIONS.has(word) && k + 1 < args.length) {
+      out.push({ word: args[++k]!, access: "write" });
+      continue;
+    }
+    if (/^-o[^-=]/.test(word)) {
+      out.push({ word: word.slice(2), access: "write" });
+      continue;
+    }
+    const isOperand = !word.startsWith("-");
+    const writes =
+      isOperand && (WRITES_ALL.has(program) || inPlace || (WRITES_LAST.has(program) && word === lastOperand && operands.length > 1));
+    out.push({ word, access: writes ? "write" : "read" });
+  }
+  return out;
+}
+
 /**
  * Throws unless every profile allows `argv` (a program and its arguments,
- * run without a shell) in `cwd`: the command must match a pattern, and every
- * argument that names a path (contains `/`, starts with `~` or `.`, or names
- * an existing entry in `cwd`) must be inside the readable roots, and every
- * URL host in the network list.
+ * run without a shell) in `cwd`. The command must match a pattern. Every
+ * argument that names a path (contains `/`, starts with `~` or `.`, names an
+ * existing entry in `cwd`, or follows an option letter or `@`) must be inside
+ * the readable roots, or the writable roots for the targets of programs and
+ * options known to write. Every URL host must be in the network list. An
+ * argument with white space in it is text (a message, a pattern), not a path.
  */
 export function assertSandboxArgv(
   stack: readonly ResolvedSandbox[],
@@ -280,34 +349,48 @@ export function assertSandboxArgv(
   if (CWD_CHANGERS.has(path.basename(argv[0]!))) {
     throw new SandboxDeniedError(`${where}: "${argv[0]}" changes the working directory, which a sandbox profile cannot follow`);
   }
-  argv.forEach((arg, index) => checkWord(stack, arg, cwd, where, index === 0));
+  // The program itself is matched by the patterns; it is looked up on PATH or run from where it is.
+  for (const { word, access } of argumentAccess(argv)) checkWord(stack, word, access, cwd, where);
 }
 
-function checkWord(stack: readonly ResolvedSandbox[], word: string, cwd: string, where: string, program: boolean): void {
-  const url = isUrlPiece(word);
-  if (url) {
-    assertSandboxUrl(stack, url, where);
-    word = word.replace(url, " ");
+function checkWord(stack: readonly ResolvedSandbox[], word: string, access: SandboxAccess, cwd: string, where: string): void {
+  if (/\s/.test(word)) {
+    // Free text such as a commit message. A path or URL inside it is only
+    // used by a program that runs code, which the profile's patterns must grant.
+    return;
   }
-  for (const piece of pieces(word)) {
+  let rest = word;
+  for (let url = isUrlPiece(rest); url; url = isUrlPiece(rest)) {
+    assertSandboxUrl(stack, url, where);
+    rest = rest.replace(url, " ");
+  }
+  for (const raw of pieces(rest)) {
+    // `-C/etc`, `-f/etc/shadow`, `@/etc/passwd`: the path starts after the option letters or `@`.
+    let piece = raw;
+    const attached = /^(?:-{1,2}[A-Za-z][A-Za-z0-9-]*|@)(?=[/.~])/.exec(piece);
+    if (attached) piece = piece.slice(attached[0].length);
+    else if (piece.startsWith("@")) piece = piece.slice(1);
     if (piece.startsWith("-") && !piece.includes("/")) continue;
-    // A bare program name is looked up on PATH, not in cwd.
-    if (program && !piece.includes("/")) continue;
+    if (!piece) continue;
     if (looksLikePath(piece)) {
-      assertSandboxPath(stack, globBase(piece), "read", cwd, where);
-    } else if (existsRelative(piece, cwd)) {
-      assertSandboxPath(stack, piece, "read", cwd, where);
+      assertSandboxPath(stack, globBase(piece, where), access, cwd, where);
+    } else if (access === "write" || existsRelative(piece, cwd)) {
+      assertSandboxPath(stack, piece, access, cwd, where);
     }
   }
 }
 
+/** Redirect targets that are not files a profile governs. */
+const DEVICE_TARGETS = new Set(["/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"]);
+
 /**
  * Throws unless every profile allows a whole shell line run in `cwd`: each
- * simple command as {@link assertSandboxArgv}, assignment values checked as
- * paths, `>` targets inside the writable roots and `<` targets inside the
- * readable ones. A line that uses shell features whose effect cannot be read
- * without running it (`$x`, `$(…)`, backticks, subshells, here-documents) is
- * refused.
+ * simple command as {@link assertSandboxArgv}, `>` targets inside the
+ * writable roots and `<` sources inside the readable ones. A line that uses
+ * shell features whose effect cannot be read without running it (`$x`,
+ * `$(…)`, backticks, `$'…'`, brace expansion, subshells, here-documents) is
+ * refused, and so is a leading `NAME=value` assignment, since variables such
+ * as `LD_PRELOAD` or `GIT_SSH_COMMAND` make an allowed program run other code.
  */
 export function assertSandboxShellLine(
   stack: readonly ResolvedSandbox[],
@@ -324,9 +407,18 @@ export function assertSandboxShellLine(
     throw err;
   }
   for (const cmd of commands) {
-    for (const assignment of cmd.assignments) checkWord(stack, assignment.slice(assignment.indexOf("=") + 1), cwd, where, false);
+    if (cmd.assignments.length > 0) {
+      throw new SandboxDeniedError(
+        `${where}: setting ${cmd.assignments.map((a) => a.slice(0, a.indexOf("="))).join(", ")} for a command can make it run other code, so it is refused under a sandbox profile`,
+      );
+    }
     for (const r of cmd.redirects) {
-      if (r.target === "/dev/null") continue;
+      if (r.mode === "write" && DEVICE_TARGETS.has(r.target)) continue;
+      if (r.target.startsWith("~") || r.target.includes("*") || r.target.includes("?")) {
+        if (!(r.target === "~" || r.target.startsWith("~/")) || /[*?[]/.test(r.target)) {
+          throw new SandboxDeniedError(`${where}: redirection target "${r.target}" cannot be checked against a sandbox profile`);
+        }
+      }
       assertSandboxPath(stack, r.target, r.mode, cwd, where);
     }
     if (cmd.argv.length > 0) assertSandboxArgv(stack, cmd.argv, cwd, where);
@@ -362,7 +454,7 @@ const NEUTRAL_TOOLS = new Set([
 export interface SandboxToolCheck {
   /** The agent's working directory, for relative paths and Bash. */
   cwd: string;
-  /** Fail closed on a provider-native tool this file does not know (the Claude hook sets it). */
+  /** Fail closed on a provider-native tool this file does not know (default true). */
   refuseUnknown?: boolean;
 }
 
@@ -402,8 +494,12 @@ export function assertSandboxToolCall(
     case "LS": {
       assertSandboxPath(stack, str(args, "path") ?? ".", "read", cwd, where);
       const pattern = str(args, "pattern", "glob");
-      if (tool === "Glob" && pattern && (path.isAbsolute(pattern) || pattern.includes(".."))) {
-        assertSandboxPath(stack, globBase(pattern), "read", path.resolve(cwd, str(args, "path") ?? "."), where);
+      if (tool === "Glob" && pattern) {
+        if (/[{}]/.test(pattern) && /\.\.|(^|[{,])\//.test(pattern)) {
+          throw new SandboxDeniedError(`${where}: the pattern "${pattern}" has braces that could name other folders, which a sandbox profile cannot check`);
+        }
+        const base = path.isAbsolute(str(args, "path") ?? ".") ? str(args, "path")! : `${cwd}${path.sep}${str(args, "path") ?? "."}`;
+        assertSandboxPath(stack, globBase(pattern, where), "read", base, where);
       }
       return;
     }
@@ -425,7 +521,7 @@ export function assertSandboxToolCall(
       return;
     default:
       if (tool.startsWith("mcp__") || NEUTRAL_TOOLS.has(tool)) return;
-      if (check.refuseUnknown) {
+      if (check.refuseUnknown !== false) {
         throw new SandboxDeniedError(`${where}: a sandbox profile cannot check this provider tool, so it is refused`);
       }
   }

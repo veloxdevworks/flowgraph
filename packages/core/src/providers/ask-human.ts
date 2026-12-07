@@ -30,6 +30,7 @@ export const legacyAskHuman = {
 
 export const askHumanTool = {
   name: "ask_human",
+  sandbox: "none" as const,
   description: "Check the available context first. Ask the operator only when their answer would materially change the next step. " +
     "Briefly explain the missing or conflicting information and how the answer will affect your work.",
   schema: {

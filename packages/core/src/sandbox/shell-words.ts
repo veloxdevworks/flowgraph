@@ -6,8 +6,9 @@
  *
  * Anything whose effect cannot be known without running the shell is refused
  * rather than guessed: parameter and command substitution (`$x`, `${x}`,
- * `$(…)`, backticks), process substitution, here-documents, subshells and
- * brace groups, and an unterminated quote.
+ * `$(…)`, backticks), ANSI-C quoting (`$'\x2f'`), brace expansion
+ * (`{a,b}`), process substitution, here-documents, subshells and brace
+ * groups, and an unterminated quote.
  */
 
 export interface SimpleCommand {
@@ -123,7 +124,14 @@ export function parseShellLine(line: string): SimpleCommand[] {
     }
 
     if (c === "`") refuse("Command substitution");
+    if (c === "$" && (line[i + 1] === "'" || line[i + 1] === '"')) refuse("ANSI-C or locale quoting ($'…', $\"…\")");
     if (c === "$" && isExpansion(line[i + 1])) refuse("Parameter or command substitution");
+    if (c === "{") {
+      // Brace expansion ({a,b}, {1..3}) turns one word into others.
+      const close = line.indexOf("}", i + 1);
+      const inner = close < 0 ? "" : line.slice(i + 1, close);
+      if (close > i && !/[\s'"]/.test(inner) && (inner.includes(",") || inner.includes(".."))) refuse("Brace expansion");
+    }
 
     if (c === " " || c === "\t" || c === "\r") {
       endWord();
