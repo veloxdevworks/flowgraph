@@ -59,6 +59,8 @@ export {
   AgentThinkingSchema,
   SkillWithSchema,
   SubgraphWithSchema,
+  SpawnWithSchema,
+  AwaitWithSchema,
   MapWithSchema,
   MapBodyNodeSchema,
   HitlWithSchema,

@@ -897,6 +897,32 @@ export const SubgraphWithSchema = BaseWithSchema.extend({
   }
 });
 
+// spawn node — start a child graph on its own thread and continue without waiting
+export const SpawnWithSchema = BaseWithSchema.extend({
+  stateMap: z
+    .object({
+      in: z
+        .record(z.string())
+        .optional()
+        .describe("Child channel ← parent channel or {{ }} expression"),
+    })
+    .strict()
+    .optional()
+    .describe("How parent state seeds the child, as for subgraph. Results come back through an await node"),
+}).strict();
+
+// await node — wait for a spawned child run and take its result
+export const AwaitWithSchema = BaseWithSchema.extend({
+  spawn: z
+    .string()
+    .regex(/^[a-zA-Z][a-zA-Z0-9_-]*$/, "spawn must be the id of a spawn node in this graph")
+    .describe("Id of the spawn node whose child run this node waits for"),
+  cancel: z
+    .boolean()
+    .optional()
+    .describe("Stop the child run instead of waiting for it; the result is { childThreadId, cancelled: true }"),
+}).strict();
+
 /** Names a template already binds, so a map item cannot take them. */
 const MAP_RESERVED_BINDINGS: ReadonlySet<string> = new Set([
   "index", "state", "input", "config", "run", "secret", "secrets", "issues", "memory", "result",

@@ -72,6 +72,8 @@ export interface EventScope {
   attempt?: number;
   /** Set when the node ran on another machine (ADR-0020): where, and the child run's thread id. */
   placement?: { target: string; childThreadId: string };
+  /** Set on events forwarded from a background child run (`spawn` / `await`): the child's thread id. */
+  childThreadId?: string;
 }
 
 let _seq = 0;

@@ -12,6 +12,7 @@ import { waitNode } from "./wait.js";
 import { skillNode } from "./skill.js";
 import { agentNode } from "./agent.js";
 import { subgraphNode } from "./subgraph.js";
+import { spawnNode, awaitNode, spawnAwaitDiagnostics } from "./spawn.js";
 import { mapNode } from "./map.js";
 import { mcpNode } from "./mcp.js";
 import { hitlNode } from "./hitl.js";
@@ -30,6 +31,8 @@ const BUILT_INS = [
   skillNode,
   agentNode,
   subgraphNode,
+  spawnNode,
+  awaitNode,
   mapNode,
   mcpNode,
   hitlNode,
@@ -38,6 +41,7 @@ const BUILT_INS = [
 for (const node of BUILT_INS) {
   if (!registry.has(node.type)) registry.register(node);
 }
+registry.registerValidator("spawn-await", spawnAwaitDiagnostics, { compile: true });
 
 /** Node types core ships; every engine has these, so placement never infers `nodeType:` for them. */
 export const CORE_BUILTIN_NODE_TYPES: ReadonlySet<string> = new Set(BUILT_INS.map((n) => n.type));
@@ -58,6 +62,8 @@ export {
   skillNode,
   agentNode,
   subgraphNode,
+  spawnNode,
+  awaitNode,
   mapNode,
   mcpNode,
   hitlNode,
