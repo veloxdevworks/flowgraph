@@ -793,9 +793,30 @@ An inner `when` is honoured per item, with the item and `index` in scope: an ite
 
 Set `with.memoize: true` to reuse completed per-item results when a loop returns to this map. The cache belongs to the thread/map checkpoint; it survives resume with a durable checkpointer and never crosses threads. Reordering items preserves reuse. Failed/unfinished work is not cached, and duplicates in the same dispatch may execute independently. Hits skip execution and side effects, then apply the current inner output projection and collection order.
 
-Keys include the item, inner request/configuration, rendered inputs, graph configuration and workspace. This is opt-in: pass all dependencies through rendered inputs, or supply `memoize: { key: "{{ state.sourceRevision }}", version: "v2" }` for implicit state, code or external data dependencies. Include the item index in an explicit input/key if work depends on position. Unchanged file paths do not imply unchanged file contents. Use a new version when external dependencies change.
+Keys include the item, inner request/configuration, rendered inputs, graph configuration and workspace. This is opt-in: pass all dependencies through rendered inputs, or supply `memoize: { key: "{{ state.sourceRevision }}", version: "v2" }` for implicit state, code or external data dependencies. Include the item index in an explicit input/key if work depends on position. With `dependsOn`, the key does not include the wave or the order: an item that reads a dependency's output (for example a file it built) must include that output in its rendered inputs or `memoize.key`, such as a content hash, or it can reuse a result computed from stale output. Unchanged file paths do not imply unchanged file contents. Use a new version when external dependencies change.
 
 The default FIFO cache retains at most 128 JSON-compatible results / 16 MiB per map. Configure `maxEntries` (up to 10,000) and `maxBytes` (up to 64 MiB); oversized or non-JSON results execute normally without caching. Evicted items execute again. Cached Artifact references must still exist within the workspace with matching size/checksum when supplied; missing/changed artifacts fail explicitly instead of silently repeating potentially paid work. Disable memoization to clear a map's saved cache.
+
+### Dependencies between items: `dependsOn`
+
+Set `with.dependsOn` to run items in dependency order. It is a template rendered once per item, with the item (under `as`) and `index` in scope, before any item starts. It renders the items this item waits for: one value, an array, or `null` / empty for none. An integer is an item index in `over`. A string is an item id, which needs `with.id`: a template rendering each item's id, which must be a non-empty string unique in the collection. Without `with.id`, only indexes are accepted. `with.id` without `dependsOn` is allowed and ignored. Both must be templates; a constant is a schema error.
+
+```yaml
+- id: build-packages
+  type: map
+  with:
+    over: "{{ state.packages }}"    # [{ name: util }, { name: lib, deps: [util] }, { name: app, deps: [lib, util] }]
+    as: pkg
+    id: "{{ pkg.name }}"
+    dependsOn: "{{ pkg.deps }}"     # ids; or indexes such as [0, 2]
+    concurrency: 2
+    node:
+      type: shell
+      with: { command: "pnpm --filter {{ pkg.name }} build" }
+    collect: { to: builds }
+```
+
+The map runs in waves: each wave starts every item whose dependencies all finished, under the same `concurrency` limit, and the next wave starts when the whole wave has finished. `collect` stays in input order, not wave order. Before any item starts, the map fails with `MAP_DEPENDENCY_CYCLE` (a cycle or self-dependency), `MAP_DEPENDENCY_UNKNOWN` (an id no item has, an index outside `over`, a string with no `with.id`, or a value that is neither), `MAP_ITEM_ID_DUPLICATE` or `MAP_ITEM_ID_INVALID`. A failing item fails the map as without `dependsOn`, and its dependents never start; under `on.error: continue` the independent items still run, under a `route:` policy no further wave starts, and each item that never started emits `node.skipped`. An item skipped by its body `when` counts as finished. An item that interrupts (for example a `hitl` body) holds back the next wave: finished items keep their results and do not re-run on resume, and its dependents start after it completes. Item results reach `collect` only when the whole map joins, so a dependent cannot read its dependencies' results from state; pass data through the workspace or an external system.
 
 ---
 
