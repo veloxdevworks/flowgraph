@@ -100,6 +100,17 @@ describe("map with.dependsOn", () => {
     expect(r.state["results"]).toEqual(["built second", "built first", "built third"]);
   });
 
+  it("treats an item skipped by its body when as finished, so its dependents start", async () => {
+    const rec = recorder("dep-when");
+    const s = spec("dep-when");
+    const body = (s.nodes[0] as unknown as { with: { node: Record<string, unknown> } }).with.node;
+    body["when"] = "{{ t.name != 'skipped' }}";
+    const tasks: Task[] = [{ name: "skipped" }, { name: "dependent", after: "skipped" }];
+    const r = await (await compileGraph(s)).run({ input: { tasks } });
+    expect(r.status).toBe("completed");
+    expect(rec.starts()).toEqual(["start:dependent"]);
+  });
+
   it.each([
     ["a cycle", [{ name: "a", after: "b" }, { name: "b", after: "a" }, { name: "c" }], "MAP_DEPENDENCY_CYCLE", /cycle item 0 \("a"\) -> item 1 \("b"\) -> item 0/],
     ["a self-dependency", [{ name: "a" }, { name: "b", after: "b" }], "MAP_DEPENDENCY_CYCLE", /"b"\) depends on itself/],

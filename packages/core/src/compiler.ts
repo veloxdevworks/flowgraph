@@ -484,7 +484,8 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
     const { workerId, joinId, waveId } = mapSyntheticIds(node.id);
     authoredMapNames.set(workerId, node.id);
     authoredMapNames.set(joinId, node.id);
-    authoredMapNames.set(waveId, node.id);
+    // The wave node exists only for a dependsOn map; a user node may otherwise use that id.
+    if ((node.with as { dependsOn?: unknown } | undefined)?.dependsOn !== undefined) authoredMapNames.set(waveId, node.id);
   }
   const publicNodeId = (id: string): string => authoredMapNames.get(id) ?? id;
   const declarations = await workspaceDeclarations(graphSpec, assembled.graphDir, !opts.nodePolicy?.blockSubgraphFiles);
