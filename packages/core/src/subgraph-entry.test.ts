@@ -20,6 +20,10 @@ beforeAll(() => {
   });
 });
 
+beforeAll(() => {
+  registerFunction("subgraphEntryRound", (input) => Number((input as { rounds?: number }).rounds ?? 0) + 1);
+});
+
 beforeEach(() => {
   for (const key of Object.keys(runs)) delete runs[key];
 });
@@ -82,7 +86,7 @@ describe("subgraph entry", () => {
   it("replaces every START edge, including a branch, with the jump", async () => {
     const child = linearChild(["review"]);
     child.edges = [
-      { from: "START", branch: [{ when: "true", to: "intake" }, { to: "draft" }] },
+      { from: "START", branch: [{ when: "{{ true }}", to: "intake" }, { default: true, to: "draft" }] },
       { from: "intake", to: "draft" },
       { from: "draft", to: "review" },
       { from: "review", to: "END" },
@@ -154,6 +158,42 @@ describe("subgraph entry", () => {
     const result = await (await compileGraph(parent)).run({ input: {} });
     expect(result.status).toBe("completed");
     expect(result.state["logs"]).toEqual([["draft", "review"], ["draft", "review"]]);
+    expect(runs).toEqual({ draft: 2, review: 2 });
+  });
+
+  it("can start at a map node", async () => {
+    const child: GraphSpec = {
+      apiVersion: "flowgraph/v1",
+      kind: "Graph",
+      metadata: { name: "entry-map-child" },
+      entries: ["each"],
+      state: { channels: { log: { type: "array" }, items: { type: "array", default: ["a", "b"] }, out: { type: "array" } } },
+      nodes: [
+        step("intake"),
+        { id: "each", type: "map", with: { over: "{{ state.items }}", node: { type: "function", input: { item: "{{ item }}" }, with: { fn: "subgraphEntryStep" } }, collect: { to: "out" } } },
+      ],
+      edges: [
+        { from: "START", to: "intake" },
+        { from: "intake", to: "each" },
+        { from: "each", to: "END" },
+      ],
+    } as unknown as GraphSpec;
+    const result = await (await compileGraph(parentOf(child, { entry: "each", stateMap: { out: { log: "out" } } }))).run({ input: {} });
+    expect(result.status).toBe("completed");
+    expect(runs).toEqual({ a: 1, b: 1 });
+  });
+
+  it("starts at the entry again on each later call of the subgraph node", async () => {
+    const parent = parentOf(linearChild(), { entry: "draft" });
+    parent.state = { channels: { log: { type: "array", default: [] }, rounds: { type: "number", default: 0 } } } as GraphSpec["state"];
+    parent.nodes.push({ id: "count", type: "function", with: { fn: "subgraphEntryRound", output: { to: "rounds" } }, input: { rounds: "{{ state.rounds }}" } } as GraphSpec["nodes"][number]);
+    parent.edges = [
+      { from: "START", to: "embed" },
+      { from: "embed", to: "count" },
+      { from: "count", branch: [{ when: "{{ state.rounds < 2 }}", to: "embed" }, { default: true, to: "END" }] },
+    ] as GraphSpec["edges"];
+    const result = await (await compileGraph(parent)).run({ input: {} });
+    expect(result.status).toBe("completed");
     expect(runs).toEqual({ draft: 2, review: 2 });
   });
 

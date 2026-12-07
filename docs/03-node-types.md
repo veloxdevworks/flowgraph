@@ -740,6 +740,7 @@ edges:
 ```
 
 - `entry` replaces the child's `START` edges (static and `branch`) for that call only. Every node after the entry runs as usual, including edges that loop back to nodes before it.
+- Nodes before the entry do not run, so channels only they would write keep their seeded or default values. Pass what the entry needs through `input` or `stateMap.in`.
 - `entry` must be one of the child's declared `entries`. `flowgraph validate` and `compileGraph` reject an entry the child does not declare, a node it does not have, and `START` or `END` (`SUBGRAPH_ENTRY_INVALID`) for an inline `spec` and for a map body subgraph. A `uses:` file is checked by `loadGraph` (so by `flowgraph validate` and `flowgraph run`); a graph compiled without loading it fails the node with `SUBGRAPH_ENTRY_INVALID` before the child starts.
 - `entry` applies to a **fresh call only**. A child parked on an interrupt resumes at the interrupted node from the checkpoint, not at its entry and not at `START`, and child nodes that already finished do not run again. Calling the subgraph node again later (a loop in the parent, or the next map item) is a fresh call and starts at the entry again.
 - `entry` is a fixed node id, not a template. To choose the start from run data, keep the older pattern: pass a mode through `input` or `stateMap.in` and put a `router` (or a `branch` edge) right after the child's `START`.

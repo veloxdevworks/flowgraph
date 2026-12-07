@@ -1912,7 +1912,7 @@ function nodeStructure(node: NodeSpec, path: string, label: string, prefix: stri
   if (node.type === "subgraph" && isRecord(node.spec) && Array.isArray(node.spec.nodes)) {
     for (const d of subgraphEntryDiagnostics(node, node.spec, path, label)) push(d);
   }
-  if (node.type === "subgraph" && node.runsOn !== undefined && isRecord(node.with) && typeof node.with["entry"] === "string") {
+  if (node.type === "subgraph" && node.runsOn !== undefined && subgraphEntryOf(node) !== undefined) {
     push({
       severity: "error",
       code: "SUBGRAPH_ENTRY_PLACED",
