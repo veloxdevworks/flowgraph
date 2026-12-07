@@ -259,4 +259,27 @@ describe("hosts without runtime code generation", () => {
     const v = await import("./validate-json-schema.js");
     expect(v.contractValidationAvailable()).toBe(false);
   });
+
+  it("does not report a valid schema as invalid when Ajv cannot compile", async () => {
+    vi.resetModules();
+    vi.stubGlobal(
+      "Function",
+      function blocked() {
+        throw new EvalError("Refused to evaluate a string as JavaScript because 'unsafe-eval' is not allowed");
+      },
+    );
+    const spec = await import("./schema.js");
+    const schema = { type: "object", properties: { name: { type: "string" } }, required: ["name"] };
+    expect(spec.AgentWithSchema.safeParse({ prompt: "hi", schema }).success).toBe(true);
+    expect(spec.HitlWithSchema.safeParse({ mode: "form", message: "hi", schema }).success).toBe(true);
+    const v = await import("./validate-json-schema.js");
+    expect(v.contractSchemaProblem(schema)).toBeUndefined();
+    // Structural problems that need no compiler still surface.
+    expect(v.contractSchemaProblem("nope")).toMatch(/must be an object/);
+  });
+
+  it("still rejects a genuinely invalid schema where code generation works", () => {
+    expect(contractSchemaProblem({ type: "string", "ui:widget": "textarea" })).toMatch(/unknown keyword/);
+    expect(AgentWithSchema.safeParse({ prompt: "hi", schema: { type: "string", bogus: 1 } }).success).toBe(false);
+  });
 });
