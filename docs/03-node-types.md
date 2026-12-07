@@ -717,6 +717,34 @@ Child events are nested under the parent's span. The parent must use checkpointi
 
 On resume, the parent `subgraph` node re-executes from the top (recomputing `stateMap.in`). Side effects reached before a nested interrupt should use `ctx.once()` so they do not re-fire on replay (same pattern as top-level HITL nodes).
 
+### Starting a child at a named entry
+
+A fresh call starts the child at its `START` edges. When the child declares top-level `entries` ([02 §2d](./02-graph-spec.md#2d-entries-where-a-caller-may-start-a-subgraph)), the caller can start it at one of them instead:
+
+```yaml
+# child: review.graph.yaml
+entries: [review]
+nodes: [ { id: intake, ... }, { id: draft, ... }, { id: review, ... } ]
+edges:
+  - { from: START, to: intake }
+  - { from: intake, to: draft }
+  - { from: draft, to: review }
+  - { from: review, to: END }
+
+# parent
+- id: re-review
+  type: subgraph
+  uses: ./review.graph.yaml
+  with:
+    entry: review                # skip intake and draft on this call
+```
+
+- `entry` replaces the child's `START` edges (static and `branch`) for that call only. Every node after the entry runs as usual, including edges that loop back to nodes before it.
+- `entry` must be one of the child's declared `entries`. `flowgraph validate` and `compileGraph` reject an entry the child does not declare, a node it does not have, and `START` or `END` (`SUBGRAPH_ENTRY_INVALID`) for an inline `spec` and for a map body subgraph. A `uses:` file is checked by `loadGraph` (so by `flowgraph validate` and `flowgraph run`); a graph compiled without loading it fails the node with `SUBGRAPH_ENTRY_INVALID` before the child starts.
+- `entry` applies to a **fresh call only**. A child parked on an interrupt resumes at the interrupted node from the checkpoint, not at its entry and not at `START`, and child nodes that already finished do not run again. Calling the subgraph node again later (a loop in the parent, or the next map item) is a fresh call and starts at the entry again.
+- `entry` is a fixed node id, not a template. To choose the start from run data, keep the older pattern: pass a mode through `input` or `stateMap.in` and put a `router` (or a `branch` edge) right after the child's `START`.
+- A placed subgraph (`runsOn`) cannot set `entry` yet (`SUBGRAPH_ENTRY_PLACED`): the worker compiles the child as sent and starts it at `START`.
+
 `flowgraph validate` warns when an `out` key is not a declared parent channel (`UNDECLARED_OUTPUT_CHANNEL`; compile declares it as `type: any`) and errors when an `out` value names a child channel that does not exist, or is not one of the child's declared `outputs` (`SUBGRAPH_OUTPUT_UNKNOWN`). It also errors when the parent passes a key the child does not declare (`SUBGRAPH_INPUT_UNKNOWN`) and when a required child input is neither passed nor defaulted (`SUBGRAPH_INPUT_MISSING`). An inline `spec` is validated like a top-level graph, and so is a `uses:` file when the graph is loaded ([02 §11](./02-graph-spec.md#11-validation--diagnostics)).
 
 ### Committee preset

@@ -392,6 +392,17 @@ interface InvokeOverrides {
   runId?: string;
 }
 
+/** How a subgraph node embeds its child. */
+export interface EmbeddingOptions {
+  /**
+   * Start at this node instead of the child's `START` edges (a subgraph's `with.entry`; the caller
+   * has checked it against the child's `entries`). The spec is validated as written; only the
+   * compiled `START` edges change. A resumed child continues from its checkpoint and never takes
+   * its `START` edges again.
+   */
+  entry?: string;
+}
+
 /** Raw LangGraph compiled graph for embedding inside a parent subgraph node. */
 export interface EmbeddedCompiledGraph {
   compiledLg: ReturnType<StateGraph<unknown>["compile"]>;
@@ -415,13 +426,14 @@ function runIdOfGeneratedThread(threadId: string | undefined): string | undefine
 export async function compileGraphForEmbedding(
   spec: GraphSpec,
   opts: CompileOptions = {},
+  embedding: EmbeddingOptions = {},
 ): Promise<EmbeddedCompiledGraph> {
   const { compiledLg } = await assembleCompiledLangGraph(spec, {
     ...opts,
     checkpointer: "none",
     // Preserve caller sinks (e.g. parent-bus forwarding from the subgraph node).
     // Do not force sinks: [] — nested events would otherwise be invisible.
-  }, undefined, true);
+  }, undefined, true, embedding.entry);
   return { compiledLg };
 }
 
@@ -1474,6 +1486,7 @@ async function assembleCompiledLangGraph(
   opts: CompileOptions,
   plan?: PlacementPlan,
   embedded = false,
+  entry?: string,
 ): Promise<AssembledGraph> {
   // Before any other walk, so a cyclic or heavily shared programmatic spec fails here, not with a
   // RangeError or after exponential work.
@@ -2109,9 +2122,22 @@ async function assembleCompiledLangGraph(
       return targets.map(to => to === "END" ? END : to);
     }, Object.fromEntries([...spec.nodes.map(n => n.id), END].map(id => [id, id])) as Record<string, typeof END>);
   }
+  // A subgraph `with.entry`: the child's own START edges are replaced by a jump to the entry. The
+  // jump declares those START targets as possible destinations too, so LangGraph still treats the
+  // nodes behind them as reachable; it only ever takes the entry.
+  if (entry !== undefined) {
+    const destinations = new Set<string>([entry]);
+    for (const edge of spec.edges) {
+      if (Array.isArray(edge.from) || edge.from !== "START") continue;
+      const tos = "to" in edge ? (Array.isArray(edge.to) ? edge.to : [edge.to]) : edge.branch.map((b) => b.to);
+      for (const to of tos) if (to !== "END") destinations.add(to);
+    }
+    graph.addConditionalEdges(START, () => entry, Object.fromEntries([...destinations].map((id) => [id, id])) as Record<string, typeof END>);
+  }
   for (const edge of spec.edges) {
     const sources = Array.isArray(edge.from) ? edge.from : [edge.from];
     const barrier = Array.isArray(edge.from) && sources.length > 1;
+    if (entry !== undefined && !barrier && sources[0] === "START") continue;
     if (!barrier && routerIds.has(sources[0] ?? "")) continue;
     if ("to" in edge) {
       const tos = Array.isArray(edge.to) ? edge.to : [edge.to];

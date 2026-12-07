@@ -17,6 +17,7 @@ import {
   placementNestedMessage,
   subgraphOutputSites,
   subgraphInputDiagnostics,
+  subgraphEntryProblem,
   unknownSubgraphOutputDiagnostics,
 } from "./runtime/validate-graph.js";
 import { walkNodes } from "./discover-skills.js";
@@ -157,6 +158,10 @@ async function readGraph(resolved: string, seen: Set<string>, cache: Map<string,
     if (!child.spec) { fatal = true; continue; }
     if (site.out) diagnostics.push(...unknownSubgraphOutputDiagnostics(site, child.spec));
     diagnostics.push(...subgraphInputDiagnostics(site, child.spec));
+    if (site.entry) {
+      const problem = subgraphEntryProblem(site.entry, child.spec);
+      if (problem) diagnostics.push({ severity: "error", code: "SUBGRAPH_ENTRY_INVALID", path: site.path.replace(/\.stateMap\.out$/, ".entry"), message: `Node "${site.id}": ${problem}` });
+    }
     if (graphHasPlacement(child.spec) || filePlacement.has(child.spec)) {
       filePlacement.add(spec);
       diagnostics.push(site.placed
