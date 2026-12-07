@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { soleTemplateExpr } from "@flowgraph/expr";
 import { BaseWithSchema, ContractSchemaSchema, FormUiSchema } from "@flowgraph/spec";
 
 export const WorkshopAgendaItemSchema = z.union([
@@ -9,6 +10,12 @@ export const WorkshopAgendaItemSchema = z.union([
     description: z.string().optional(),
   }),
 ]);
+
+/** A string that is exactly one `{{ expr }}` (whitespace around it is fine). */
+export const WorkshopAgendaTemplateSchema = z.string().refine((v) => soleTemplateExpr(v) !== undefined, {
+  message:
+    'agenda given as a string must be exactly one template such as "{{ state.questions }}", with no text around the {{ }}',
+});
 
 export const WorkshopVoiceSchema = z.object({
   /** Voice provider key: xai | openai */
@@ -31,8 +38,12 @@ export const WorkshopWithSchema = BaseWithSchema.extend({
    * rejected; then the run fails but the interrupt stays pending. Default 3.
    */
   maxResumeAttempts: z.number().int().positive().optional(),
-  /** Agenda items the facilitator must cover. Strings or { id, title, description }. */
-  agenda: z.array(WorkshopAgendaItemSchema).optional(),
+  /**
+   * Agenda items the facilitator must cover. Strings or { id, title, description }, or a
+   * single whole-value template (`"{{ state.questions }}"`) that must render to such an
+   * array. Text around the `{{ }}` is rejected, since that renders a string.
+   */
+  agenda: z.union([z.array(WorkshopAgendaItemSchema), WorkshopAgendaTemplateSchema]).optional(),
   /** JSON Schema (draft-07) for the structured output the session must produce. */
   schema: ContractSchemaSchema.optional(),
   /** Form presentation hints for the fallback form; not part of the schema. */

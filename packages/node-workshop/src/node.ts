@@ -44,7 +44,7 @@ export const workshopNode = defineNode<WorkshopWith>({
           ? stringifyRendered(renderDeep(config.message, scope))
           : "Workshop session";
 
-        const agenda = normalizeAgenda(config.agenda ? renderDeep(config.agenda, scope) : []);
+        const agenda = renderAgenda(config.agenda, scope, ctx.nodeId);
         const schema = config.schema
           ? (renderDeep(config.schema, scope) as Record<string, unknown>)
           : undefined;
@@ -123,6 +123,39 @@ export const workshopNode = defineNode<WorkshopWith>({
 function omitTranscript(result: WorkshopResult): Omit<WorkshopResult, "transcript"> {
   const { transcript: _dropped, ...rest } = result;
   return rest;
+}
+
+/**
+ * Render `with.agenda`. A literal array renders item by item. A whole-value template
+ * must render to a non-empty array of strings / `{ title }` objects; anything else fails
+ * the node rather than silently becoming an empty agenda.
+ */
+function renderAgenda(
+  raw: WorkshopWith["agenda"],
+  scope: Record<string, unknown>,
+  nodeId: string,
+): WorkshopAgendaItem[] {
+  if (raw === undefined) return [];
+  if (Array.isArray(raw)) return normalizeAgenda(renderDeep(raw, scope));
+  const where = `workshop node "${nodeId}" agenda`;
+  const rendered = renderDeep(raw, scope);
+  if (!Array.isArray(rendered)) {
+    throw new Error(`${where} must render to an array of agenda items (got ${describeType(rendered)}).`);
+  }
+  if (rendered.length === 0) {
+    throw new Error(`${where} rendered to an empty list; a templated agenda needs at least one item.`);
+  }
+  rendered.forEach((item, i) => {
+    const ok =
+      typeof item === "string" ||
+      (isRecord(item) && (typeof item["title"] === "string" || typeof item["id"] === "string"));
+    if (!ok) {
+      throw new Error(
+        `${where} item ${i} must be a string or an object with a "title" (got ${describeType(item)}).`,
+      );
+    }
+  });
+  return normalizeAgenda(rendered);
 }
 
 export function normalizeAgenda(raw: unknown): WorkshopAgendaItem[] {

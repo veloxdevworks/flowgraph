@@ -5,7 +5,13 @@ import * as path from "node:path";
 import { execFileSync } from "node:child_process";
 import { compileGraph } from "@flowgraph/core";
 import type { GraphSpec } from "@flowgraph/spec";
-import { WORKSHOP_MAX_PATCH_BYTES, mapWorkshopResume, normalizeAgenda, type WorkshopContract } from "./index.js";
+import {
+  WORKSHOP_MAX_PATCH_BYTES,
+  WorkshopWithSchema,
+  mapWorkshopResume,
+  normalizeAgenda,
+  type WorkshopContract,
+} from "./index.js";
 
 function workshopGraph(extra: Record<string, unknown> = {}): GraphSpec {
   return {
@@ -432,5 +438,81 @@ describe("workshop requireCoverage and transcript omit", () => {
       onInterrupt: "fail",
     });
     expect((k.state["brief"] as { transcript: unknown[] }).transcript).toHaveLength(1);
+  });
+});
+
+describe("workshop templated agenda", () => {
+  /** A graph whose agenda comes from run input (`{{ input.questions }}` resolves to the typed array). */
+  function templated(agenda: unknown, extra: Record<string, unknown> = {}): GraphSpec {
+    const spec = workshopGraph({ agenda, ...extra }) as unknown as {
+      state: { channels: Record<string, unknown> };
+    };
+    spec.state.channels["questions"] = { type: "array" };
+    spec.state.channels["note"] = { type: "string", default: "" };
+    return spec as unknown as GraphSpec;
+  }
+  const dataOf = (r: { interrupts?: Array<{ payload?: unknown }> | undefined }) =>
+    (r.interrupts?.[0]?.payload as { data?: WorkshopContract })?.data;
+
+  it("renders a whole-value template into the interrupt agenda", async () => {
+    const compiled = await compileGraph(templated("{{ state.questions }}"), {});
+    const r1 = await compiled.run({
+      threadId: "ws-tpl-1",
+      input: { questions: ["Who is the user?", { id: "risk", title: "Risks", description: "what breaks" }] },
+      onInterrupt: "fail",
+    });
+    expect(r1.status).toBe("interrupted");
+    expect(dataOf(r1)?.agenda).toEqual([
+      { id: "who-is-the-user", title: "Who is the user?" },
+      { id: "risk", title: "Risks", description: "what breaks" },
+    ]);
+  });
+
+  it("applies requireCoverage to the rendered list", async () => {
+    const compiled = await compileGraph(templated("{{ state.questions }}", { requireCoverage: true }), {});
+    await compiled.run({ threadId: "ws-tpl-2", input: { questions: ["alpha", "beta"] }, onInterrupt: "fail" });
+    const r2 = await compiled.resume({
+      threadId: "ws-tpl-2",
+      resume: { output: { title: "t" }, coverage: { alpha: true }, endedReason: "completed" },
+      onInterrupt: "fail",
+    });
+    expect(r2.status).toBe("interrupted");
+    expect(r2.interrupts?.[0]?.validationError).toMatch(/agenda item\(s\) not covered: beta/);
+    const r3 = await compiled.resume({
+      threadId: "ws-tpl-2",
+      resume: { output: { title: "t" }, coverage: { alpha: true, beta: true }, endedReason: "completed" },
+      onInterrupt: "fail",
+    });
+    expect(r3.status).toBe("completed");
+  });
+
+  it("still renders templates inside a literal array", async () => {
+    const compiled = await compileGraph(templated(["{{ state.note }} first", "second"]), {});
+    const r1 = await compiled.run({ threadId: "ws-tpl-3", input: { note: "hello" }, onInterrupt: "fail" });
+    expect(dataOf(r1)?.agenda.map((a) => a.title)).toEqual(["hello first", "second"]);
+  });
+
+  it("fails the node when the template does not render to a non-empty array", async () => {
+    for (const [name, input] of [
+      ["a string", { note: "not a list" }],
+      ["an empty array", { questions: [] }],
+      ["an array with a number", { questions: [3] }],
+    ] as const) {
+      const expr = name === "a string" ? "{{ state.note }}" : "{{ state.questions }}";
+      const compiled = await compileGraph(templated(expr), {});
+      const r = await compiled.run({ threadId: `ws-tpl-bad-${name}`, input, onInterrupt: "fail" });
+      expect(r.status, name).toBe("error");
+      expect(r.error?.message, name).toContain('workshop node "feature-workshop" agenda');
+    }
+  });
+
+  it("rejects a template with text around the {{ }} at schema time", () => {
+    const parse = (agenda: unknown) => WorkshopWithSchema.safeParse({ agenda });
+    expect(parse("{{ state.questions }}").success).toBe(true);
+    expect(parse("  {{ state.questions }}  ").success).toBe(true);
+    expect(parse("Questions: {{ state.questions }}").success).toBe(false);
+    expect(parse("{{ state.a }}{{ state.b }}").success).toBe(false);
+    expect(parse("just text").success).toBe(false);
+    expect(parse(["a", "b"]).success).toBe(true);
   });
 });

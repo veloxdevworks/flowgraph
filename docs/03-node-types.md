@@ -1018,6 +1018,8 @@ A specialized HITL node for a **bounded conversation** that produces a structure
     output: { to: brief }
 ```
 
+**Templated agenda.** `agenda` may also be one whole-value template that renders to the list, for example `agenda: "{{ state.questions }}"` when a prepare node produced the questions. After rendering it must be a non-empty array of strings or `{ id?, title, description? }` objects; anything else (a string, an empty array, a number item) fails the node with an error naming it, instead of becoming an empty agenda. Text around the braces, such as `"Questions: {{ state.questions }}"`, is rejected when the graph is validated, because that renders a string. `requireCoverage` applies to the rendered list, and the interrupt carries the rendered agenda. Ids come from the titles, so keep titles stable between the interrupt and the resume. Strings inside a literal array are still templates (`agenda: ["{{ state.topic }} scope"]`).
+
 The node writes `{ output, transcript, coverage, endedReason, complete }`, so the deliverable above is `state.brief.output`. `complete` says whether `output` satisfies the whole schema.
 
 **Sessions that end early.** By default every accepted output satisfies `with.schema`, however the session ended, so later nodes can rely on it. A client should not submit an output that would be rejected: `checkWorkshopOutput` in `@flowgraph/spec` is the same rule the engine applies. The `finish` facilitator tool uses it and stays open with an error naming what is missing, and the desktop opens the form prefilled with the draft when the human ends early or time runs out.
