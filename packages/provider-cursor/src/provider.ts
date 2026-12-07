@@ -5,6 +5,7 @@
 import type {
   ProviderAdapter,
   AgentRequest,
+  AgentThinking,
   AgentResult,
   ProviderRunContext,
   AgentStep,
@@ -43,11 +44,58 @@ export interface CursorProviderOptions {
   cwd?: string;
   models?: string[];
   agentFactory?: CursorAgentFactory;
+  /** Default reasoning control; a node's `with.thinking.modelParams` override it key by key. */
+  thinking?: Pick<AgentThinking, "modelParams">;
+  /**
+   * The models and parameters this account may use, as `Cursor.models.list()`
+   * returns them. With a catalog, `validate()` rejects unknown parameter ids and
+   * values. Without one, the adapter lists models once before the first run that
+   * sets `modelParams` and checks them there, before any billed call.
+   */
+  modelCatalog?: CursorModelInfo[];
+  /** Override how the catalog is fetched (tests, hosts with their own cache). */
+  listModels?: () => Promise<CursorModelInfo[]>;
   /**
    * Follow-up turns allowed when `with.schema` output does not validate
    * (0–2, default 2). Each repair is another billed Cursor run.
    */
   outputRepairs?: number;
+}
+
+/** The parts of an SDK `ModelListItem` the adapter checks parameters against. */
+export interface CursorModelInfo {
+  id: string;
+  aliases?: string[] | undefined;
+  parameters?: Array<{ id: string; values: Array<{ value: string }> }> | undefined;
+}
+
+/**
+ * Why `params` are not valid for `model` in `catalog`, or `undefined`. Only ids
+ * and values the catalog lists are accepted; nothing is guessed or dropped.
+ */
+export function modelParamsProblem(
+  model: string,
+  params: Record<string, string>,
+  catalog: readonly CursorModelInfo[],
+): string | undefined {
+  const entry = catalog.find((m) => m.id === model || (m.aliases ?? []).includes(model));
+  if (!entry) return `model "${model}" is not in this account's Cursor model list`;
+  for (const [id, value] of Object.entries(params)) {
+    const def = (entry.parameters ?? []).find((p) => p.id === id);
+    if (!def) {
+      const known = (entry.parameters ?? []).map((p) => p.id);
+      return `model "${model}" has no parameter "${id}"${known.length ? ` (known: ${known.join(", ")})` : " (it takes no parameters)"}`;
+    }
+    if (!def.values.some((v) => v.value === value)) {
+      return `model "${model}" parameter "${id}" does not accept "${value}" (allowed: ${def.values.map((v) => v.value).join(", ")})`;
+    }
+  }
+  return undefined;
+}
+
+async function defaultListModels(apiKey: string | undefined): Promise<CursorModelInfo[]> {
+  const { Cursor } = await import("@cursor/sdk");
+  return Cursor.models.list(apiKey ? { apiKey } : undefined);
 }
 
 /** Most follow-up turns spent repairing schema output. */
@@ -142,6 +190,20 @@ function tryParseJson(text: string): unknown {
 export function createCursorProvider(options: CursorProviderOptions = {}): ProviderAdapter {
   const name = options.name ?? "cursor";
   const agentFactory = options.agentFactory ?? defaultAgentFactory;
+  const defaultModel = options.model ?? "composer-2.5";
+  let catalog: Promise<CursorModelInfo[]> | undefined = options.modelCatalog
+    ? Promise.resolve(options.modelCatalog)
+    : undefined;
+  const modelCatalog = () => {
+    catalog ??= (options.listModels ?? (() => defaultListModels(options.apiKey ?? process.env[options.apiKeyEnv ?? "CURSOR_API_KEY"])))();
+    // A failed listing is not cached, so a later run can retry it.
+    catalog.catch(() => { catalog = undefined; });
+    return catalog;
+  };
+  const mergedParams = (req: Pick<AgentRequest, "thinking">): Record<string, string> | undefined => {
+    const merged = { ...options.thinking?.modelParams, ...req.thinking?.modelParams };
+    return Object.keys(merged).length ? merged : undefined;
+  };
 
   return {
     name,
@@ -151,10 +213,11 @@ export function createCursorProvider(options: CursorProviderOptions = {}): Provi
       structuredOutput: false,
       streaming: true,
       mcp: true,
+      thinking: ["modelParams"],
       ...(options.models ? { models: options.models } : {}),
     },
 
-    validate(config: unknown) {
+    validate(config: unknown, node?: { id: string; model?: string | undefined }) {
       const diags: Array<{ severity: "error" | "warning"; message: string }> = [];
       const cfg = config as {
         tools?: Array<Record<string, unknown>>;
@@ -173,6 +236,12 @@ export function createCursorProvider(options: CursorProviderOptions = {}): Provi
             "Cursor provider cannot gate native builtin tools per-call (no canUseTool callback). " +
             "Use function tools (@flowgraph/tools-fs) or switch to provider: claude for per-call HITL on Read/Edit/Bash.",
         });
+      }
+
+      const params = mergedParams(config as { thinking?: AgentThinking } | undefined ?? {});
+      if (params && options.modelCatalog) {
+        const problem = modelParamsProblem(node?.model ?? defaultModel, params, options.modelCatalog);
+        if (problem) diags.push({ severity: "error", message: `with.thinking.modelParams: ${problem}.` });
       }
 
       // A key passed in directly needs no environment variable; otherwise check the configured name.
@@ -196,9 +265,24 @@ export function createCursorProvider(options: CursorProviderOptions = {}): Provi
       const model = effectiveModel(req, options.model) ?? "composer-2.5";
       const apiKey = options.apiKey ?? process.env[options.apiKeyEnv ?? "CURSOR_API_KEY"];
 
+      // Model params are passed only when the account's model list names them.
+      const params = mergedParams(req);
+      if (params) {
+        const problem = modelParamsProblem(model, params, await modelCatalog());
+        if (problem) {
+          throw Object.assign(new Error(`Cursor provider "${name}": with.thinking.modelParams: ${problem}`), {
+            code: "PROVIDER_MODEL_PARAM_UNKNOWN",
+            retryable: false,
+          });
+        }
+      }
+
       const agentOptions: Record<string, unknown> = {
         apiKey,
-        model: { id: model },
+        model: {
+          id: model,
+          ...(params ? { params: Object.entries(params).map(([id, value]) => ({ id, value })) } : {}),
+        },
       };
 
       const customTools = buildCustomTools(req.tools, ctx);

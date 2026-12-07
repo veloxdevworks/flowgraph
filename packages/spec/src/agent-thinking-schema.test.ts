@@ -1,0 +1,42 @@
+import { describe, expect, it } from "vitest";
+import { AgentWithSchema, ClaudeProviderConfigSchema, CursorProviderConfigSchema } from "./index.js";
+
+describe("with.thinking", () => {
+  it("accepts a token budget and model params", () => {
+    expect(AgentWithSchema.safeParse({ prompt: "p", thinking: { budgetTokens: 0 } }).success).toBe(true);
+    expect(AgentWithSchema.safeParse({ prompt: "p", thinking: { budgetTokens: 16000 } }).success).toBe(true);
+    expect(AgentWithSchema.safeParse({ prompt: "p", thinking: { modelParams: { thinking: "high" } } }).success).toBe(true);
+  });
+
+  it.each([
+    { budgetTokens: -1 },
+    { budgetTokens: 1.5 },
+    { modelParams: { thinking: 3 } },
+    { effort: "high" },
+  ])("rejects %j", (thinking) => {
+    expect(AgentWithSchema.safeParse({ prompt: "p", thinking }).success).toBe(false);
+  });
+});
+
+describe("Claude and Cursor provider options", () => {
+  it("accept provider-level thinking defaults", () => {
+    expect(ClaudeProviderConfigSchema.safeParse({ kind: "claude", thinking: { budgetTokens: 4000 } }).success).toBe(true);
+    expect(CursorProviderConfigSchema.safeParse({ kind: "cursor", thinking: { modelParams: { a: "b" } }, outputRepairs: 1 }).success).toBe(true);
+  });
+
+  it.each(["apiKey", "permissionMode", "extraArgs", "maxThinkingTokens", "agentFactory"])(
+    "refuse %s smuggled through options",
+    (key) => {
+      expect(ClaudeProviderConfigSchema.safeParse({ kind: "claude", options: { [key]: "x" } }).success).toBe(false);
+      expect(CursorProviderConfigSchema.safeParse({ kind: "cursor", options: { [key]: "x" } }).success).toBe(false);
+    },
+  );
+
+  it("still accept options.models", () => {
+    expect(ClaudeProviderConfigSchema.safeParse({ kind: "claude", options: { models: ["claude-sonnet-4.5"] } }).success).toBe(true);
+  });
+
+  it("bound Cursor outputRepairs to 0–2", () => {
+    expect(CursorProviderConfigSchema.safeParse({ kind: "cursor", outputRepairs: 3 }).success).toBe(false);
+  });
+});

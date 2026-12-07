@@ -517,6 +517,20 @@ const AgentImageSourceSchema = z.union([
   }),
 ]);
 
+/**
+ * Per-node reasoning control. Each field maps onto one SDK option on the
+ * pinned adapters; a provider that cannot honor a field fails validation and
+ * the node, rather than ignoring it.
+ */
+export const AgentThinkingSchema = z
+  .object({
+    /** Claude: SDK `maxThinkingTokens`. 0 turns extended thinking off. */
+    budgetTokens: z.number().int().min(0).optional(),
+    /** Cursor: model parameters (`model.params`), ids and values from `Cursor.models.list()`. */
+    modelParams: z.record(z.string().min(1), z.string().min(1)).optional(),
+  })
+  .strict();
+
 export const AgentWithSchema = BaseWithSchema.extend({
   streaming: z.boolean().optional(),
   /** Reference to a reusable agent definition (AGENT.md), resolved at run time. */
@@ -544,6 +558,8 @@ export const AgentWithSchema = BaseWithSchema.extend({
   memory: AgentMemorySchema.optional(),
   /** Context budget and history management (see AgentContextSchema). */
   context: AgentContextSchema.optional(),
+  /** Reasoning control; overrides the provider's `thinking` field by field. */
+  thinking: AgentThinkingSchema.optional(),
 }).strict();
 
 // skill node
@@ -1304,13 +1320,27 @@ export const ClaudePermissionModeSchema = z.enum([
   "dontAsk",
 ]);
 
+/**
+ * The only keys `providers.<claude|cursor>.options` may carry. Everything the
+ * adapters read is a typed field; the bag is not forwarded to the SDK, so keys
+ * such as `apiKey` or `permissionMode` cannot be smuggled in through it.
+ */
+const AgentProviderOptionsSchema = z
+  .object({
+    /** Model ids this provider accepts (checked by `flowgraph validate`). */
+    models: z.array(z.string().min(1)).optional(),
+  })
+  .strict();
+
 export const ClaudeProviderConfigSchema = z.object({
   kind: z.literal("claude"),
   model: z.string().optional(),
   permissionMode: ClaudePermissionModeSchema.optional(),
   cwd: z.string().optional(),
   apiKeyEnv: z.string().optional(),
-  options: z.record(z.unknown()).optional(),
+  /** Default reasoning control for this provider's nodes; `with.thinking` overrides it. */
+  thinking: AgentThinkingSchema.optional(),
+  options: AgentProviderOptionsSchema.optional(),
 });
 
 export const CursorRuntimeSchema = z.enum(["local", "cloud"]);
@@ -1320,7 +1350,11 @@ export const CursorProviderConfigSchema = z.object({
   model: z.string().optional(),
   runtime: CursorRuntimeSchema.optional(),
   apiKeyEnv: z.string().optional(),
-  options: z.record(z.unknown()).optional(),
+  /** Default reasoning control for this provider's nodes; `with.thinking` overrides it. */
+  thinking: AgentThinkingSchema.optional(),
+  /** Follow-up turns spent repairing output that fails `with.schema` (0–2, default 2). */
+  outputRepairs: z.number().int().min(0).max(2).optional(),
+  options: AgentProviderOptionsSchema.optional(),
 });
 
 export const CliVendorSchema = z.enum(["claude", "cursor", "codex", "grok"]);

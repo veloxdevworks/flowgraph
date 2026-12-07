@@ -6,6 +6,7 @@ import { z } from "zod";
 import type {
   ProviderAdapter,
   AgentRequest,
+  AgentThinking,
   AgentResult,
   ProviderRunContext,
   AgentStep,
@@ -81,6 +82,8 @@ export interface ClaudeProviderOptions {
   /** Environment variable that holds the API key when `apiKey` is not given (default ANTHROPIC_API_KEY). */
   apiKeyEnv?: string;
   models?: string[];
+  /** Default reasoning control; a node's `with.thinking` overrides it. */
+  thinking?: Pick<AgentThinking, "budgetTokens">;
   deps?: ClaudeSdkDeps;
 }
 
@@ -256,6 +259,7 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
       streaming: true,
       builtinTools: [...CLAUDE_BUILTIN_TOOLS],
       mcp: true,
+      thinking: ["budgetTokens"],
       ...(options.models ? { models: options.models } : {}),
     },
 
@@ -319,6 +323,11 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
       }
       if (options.apiKey) {
         queryOptions["apiKey"] = options.apiKey;
+      }
+      // SDK 0.1.x has maxThinkingTokens only; `effort` and `thinking` need a newer SDK.
+      const budgetTokens = req.thinking?.budgetTokens ?? options.thinking?.budgetTokens;
+      if (budgetTokens !== undefined) {
+        queryOptions["maxThinkingTokens"] = budgetTokens;
       }
       if (req.schema) {
         queryOptions["outputFormat"] = { type: "json_schema", schema: req.schema };

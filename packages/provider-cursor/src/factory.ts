@@ -44,6 +44,10 @@ export async function createCursorProviderFromConfig(
     runtime: (cfg.runtime ?? "local") as CursorRuntime,
     apiKeyEnv,
     ...(cfg.model ? { model: cfg.model } : {}),
-    ...(cfg.options ?? {}),
+    ...(cfg.thinking?.modelParams ? { thinking: { modelParams: cfg.thinking.modelParams } } : {}),
+    ...(cfg.outputRepairs !== undefined ? { outputRepairs: cfg.outputRepairs } : {}),
+    // Explicit allowlist: the options bag never reaches the adapter or the SDK
+    // wholesale, so it cannot override apiKey, agentFactory or the like.
+    ...(cfg.options?.models ? { models: cfg.options.models } : {}),
   });
 }

@@ -234,6 +234,25 @@ providers:
 
 Auth: `ANTHROPIC_API_KEY` (env/secret, or `apiKeyEnv` override). Requirements documented for preflight (Node ≥ 18; bundled binary).
 
+**Thinking.** `with.thinking.budgetTokens` (or the provider-level `thinking.budgetTokens` default) becomes the SDK's `maxThinkingTokens`; `0` turns extended thinking off. Unset leaves the SDK default. The pinned SDK (0.1.x) has no `effort` level or `thinking` object; those need an SDK upgrade, so they are not accepted yet. Some newer models treat a thinking budget as on or off rather than as a cap. `modelParams` is a Cursor field and fails validation here.
+
+```yaml
+providers:
+  claude:
+    kind: claude
+    thinking: { budgetTokens: 4000 }   # default for this provider's nodes
+
+nodes:
+  - id: plan
+    type: agent
+    provider: claude
+    with:
+      prompt: "Plan the migration"
+      thinking: { budgetTokens: 16000 } # this node only
+```
+
+**`options`.** Only `options.models` (the model ids `flowgraph validate` accepts) is read. Every other setting is a typed field, and the bag is never forwarded to the SDK, so keys such as `apiKey` or `permissionMode` in `options` fail validation instead of overriding the typed fields.
+
 ## 4. Adapter: Cursor (`@flowgraph/provider-cursor`)
 
 ```yaml
@@ -257,9 +276,21 @@ Local runs always set `local.trust: true` (same idea as Cursor CLI `--trust`): f
 providers:
   cursor:
     kind: cursor
-    options:
-      outputRepairs: 1   # 0 turns repair off
+    outputRepairs: 1   # 0 turns repair off
 ```
+
+**Thinking.** The Cursor SDK has no effort enum or thinking budget. It takes model parameters, `model.params`, whose ids and values come from `Cursor.models.list()` for the account and model. `with.thinking.modelParams` (merged key by key over the provider-level `thinking.modelParams`) is sent as `model.params`, and only ids and values that list names are accepted. The model may be named by id or alias. Before the first run that sets parameters, the adapter lists the account's models once and fails the node with `PROVIDER_MODEL_PARAM_UNKNOWN` before creating an agent if a parameter, value or model is not listed. A host that passes `modelCatalog` (the list it already has) to `createCursorProvider` gets the same check in `validate()`, so `flowgraph validate` and compile reject it. Without a catalog, `validate()` cannot check offline and leaves it to the run. `budgetTokens` is a Claude field and fails validation here.
+
+```yaml
+providers:
+  cursor:
+    kind: cursor
+    model: gpt-5
+    thinking:
+      modelParams: { reasoning: medium }   # ids and values from Cursor.models.list()
+```
+
+**`options`.** Only `options.models` is read; other keys fail validation and are never forwarded to the SDK.
 
 **Governance note:** Custom tools (skills/nodes/functions) route through flowgraph `checkToolCall`/`reportToolResult`. Native Cursor builtin tools do not support per-call `canUseTool`; `validate()` warns when combining `tools.builtin` with `permission: ask` or `agent:beforeToolCall` hooks — use `provider: claude` or `@flowgraph/tools-fs` for fine-grained file-tool gating.
 
@@ -373,8 +404,8 @@ The compiler validates `options` against the plugin's `optionsSchema` / `validat
 | LangChain / Google | `@flowgraph/core` (built-in) + `@langchain/google-genai` | `GOOGLE_API_KEY` | `vendor: google` |
 | LangChain / Ollama | `@flowgraph/core` (built-in) + `@langchain/ollama` | _(none)_ | `baseUrl: http://localhost:11434` |
 | LangChain / Bedrock | `@flowgraph/core` (built-in) + `@langchain/aws` | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN`, or `AWS_PROFILE` | `vendor: bedrock`, `region`, inference-profile `model` ID |
-| Claude Agent SDK | `@flowgraph/provider-claude` | `ANTHROPIC_API_KEY` | `apiKeyEnv` in `providers.claude` |
-| Cursor SDK | `@flowgraph/provider-cursor` | `CURSOR_API_KEY` | `apiKeyEnv`, `runtime: local\|cloud` |
+| Claude Agent SDK | `@flowgraph/provider-claude` | `ANTHROPIC_API_KEY` | `apiKeyEnv`, `permissionMode`, `cwd`, `thinking` in `providers.claude` |
+| Cursor SDK | `@flowgraph/provider-cursor` | `CURSOR_API_KEY` | `apiKeyEnv`, `runtime: local\|cloud`, `thinking`, `outputRepairs` |
 
 MCP OAuth tokens (`.flowgraph/mcp-oauth/`) and LLM API keys are independent. For MCP setup, OAuth flows, and CI patterns, see [15 — MCP operations](./15-mcp-operations.md).
 

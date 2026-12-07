@@ -56,6 +56,7 @@ export {
   ScriptWithSchema,
   FailWithSchema,
   AgentWithSchema,
+  AgentThinkingSchema,
   SkillWithSchema,
   SubgraphWithSchema,
   MapWithSchema,
