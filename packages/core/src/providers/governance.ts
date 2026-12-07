@@ -6,11 +6,34 @@
  */
 
 import type { NodeRunContext } from "../context.js";
+import { assertSandboxToolCall, sandboxesOf } from "../sandbox/profile.js";
 
 export interface GovernanceCtx {
   node: NodeRunContext;
   state: Record<string, unknown>;
   permission: "auto" | "ask" | "deny";
+  /**
+   * Whether `tool` runs through flowgraph (a function, node, skill or mapped
+   * builtin). Those check the node's sandbox profile where they run; every
+   * other name is a provider-native tool and is checked here.
+   */
+  isFlowgraphTool?: (tool: string) => boolean;
+}
+
+/**
+ * Throws SANDBOX_DENIED when the node's sandbox profile does not allow a
+ * provider-native tool call (Claude Read/Edit/Bash/WebFetch…). No-op without a
+ * profile. `refuseUnknown` fails closed on a native tool the checker does not know.
+ */
+export function checkSandboxToolCall(
+  g: Pick<GovernanceCtx, "node" | "isFlowgraphTool">,
+  tool: string,
+  args: unknown,
+  opts: { refuseUnknown?: boolean } = {},
+): void {
+  const stack = sandboxesOf(g.node);
+  if (stack.length === 0 || g.isFlowgraphTool?.(tool)) return;
+  assertSandboxToolCall(stack, tool, args, { cwd: g.node.workspace, ...opts });
 }
 
 export async function requireToolApproval(
@@ -46,6 +69,8 @@ export async function checkToolCall(
     throw new Error(`Tool calls are disabled for this agent node (permission: deny).`);
   }
 
+  // The profile is checked before anyone is asked to approve the call.
+  checkSandboxToolCall(g, tool, args);
   let callArgs = args;
   if (g.permission === "ask") {
     await requireToolApproval(g.node, tool, callArgs, "Approve tool call");
@@ -64,7 +89,11 @@ export async function checkToolCall(
     if (c?.kind === "interrupt") {
       await requireToolApproval(g.node, tool, callArgs, c.reason);
     }
-    if (r.payload.args !== undefined) callArgs = r.payload.args;
+    if (r.payload.args !== undefined && r.payload.args !== callArgs) {
+      callArgs = r.payload.args;
+      // A hook that rewrote the arguments gets the same answer as the model.
+      checkSandboxToolCall(g, tool, callArgs);
+    }
   }
 
   return callArgs;

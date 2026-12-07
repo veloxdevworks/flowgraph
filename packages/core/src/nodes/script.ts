@@ -28,6 +28,43 @@ import { applyOutput } from "./output.js";
 import { secretScope } from "../runtime/secret-scope.js";
 import { findMissingBins, missingToolIssue } from "../runtime/requires.js";
 import { DEFAULT_INHERITED_ENV, pickHostEnv } from "../runtime/child-env.js";
+import { assertSandboxPath, SandboxDeniedError, sandboxAllowsAnyHost, sandboxesOf, type ResolvedSandbox } from "../sandbox/profile.js";
+
+/** Whether this Node's permission model keeps network access behind `--allow-net` (Node 25+). */
+const NODE_GATES_NETWORK = process.allowedNodeEnvironmentFlags.has("--allow-net");
+
+/**
+ * A script runs with Node's permission model. Under a sandbox profile its
+ * grants must stay inside the profile: `fsRead` in the readable roots,
+ * `fsWrite` in the writable ones, child processes only when every profile
+ * allows any command, and network only where Node can withhold it or every
+ * profile allows any host.
+ */
+export function assertScriptWithinSandbox(
+  stack: readonly ResolvedSandbox[],
+  permissions: ScriptPermissions | undefined,
+  workspace: string,
+  nodeId: string,
+  gatesNetwork = NODE_GATES_NETWORK,
+): void {
+  if (stack.length === 0) return;
+  const where = `script node "${nodeId}"`;
+  for (const p of permissions?.fsRead ?? []) if (p) assertSandboxPath(stack, p, "read", workspace, `${where} permissions.fsRead`);
+  for (const p of permissions?.fsWrite ?? []) if (p) assertSandboxPath(stack, p, "write", workspace, `${where} permissions.fsWrite`);
+  if (permissions?.childProcess) {
+    const open = stack.find((s) => !s.commands.includes("*"));
+    if (open) {
+      throw new SandboxDeniedError(
+        `${where}: permissions.childProcess lets the script start any program, which ${open.label} allows only with commands: ["*"]`,
+      );
+    }
+  }
+  if (!gatesNetwork && !sandboxAllowsAnyHost(stack)) {
+    throw new SandboxDeniedError(
+      `${where}: Node ${process.versions.node} cannot keep a script off the network, so it runs only under network: ["*"] (Node 25+ withholds network from scripts)`,
+    );
+  }
+}
 
 const configSchema = ScriptWithSchema;
 type Config = z.infer<typeof configSchema>;
@@ -322,6 +359,7 @@ export const scriptNode = defineNode<Config>({
         }
         if (code === undefined) throw new Error(`script node "${ctx.nodeId}": provide exactly one of code or file`);
 
+        assertScriptWithinSandbox(sandboxesOf(ctx), permissions, ctx.workspace, ctx.nodeId);
         assertHostProbeAllowed(nodePolicyOf(ctx), config.requires, `script node "${ctx.nodeId}"`);
         const missing = await findMissingBins(config.requires);
         if (missing.length > 0) {

@@ -71,7 +71,7 @@ See [examples/fs-agent](../examples/fs-agent/).
 
 ### Provider-native file tools
 
-When using `provider: claude`, prefer Claude Agent SDK builtin tools (`Read`, `Edit`, `Bash`, …). They are gated by the same `permission` / `runtime.hooks` model via the SDK's `canUseTool` callback mapped to flowgraph governance — no need for `@flowgraph/tools-fs` unless you want a provider-agnostic sandbox.
+When using `provider: claude`, prefer Claude Agent SDK builtin tools (`Read`, `Edit`, `Bash`, …). They are gated by the same `permission` / `runtime.hooks` model via the SDK's `canUseTool` callback mapped to flowgraph governance — no need for `@flowgraph/tools-fs` unless you want a provider-agnostic sandbox. To limit which paths, commands and hosts they reach, give the node a [sandbox profile](#3-sandbox-profiles-per-node).
 
 For `provider: cursor`, use `@flowgraph/tools-fs` function tools (`fs_read`, `fs_write`, …) when you need per-call HITL on file operations; Cursor native builtins cannot be gated per-call.
 
@@ -91,3 +91,59 @@ registerFsTools({
 ```
 
 Then compile/run the graph as usual.
+
+## 3. Sandbox profiles (per node)
+
+A sandbox profile says what one node may reach: which folders it may read, which it may write, which commands it may run and which network hosts it may contact. It is plain data in the graph, not a hook, and every check against it lives in one place in the engine (`packages/core/src/sandbox/profile.ts`).
+
+```yaml
+sandboxes:
+  docs-writer:
+    read: [src, docs]            # readable roots; relative to the node's workspace, or absolute
+    write: [docs]                # writable roots; these are readable too
+    commands:                    # command patterns
+      - git status
+      - git diff *
+      - pnpm test *
+    network: [api.github.com, "*.npmjs.org"]
+
+nodes:
+  - id: write-docs
+    type: agent
+    provider: claude
+    sandbox: docs-writer         # a name from sandboxes, or an inline profile
+    with:
+      prompt: Update the docs for the change in src/.
+      tools:
+        - builtin: [Read, Edit, Bash, Grep]
+```
+
+Anything a profile does not list is refused. An omitted list allows nothing of that kind, so a profile with no `network` allows no hosts. A refused call fails with `SANDBOX_DENIED`; for an agent tool call, the model gets the message as the tool's error and can try something else.
+
+**Command patterns** are words separated by spaces, matched against a program and its arguments. `*` inside a word matches any characters in that word (`--format=*`). A last word of `*` matches any remaining arguments, including none (`pnpm test *` matches `pnpm test` and `pnpm test --filter core`). `*` alone allows every command. Patterns are not regexes and are never passed to a shell.
+
+**Hosts** are names: `api.github.com` matches only that host, `*.npmjs.org` matches its subdomains (not `npmjs.org` itself), and `*` matches any host.
+
+### Where it is enforced
+
+| What | How the profile is checked |
+|---|---|
+| Claude builtins (`Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash`, `WebFetch`, `WebSearch`, …) | In a `PreToolUse` hook, which Claude Code runs before its own allow rules. A builtin listed in `allowedTools` is still checked. A native tool the checker does not know is refused. |
+| Other providers' native tools | Through `checkToolCall`, before any `permission: ask` approval or `agent:beforeToolCall` hook. A hook that rewrites the arguments is checked again. |
+| `fs_*` tools (`@flowgraph/tools-fs`) | In each tool, on the resolved real path, on top of the `workspaceRoot` sandbox. |
+| `shell` nodes | Before spawn: the program and its arguments (or, with `shell: true`, the whole command line) and the working directory. |
+| `script` nodes | Before spawn: `permissions.fsRead` must lie in the readable roots and `fsWrite` in the writable ones. `childProcess: true` needs `commands: ["*"]`. Node 22 cannot keep a script off the network, so there a script runs under a profile only with `network: ["*"]`; Node 25 and later withhold network from scripts. |
+| Command skills | Before spawn, like a `shell` node. An executable skill runs its handler inside the engine process, which a profile cannot confine, so it is refused. |
+| `http` nodes | The URL's host, and the host of every redirect, must be in `network`. |
+
+**Bash and shell command lines.** A line is split into its commands (`;`, `&&`, `||`, `|`, `&`, newlines). Every command must match a pattern. Every argument that names a path (contains `/`, starts with `~` or `.`, or names an existing entry in the working directory) must be inside the readable roots, after links are followed. A `>` / `>>` target must be inside the writable roots and a `<` source inside the readable ones. URLs in arguments must have a listed host. The working directory itself must be readable, since `ls` or `grep -r` with no path read it. A line that uses shell features whose effect cannot be known without running it is refused: `$x`, `${x}`, `$(…)`, backticks, process substitution, here-documents, subshells and brace groups. `cd`, `pushd` and `popd` are refused even when a pattern names them, because a later check could not follow the new directory.
+
+**What a profile cannot see.** A command pattern grants a program. A program that runs code of its own (`python`, `node`, `sh -c`, `make`) can reach whatever the operating system lets it, so only allow such programs where that is acceptable. Network access by a command that is not a URL argument (`git push`, `npm install`) is not visible to these checks. Under Claude, Claude Code's own sandbox backs the profile for Bash (see [08 — Providers](./08-providers.md#3-adapter-claude-flowgraphprovider-claude)). MCP servers run outside the engine; their tools are not checked against a profile, and `validate` warns (`SANDBOX_MCP_UNCHECKED`).
+
+### Which nodes take a profile
+
+`sandbox` is accepted on `agent`, `shell`, `script`, `skill`, `subgraph`, `map` and `http` nodes, and on node types that reach nothing on the host (`function`, `router`, `hitl`, `wait`, …). Any other type is a validation error (`SANDBOX_UNSUPPORTED`).
+
+Profiles stack. A `subgraph` (or `map`) node's profile applies to every node inside it, and a node an agent calls as a tool runs under the agent's profile as well as its own. Every profile in the stack must allow an access. A node type that cannot honor a profile fails with `SANDBOX_DENIED` when it runs under an inherited one.
+
+Other diagnostics: `SANDBOX_UNKNOWN` (a name not declared under `sandboxes`) and `SANDBOX_NAMED_PLACED` (a node with `runsOn` must write its profile inline, because the worker receives the node and not the graph's `sandboxes`).

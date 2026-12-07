@@ -1,5 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { z } from "zod";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
 import { compileGraph, registerTool, type GraphSpec } from "@flowgraph/core";
 import { createClaudeProvider, type ClaudeQueryFn } from "./provider.js";
 
@@ -147,5 +150,72 @@ describe("@flowgraph/provider-claude", () => {
     const compiled = await compileGraph(graphSpec, { providers: [provider] });
     await compiled.run({ input: {} });
     expect(canUseTool).toBeUndefined();
+  });
+
+  it("enforces a node's sandbox profile in a PreToolUse hook, before Claude's allow rules", async () => {
+    let options: Record<string, unknown> | undefined;
+    const provider = createClaudeProvider({
+      deps: {
+        query: (req) => {
+          options = req.options;
+          return fakeQuery([{ type: "result", subtype: "success", result: "ok" }])(req);
+        },
+        createSdkMcpServer: () => ({}),
+        tool: () => ({}),
+      },
+    });
+    const ws = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "fg-claude-sb-")));
+    await fs.mkdir(path.join(ws, "src"));
+    const spec = {
+      ...baseSpec({ prompt: "go", tools: [{ builtin: ["Bash", "Read"] }], output: { to: "answer" } }),
+      runtime: { checkpoint: { enabled: false }, workspace: ws },
+      sandboxes: { dev: { read: ["."], write: ["src"], commands: ["cat *", "ls *"], network: ["api.github.com"] } },
+    } as unknown as GraphSpec;
+    (spec.nodes[0] as Record<string, unknown>)["sandbox"] = "dev";
+    const compiled = await compileGraph(spec, { providers: [provider], cwd: ws });
+    expect((await compiled.run({ input: {} })).status).toBe("completed");
+
+    // Bash and Read are pre-approved through allowedTools, which skips canUseTool; the hook still runs.
+    expect(options?.["allowedTools"]).toEqual(expect.arrayContaining(["Bash", "Read"]));
+    const hooks = options?.["hooks"] as { PreToolUse: Array<{ hooks: Array<(i: unknown) => Promise<Record<string, unknown>>> }> };
+    const pre = (tool_name: string, tool_input: unknown) => hooks.PreToolUse[0]!.hooks[0]!({ hook_event_name: "PreToolUse", tool_name, tool_input });
+    const decision = (r: Record<string, unknown>) => (r["hookSpecificOutput"] as { permissionDecision?: string } | undefined)?.permissionDecision ?? "continue";
+
+    expect(decision(await pre("Bash", { command: "ls src" }))).toBe("continue");
+    expect(decision(await pre("Bash", { command: "cat /etc/passwd" }))).toBe("deny");
+    expect(decision(await pre("Bash", { command: "cat ../../etc/passwd" }))).toBe("deny");
+    expect(decision(await pre("Bash", { command: "cat $(echo /etc/passwd)" }))).toBe("deny");
+    expect(decision(await pre("Bash", { command: "rm -rf src" }))).toBe("deny");
+    expect(decision(await pre("Read", { file_path: "/etc/passwd" }))).toBe("deny");
+    expect(decision(await pre("Write", { file_path: path.join(ws, "README.md") }))).toBe("deny");
+    expect(decision(await pre("Write", { file_path: path.join(ws, "src", "x.ts") }))).toBe("continue");
+    expect(decision(await pre("SomeFutureTool", {}))).toBe("deny");
+
+    // Claude's own sandbox backs the profile: no unsandboxed escape, network limited to the profile's hosts.
+    expect(options?.["sandbox"]).toEqual({
+      enabled: true,
+      autoAllowBashIfSandboxed: false,
+      allowUnsandboxedCommands: false,
+      network: { allowedDomains: ["api.github.com"] },
+    });
+    await fs.rm(ws, { recursive: true, force: true });
+  });
+
+  it("sets no hook or sandbox without a profile", async () => {
+    let options: Record<string, unknown> | undefined;
+    const provider = createClaudeProvider({
+      deps: {
+        query: (req) => {
+          options = req.options;
+          return fakeQuery([{ type: "result", subtype: "success", result: "ok" }])(req);
+        },
+        createSdkMcpServer: () => ({}),
+        tool: () => ({}),
+      },
+    });
+    const compiled = await compileGraph(baseSpec({ prompt: "go", output: { to: "answer" } }), { providers: [provider] });
+    await compiled.run({ input: {} });
+    expect(options?.["hooks"]).toBeUndefined();
+    expect(options?.["sandbox"]).toBeUndefined();
   });
 });

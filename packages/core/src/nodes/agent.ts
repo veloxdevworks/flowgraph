@@ -16,7 +16,7 @@ import { normalizeTools, expandSkillTools, mergeTools, type ToolRef, type ToolWi
 import { expandMcpTools, requireMcpHub } from "../mcp/expand.js";
 import { unsupportedThinking, type AgentRequest, type ProviderRunContext, type TokenUsage } from "../providers/types.js";
 import { askHuman, askHumanTool, legacyAskHuman } from "../providers/ask-human.js";
-import { checkToolCall, reportToolResult } from "../providers/governance.js";
+import { checkSandboxToolCall, checkToolCall, reportToolResult } from "../providers/governance.js";
 import { loadResolvedAgent } from "./agent-runner.js";
 import { assertAgentRefAllowed, assertToolAllowed, nodePolicyOf } from "../node-policy.js";
 import { applyOutput } from "./output.js";
@@ -164,10 +164,12 @@ export const agentNode = defineNode<Config>({
           );
         }
 
-        const governance = {
+        const governance: import("../providers/governance.js").GovernanceCtx = {
           node: ctx,
           state,
           permission: req.permission ?? "auto",
+          // Unmapped builtins have a placeholder executor; they are provider-native.
+          isFlowgraphTool: (name) => executors.has(name) && specs.some((t) => t.name === name && t.kind !== "builtin"),
         };
 
         // Replay entries belong to this execution of the graph (see RunScope);
@@ -224,6 +226,7 @@ export const agentNode = defineNode<Config>({
             set: async (index, value) => { replayStore.set(cacheKey, index, value); await replayStore.flush(cacheKey); },
           },
           checkToolCall: (name, args) => checkToolCall(governance, name, args),
+          checkSandbox: (name, args, opts) => checkSandboxToolCall(governance, name, args, opts),
           reportToolResult: (name, args, result) => reportToolResult(governance, name, args, result),
           async invokeTool(name, args) {
             const exec = executors.get(name);

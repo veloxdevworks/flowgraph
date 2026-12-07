@@ -66,6 +66,7 @@ export {
 } from "./tools.js";
 export {
   checkToolCall,
+  checkSandboxToolCall,
   reportToolResult,
   requireToolApproval,
   type GovernanceCtx,

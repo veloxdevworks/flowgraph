@@ -16,6 +16,7 @@ import { defineNode, type CompiledNode, type BuildContext, type NodeResult } fro
 import type { NodeRunContext } from "../context.js";
 import { assertHostProbeAllowed, assertSecretAllowed, nodePolicyOf } from "../node-policy.js";
 import { secretScope } from "../runtime/secret-scope.js";
+import { assertSandboxArgv, assertSandboxShellLine, sandboxesOf } from "../sandbox/profile.js";
 import { applyOutput } from "./output.js";
 import {
   findMissingBins,
@@ -99,6 +100,15 @@ export const shellNode = defineNode<Config>({
         const input = hasInput(scope.input) ? scope.input : undefined;
 
         const allowedExit = config.expect?.exitCode ?? [0];
+
+        // A sandbox profile is checked before anything is spawned.
+        const sandboxes = sandboxesOf(ctx);
+        if (sandboxes.length > 0) {
+          const where = `shell node "${ctx.nodeId}"`;
+          const absCwd = path.resolve(ctx.workspace, cwd);
+          if (useShell) assertSandboxShellLine(sandboxes, command, absCwd, where);
+          else assertSandboxArgv(sandboxes, [command, ...(args ?? [])], absCwd, where);
+        }
 
         assertHostProbeAllowed(nodePolicyOf(ctx), config.requires, `shell node "${ctx.nodeId}"`);
         const missing = await findMissingBins(config.requires);

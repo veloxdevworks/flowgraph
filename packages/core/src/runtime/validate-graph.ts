@@ -6,6 +6,7 @@ import { findMergeableRouters, hookVerbMessage, inputFieldChannel, inputValuePro
 import type { GraphSpec, Diagnostic, NodeSpec } from "@flowgraph/spec";
 import { registry, type NodeRegistry } from "../registry.js";
 import { isReservedChannel, templateRootRefs } from "../node-policy.js";
+import { SANDBOX_ENFORCING_TYPES } from "../sandbox/profile.js";
 import { childChannelRefsInMapping, stateMapOutEntries } from "../nodes/subgraph-merge.js";
 import { isOutputNone, keepsRawOutput, OUTPUTS_CHANNEL } from "./apply-output.js";
 import { fanInLastWriteDiagnostics } from "./fan-in-warning.js";
@@ -1067,6 +1068,45 @@ export function hitlRouterMergeDiagnostics(spec: GraphSpec): Diagnostic[] {
 }
 
 // ---------------------------------------------------------------------------
+// Sandbox profiles
+// ---------------------------------------------------------------------------
+
+/**
+ * `sandbox` on a node: a named profile must be declared under `sandboxes`, the
+ * node type must be one that checks the profile (or reaches nothing on the
+ * host), and a placed node must carry its profile inline (the worker gets the
+ * node, not the graph's `sandboxes`). An agent with MCP tools gets a warning:
+ * MCP servers run outside the profile.
+ */
+export function sandboxDiagnostics(spec: GraphSpec, reg: NodeRegistry = registry): Diagnostic[] {
+  const out: Diagnostic[] = [];
+  const named = (spec as { sandboxes?: Record<string, unknown> }).sandboxes ?? {};
+  const visit = (node: NodeSpec, path: string) => {
+    const sandbox = (node as { sandbox?: unknown }).sandbox;
+    if (sandbox === undefined) return;
+    if (typeof sandbox === "string" && !(sandbox in named)) {
+      out.push({ severity: "error", code: "SANDBOX_UNKNOWN", path: `${path}.sandbox`, message: `Node "${node.id}" uses sandbox "${sandbox}", which is not declared under sandboxes` });
+    }
+    if (!SANDBOX_ENFORCING_TYPES.has(node.type) && !reg.isUntrustedSafe(node.type)) {
+      out.push({ severity: "error", code: "SANDBOX_UNSUPPORTED", path: `${path}.sandbox`, message: `Node "${node.id}" (type ${node.type}) cannot honor a sandbox profile: it reaches the host in ways the profile cannot check` });
+    }
+    if (typeof sandbox === "string" && node.runsOn !== undefined) {
+      out.push({ severity: "error", code: "SANDBOX_NAMED_PLACED", path: `${path}.sandbox`, message: `Node "${node.id}" runs elsewhere (runsOn), so its sandbox must be written inline rather than named` });
+    }
+    const tools = (node.with as { tools?: unknown } | undefined)?.tools;
+    if (Array.isArray(tools) && tools.some((t) => isRecord(t) && "mcp" in t)) {
+      out.push({ severity: "warning", code: "SANDBOX_MCP_UNCHECKED", path: `${path}.sandbox`, message: `Node "${node.id}": MCP servers run outside this node's sandbox profile; their tools are not checked against it` });
+    }
+  };
+  spec.nodes.forEach((node, i) => {
+    visit(node, `nodes.${node.id ?? i}`);
+    const inner = (node.with as { node?: unknown } | undefined)?.node;
+    if (node.type === "map" && isRecord(inner)) visit({ id: `${node.id}[]`, ...inner } as unknown as NodeSpec, `nodes.${node.id}.with.node`);
+  });
+  return out;
+}
+
+// ---------------------------------------------------------------------------
 // Placement (`runsOn`) — ADR-0020
 // ---------------------------------------------------------------------------
 
@@ -1618,6 +1658,7 @@ export function graphBodyLintDiagnostics(spec: GraphSpec, reg: NodeRegistry = re
     ...defaultModelDiagnostics(spec),
     ...subgraphRefDiagnostics(spec),
     ...mapItemBindingDiagnostics(spec),
+    ...sandboxDiagnostics(spec, reg),
   ];
 }
 
@@ -2167,6 +2208,7 @@ export function graphLintDiagnostics(spec: GraphSpec, reg: NodeRegistry = regist
     ...mapItemBindingDiagnostics(spec),
     ...placementDiagnostics(spec),
     ...placementAdjacentHopDiagnostics(spec),
+    ...sandboxDiagnostics(spec, reg),
     ...memoryLintDiagnostics(spec),
     ...contextLintDiagnostics(spec),
   ];

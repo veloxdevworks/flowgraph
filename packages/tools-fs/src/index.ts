@@ -5,7 +5,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { z } from "zod";
-import { registerTool } from "@flowgraph/core";
+import { assertSandboxPath, registerTool, sandboxesOf } from "@flowgraph/core";
 import type { NodeRunContext } from "@flowgraph/core";
 import { resolveSandboxPath, SandboxError } from "./sandbox.js";
 import { registerLocalToolsSchema, type FsOperation } from "./schema.js";
@@ -49,6 +49,11 @@ const editSchema = z.object({
 });
 const deleteSchema = z.object({ path: z.string() });
 
+/** The node's sandbox profile (if any) must also allow the resolved path. */
+function checkProfile(ctx: NodeRunContext, abs: string, access: "read" | "write", tool: string): void {
+  assertSandboxPath(sandboxesOf(ctx), abs, access, path.dirname(abs), `tool "${tool}"`);
+}
+
 function audit(ctx: NodeRunContext, operation: FsOperation, filePath: string, extra?: Record<string, unknown>): void {
   ctx.emit("node.output", { fs: { operation, path: filePath, ...extra } });
 }
@@ -72,6 +77,7 @@ export function registerFsTools(opts: FsToolsOptions): FsToolsRegistration {
       handler: async (args, ctx) => {
         const { path: rel } = readSchema.parse(args);
         const abs = await resolveSandboxPath(workspaceRoot, rel);
+        checkProfile(ctx, abs, "read", "fs_read");
         const content = await fs.readFile(abs, "utf8");
         audit(ctx, "read", rel, { bytes: Buffer.byteLength(content, "utf8") });
         return { path: rel, content };
@@ -93,6 +99,7 @@ export function registerFsTools(opts: FsToolsOptions): FsToolsRegistration {
       handler: async (args, ctx) => {
         const { path: rel } = listSchema.parse(args);
         const abs = await resolveSandboxPath(workspaceRoot, rel);
+        checkProfile(ctx, abs, "read", "fs_list");
         const stat = await fs.stat(abs);
         if (!stat.isDirectory()) {
           throw new SandboxError(`Not a directory: ${rel}`);
@@ -124,6 +131,7 @@ export function registerFsTools(opts: FsToolsOptions): FsToolsRegistration {
       handler: async (args, ctx) => {
         const { path: rel, content } = writeSchema.parse(args);
         const abs = await resolveSandboxPath(workspaceRoot, rel);
+        checkProfile(ctx, abs, "write", "fs_write");
         await fs.mkdir(path.dirname(abs), { recursive: true });
         await fs.writeFile(abs, content, "utf8");
         audit(ctx, "write", rel, { bytes: Buffer.byteLength(content, "utf8") });
@@ -149,6 +157,7 @@ export function registerFsTools(opts: FsToolsOptions): FsToolsRegistration {
       handler: async (args, ctx) => {
         const { path: rel, find, replace } = editSchema.parse(args);
         const abs = await resolveSandboxPath(workspaceRoot, rel);
+        checkProfile(ctx, abs, "write", "fs_edit");
         const before = await fs.readFile(abs, "utf8");
         if (!before.includes(find)) {
           throw new SandboxError(`Text not found in ${rel}`);
@@ -174,6 +183,7 @@ export function registerFsTools(opts: FsToolsOptions): FsToolsRegistration {
       handler: async (args, ctx) => {
         const { path: rel } = deleteSchema.parse(args);
         const abs = await resolveSandboxPath(workspaceRoot, rel);
+        checkProfile(ctx, abs, "write", "fs_delete");
         const stat = await fs.stat(abs);
         if (!stat.isFile()) {
           throw new SandboxError(`Not a file: ${rel}`);

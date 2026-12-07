@@ -119,7 +119,11 @@ export function providerConfigDiagnostics(
           : { model: typeof node.model === "string" ? node.model : undefined, modelSource: "node" },
         providerModel,
       );
-      const validateNode = { id: node.id, ...(typeof requested === "string" ? { model: requested } : {}) };
+      const validateNode = {
+        id: node.id,
+        ...(typeof requested === "string" ? { model: requested } : {}),
+        ...((node as { sandbox?: unknown }).sandbox !== undefined ? { sandbox: true } : {}),
+      };
       for (const diag of adapter.validate(node.with ?? {}, validateNode)) {
         out.push({
           severity: diag.severity,

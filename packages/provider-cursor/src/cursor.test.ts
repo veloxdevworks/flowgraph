@@ -117,4 +117,40 @@ describe("@flowgraph/provider-cursor", () => {
     const local = created?.["local"] as { trust?: boolean } | undefined;
     expect(local?.trust).toBe(true);
   });
+
+  it("turns on Cursor's sandbox under a profile and warns that it cannot hold the roots", async () => {
+    let created: Record<string, unknown> | undefined;
+    const factory = fakeAgentFactory([]);
+    const provider = createCursorProvider({
+      apiKey: "test-key",
+      agentFactory: async (options) => {
+        created = options;
+        return factory(options);
+      },
+    });
+    const spec = baseSpec({ prompt: "go", output: { to: "answer" } });
+    (spec.nodes[0] as Record<string, unknown>)["sandbox"] = { read: ["."], commands: ["git status"] };
+    const compiled = await compileGraph(spec, { providers: [provider] });
+    expect((await compiled.run({ input: {} })).status).toBe("completed");
+    expect((created?.["local"] as Record<string, unknown>)["sandboxOptions"]).toEqual({ enabled: true });
+
+    const warning = provider.validate!({}, { id: "agent", sandbox: true }).find((d) => d.message.includes("sandbox profile"));
+    expect(warning?.severity).toBe("warning");
+    expect(warning?.message).toMatch(/cannot limit Cursor's own tools/);
+  });
+
+  it("leaves Cursor's sandbox alone without a profile", async () => {
+    let created: Record<string, unknown> | undefined;
+    const factory = fakeAgentFactory([]);
+    const provider = createCursorProvider({
+      apiKey: "test-key",
+      agentFactory: async (options) => {
+        created = options;
+        return factory(options);
+      },
+    });
+    const compiled = await compileGraph(baseSpec({ prompt: "go", output: { to: "answer" } }), { providers: [provider] });
+    await compiled.run({ input: {} });
+    expect((created?.["local"] as Record<string, unknown>)["sandboxOptions"]).toBeUndefined();
+  });
 });

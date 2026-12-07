@@ -197,6 +197,8 @@ runtime:
 
 The JSONL sink (or any durable sink) produces a complete, replayable audit log of a run: every input, decision, tool call, and state delta (secrets redacted). Combined with checkpoints, this supports post-hoc debugging, compliance, and "why did the graph do that?" analysis — and feeds the future GUI's run viewer.
 
+A node's [sandbox profile](./11-local-tools.md#3-sandbox-profiles-per-node) is checked before `agent:beforeToolCall` hooks run, and again on arguments a hook rewrites. Use a profile, not a hook, to limit paths, commands and hosts from YAML: hook `where` matches only node, type, tool and channel names.
+
 ## 8. Binding hooks from YAML (curated subset)
 
 For low-code users, a safe subset of hooks is configurable declaratively:
