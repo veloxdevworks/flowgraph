@@ -1075,7 +1075,7 @@ export function hitlRouterMergeDiagnostics(spec: GraphSpec): Diagnostic[] {
  * `sandbox` on a node: a named profile must be declared under `sandboxes`, the
  * node type must be one that checks the profile (or reaches nothing on the
  * host), and a placed node must carry its profile inline (the worker gets the
- * node, not the graph's `sandboxes`). An agent with MCP tools gets a warning:
+ * node, not the graph's `sandboxes`). An agent with MCP tools is an error:
  * MCP servers run outside the profile.
  */
 export function sandboxDiagnostics(spec: GraphSpec, reg: NodeRegistry = registry): Diagnostic[] {
@@ -1095,7 +1095,7 @@ export function sandboxDiagnostics(spec: GraphSpec, reg: NodeRegistry = registry
     }
     const tools = (node.with as { tools?: unknown } | undefined)?.tools;
     if (Array.isArray(tools) && tools.some((t) => isRecord(t) && "mcp" in t)) {
-      out.push({ severity: "warning", code: "SANDBOX_MCP_UNCHECKED", path: `${path}.sandbox`, message: `Node "${node.id}": MCP servers run outside this node's sandbox profile; their tools are not checked against it` });
+      out.push({ severity: "error", code: "SANDBOX_MCP_UNSUPPORTED", path: `${path}.sandbox`, message: `Node "${node.id}": MCP servers run outside the engine, so MCP tools cannot run under a sandbox profile` });
     }
   };
   spec.nodes.forEach((node, i) => {

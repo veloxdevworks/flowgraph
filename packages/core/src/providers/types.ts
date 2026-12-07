@@ -37,6 +37,13 @@ export interface ProviderCapabilities {
    * any other field fails with `PROVIDER_THINKING_UNSUPPORTED` before the call.
    */
   thinking?: Array<keyof AgentThinking>;
+  /**
+   * The adapter checks every tool call against a node's sandbox profile:
+   * all tools go through `invokeTool` / `checkToolCall`, or native tools are
+   * checked before they run (Claude's PreToolUse hook). Without it, an agent
+   * node with a sandbox profile is refused (SANDBOX_UNSUPPORTED).
+   */
+  sandboxProfiles?: boolean;
 }
 
 /** Per-node reasoning control (`with.thinking`). */

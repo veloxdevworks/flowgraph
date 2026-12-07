@@ -5,6 +5,7 @@
  * (spokes). Delegates the agent loop to a pluggable provider.
  */
 
+import { SandboxDeniedError, sandboxesOf } from "../sandbox/profile.js";
 import { z } from "zod";
 import { AgentWithSchema } from "@flowgraph/spec";
 import { renderDeep, stringifyRendered } from "@flowgraph/expr";
@@ -77,6 +78,13 @@ export const agentNode = defineNode<Config>({
           throw new Error(
             `agent node "${String(nodeSpec["id"])}": provider "${providerName}" is not registered. ` +
               `Available: ${providerNamesFor(ctx).join(", ") || "(none)"}.`,
+          );
+        }
+        const sandboxStack = sandboxesOf(ctx);
+        if (sandboxStack.length > 0 && !provider.capabilities.sandboxProfiles) {
+          throw new SandboxDeniedError(
+            `agent node "${ctx.nodeId}": provider "${providerName}" runs tools of its own that ${sandboxStack.at(-1)!.label} cannot check, so the node cannot run under it`,
+            "SANDBOX_UNSUPPORTED",
           );
         }
 

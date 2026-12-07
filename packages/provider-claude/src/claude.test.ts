@@ -190,6 +190,11 @@ describe("@flowgraph/provider-claude", () => {
     expect(decision(await pre("Write", { file_path: path.join(ws, "README.md") }))).toBe("deny");
     expect(decision(await pre("Write", { file_path: path.join(ws, "src", "x.ts") }))).toBe("continue");
     expect(decision(await pre("SomeFutureTool", {}))).toBe("deny");
+    // A glob the shell would expand through links, and a non-web URL, are refused.
+    expect(decision(await pre("Bash", { command: "cat src/*" }))).toBe("deny");
+    expect(decision(await pre("WebFetch", { url: "file:///etc/passwd" }))).toBe("deny");
+    expect(decision(await pre("Task", { prompt: "do it" }))).toBe("deny");
+    expect(decision(await pre("mcp__github__get_file", {}))).toBe("deny");
 
     // Claude's own sandbox backs the profile: no unsandboxed escape, network limited to the profile's hosts.
     expect(options?.["sandbox"]).toEqual({

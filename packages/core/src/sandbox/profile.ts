@@ -35,9 +35,12 @@ export interface ResolvedSandbox {
 export type SandboxAccess = "read" | "write";
 
 export class SandboxDeniedError extends Error {
-  readonly code = "SANDBOX_DENIED";
   readonly retryable = false;
-  constructor(message: string) {
+  constructor(
+    message: string,
+    /** SANDBOX_UNSUPPORTED: the node, provider or tool cannot be held to a profile at all. */
+    readonly code: "SANDBOX_DENIED" | "SANDBOX_UNSUPPORTED" = "SANDBOX_DENIED",
+  ) {
     super(message);
     this.name = "SandboxDeniedError";
   }
@@ -219,12 +222,18 @@ export function assertSandboxHost(stack: readonly ResolvedSandbox[], host: strin
 /** Throws unless every profile allows the URL's host. */
 export function assertSandboxUrl(stack: readonly ResolvedSandbox[], url: string, where: string): void {
   if (stack.length === 0) return;
-  let host: string;
+  let parsed: URL;
   try {
-    host = new URL(url).hostname.replace(/^\[|\]$/g, "");
+    parsed = new URL(url);
   } catch {
     throw new SandboxDeniedError(`${where}: "${url}" is not a URL a sandbox profile can check`);
   }
+  // Only web URLs name a host; file:, data:, ftp: and the rest are refused.
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new SandboxDeniedError(`${where}: "${parsed.protocol}" URLs are not allowed under a sandbox profile; only http and https`);
+  }
+  const host = parsed.hostname.replace(/^\[|\]$/g, "");
+  if (!host) throw new SandboxDeniedError(`${where}: "${url}" has no host`);
   assertSandboxHost(stack, host, where);
 }
 
@@ -435,14 +444,16 @@ function str(args: Record<string, unknown>, ...keys: string[]): string | undefin
 }
 
 /** Provider-native tools that touch nothing a profile governs. */
-const NEUTRAL_TOOLS = new Set([
-  "TodoWrite",
+const NEUTRAL_TOOLS = new Set(["TodoWrite", "ExitPlanMode", "BashOutput", "KillShell", "KillBash"]);
+
+/**
+ * Provider-native tools that start work the profile never sees: subagents,
+ * skills and slash commands run their own tool calls, and MCP resources come
+ * from out-of-process servers.
+ */
+const UNCHECKABLE_TOOLS = new Set([
   "Task",
   "Agent",
-  "ExitPlanMode",
-  "BashOutput",
-  "KillShell",
-  "KillBash",
   "Skill",
   "SlashCommand",
   "ListMcpResources",
@@ -450,6 +461,9 @@ const NEUTRAL_TOOLS = new Set([
   "ReadMcpResource",
   "ReadMcpResourceTool",
 ]);
+
+/** The in-process MCP server the Claude adapter serves flowgraph tools from; those check themselves. */
+const FLOWGRAPH_MCP_PREFIX = "mcp__flowgraph-tools__";
 
 export interface SandboxToolCheck {
   /** The agent's working directory, for relative paths and Bash. */
@@ -461,8 +475,8 @@ export interface SandboxToolCheck {
 /**
  * Throws unless every profile allows a provider-native tool call. Flowgraph
  * tools (`fs_*`, nodes, skills) check themselves where they run and are not
- * passed here. MCP tools (`mcp__…`) are out-of-process servers a profile does
- * not describe; they pass.
+ * passed here. MCP tools (`mcp__…`), subagents, skills and slash commands
+ * start work a profile cannot see and are refused.
  */
 export function assertSandboxToolCall(
   stack: readonly ResolvedSandbox[],
@@ -520,7 +534,13 @@ export function assertSandboxToolCall(
       }
       return;
     default:
-      if (tool.startsWith("mcp__") || NEUTRAL_TOOLS.has(tool)) return;
+      if (NEUTRAL_TOOLS.has(tool) || tool.startsWith(FLOWGRAPH_MCP_PREFIX)) return;
+      if (tool.startsWith("mcp__")) {
+        throw new SandboxDeniedError(`${where}: MCP servers run outside the engine, so their tools cannot run under a sandbox profile`);
+      }
+      if (UNCHECKABLE_TOOLS.has(tool)) {
+        throw new SandboxDeniedError(`${where}: it starts work whose tool calls a sandbox profile cannot see, so it is refused`);
+      }
       if (check.refuseUnknown !== false) {
         throw new SandboxDeniedError(`${where}: a sandbox profile cannot check this provider tool, so it is refused`);
       }

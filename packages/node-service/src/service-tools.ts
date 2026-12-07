@@ -182,6 +182,9 @@ export function registerServiceLifecycleTools(): void {
 
   registerTool({
     name: "stop_service",
+    // Stopping reads, writes and runs nothing the profile governs. Services are
+    // keyed by thread, so any node in the run can stop one another node
+    // started; ownership is a separate control from the sandbox profile.
     sandbox: "none",
     description:
       "Stop a named background service in this run/thread. " +

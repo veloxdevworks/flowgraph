@@ -12,7 +12,7 @@ import type {
   TokenUsage,
   ToolSpec,
 } from "@flowgraph/core";
-import { agentOutputProblem, DEFAULT_IMAGE_TOKENS, effectiveModel, loadImageAttachments, sandboxesOf } from "@flowgraph/core";
+import { agentOutputProblem, DEFAULT_IMAGE_TOKENS, effectiveModel, loadImageAttachments } from "@flowgraph/core";
 
 export type CursorRuntime = "local" | "cloud";
 
@@ -262,11 +262,10 @@ export function createCursorProvider(options: CursorProviderOptions = {}): Provi
 
       if (node?.sandbox) {
         diags.push({
-          severity: "warning",
+          severity: "error",
           message:
-            `Node "${node.id}" has a sandbox profile. Cursor's local sandbox is turned on for it, but the pinned Cursor SDK ` +
-            "can only switch that sandbox on or off: it cannot limit Cursor's own tools to the profile's roots, commands or hosts. " +
-            "Flowgraph tools (fs_*, nodes, skills) still check the profile. Use provider: claude where native tools must stay inside the profile.",
+            `Node "${node.id}" has a sandbox profile, but Cursor's native tools (shell, file edits, search) cannot be checked against it: ` +
+            "the pinned Cursor SDK can only switch its own sandbox on or off. The node is refused at run time; use provider: claude or langchain.",
         });
       }
 
@@ -335,8 +334,6 @@ export function createCursorProvider(options: CursorProviderOptions = {}): Provi
           // Headless embedder: no TTY for Cursor's workspace-trust prompt.
           trust: true,
           ...(req.permission === "ask" ? { autoReview: true } : {}),
-          // The pin's sandbox is on/off only; it cannot express the profile's roots (see validate()).
-          ...(sandboxesOf(ctx.node).length > 0 ? { sandboxOptions: { enabled: true } } : {}),
         };
       }
 

@@ -7,8 +7,8 @@
  * Anything whose effect cannot be known without running the shell is refused
  * rather than guessed: parameter and command substitution (`$x`, `${x}`,
  * `$(…)`, backticks), ANSI-C quoting (`$'\x2f'`), brace expansion
- * (`{a,b}`), process substitution, here-documents, subshells and brace
- * groups, and an unterminated quote.
+ * (`{a,b}`), unquoted globs (`*`, `?`, `[`), process substitution,
+ * here-documents, subshells and brace groups, and an unterminated quote.
  */
 
 export interface SimpleCommand {
@@ -196,6 +196,12 @@ export function parseShellLine(line: string): SimpleCommand[] {
       pendingRedirect = "write";
       i = j;
       continue;
+    }
+
+    if (c === "*" || c === "?" || c === "[") {
+      // The shell would expand this into paths, which may follow links the
+      // check never sees. Quote it to pass it to the program as text.
+      refuse("An unquoted glob (*, ? or [)");
     }
 
     commandStart = false;

@@ -148,6 +148,8 @@ describe("Bash under a profile", () => {
     denied(() => call("WebSearch", { query: "x" }));
     denied(() => call("SomeNewTool", {}));
     call("mcp__flowgraph-tools__lookup", {});
+    denied(() => call("mcp__github__get_file", {}));
+    for (const tool of ["Task", "Agent", "Skill", "SlashCommand", "ReadMcpResource"]) denied(() => call(tool, {}));
   });
 
   it("every stacked profile must allow the call", () => {
@@ -255,7 +257,7 @@ describe("agents under a profile", () => {
   function bashProvider(commands: string[], seen: string[]): ProviderAdapter {
     return {
       name: "bashy",
-      capabilities: { toolCalling: true, structuredOutput: false, streaming: false, builtinTools: ["Bash"] },
+      capabilities: { toolCalling: true, structuredOutput: false, streaming: false, builtinTools: ["Bash"], sandboxProfiles: true },
       async run(_req, ctx) {
         for (const command of commands) {
           try {
@@ -295,7 +297,7 @@ describe("agents under a profile", () => {
         cwd: ws,
         providers: [{
           name: "probe",
-          capabilities: { toolCalling: true, structuredOutput: false, streaming: false },
+          capabilities: { toolCalling: true, structuredOutput: false, streaming: false, sandboxProfiles: true },
           async run(_req, ctx) {
             for (const tool of ["probe_unmarked", "probe_none"]) {
               try {
@@ -311,6 +313,57 @@ describe("agents under a profile", () => {
     );
     expect((await compiled.run({ input: {} })).status).toBe("completed");
     expect(seen).toEqual(["probe_unmarked: SANDBOX_DENIED", "probe_none: ran"]);
+  });
+});
+
+describe("PR review regressions", () => {
+  it("refuse unquoted globs, which the shell expands through links", () => {
+    const s = profile({ read: ["."], commands: ["cat *", "ls *", "grep *"] });
+    // src/escape links outside; cat src/escape is denied, so cat src/* must be too.
+    expect(() => assertSandboxShellLine(s, "cat src/escape/secret.txt", ws, "t")).toThrow(SandboxDeniedError);
+    for (const l of ["cat src/*", "cat *", "ls src/?", "cat src/[a-z]*"]) {
+      expect(() => assertSandboxShellLine(s, l, ws, "t"), l).toThrow(/glob/);
+    }
+    // Quoted, a pattern is text for the program.
+    assertSandboxShellLine(s, "grep -r 'a*b' src", ws, "t");
+  });
+
+  it("allow only http and https URLs, with a host", () => {
+    const any = profile({ read: ["."], network: ["*"], commands: ["curl *"] });
+    for (const url of ["file:///etc/passwd", "ftp://example.com/x", "data:text/plain,hi", "http://"]) {
+      expect(() => assertSandboxToolCall(any, "WebFetch", { url }, { cwd: ws }), url).toThrow(SandboxDeniedError);
+    }
+    expect(() => assertSandboxShellLine(any, "curl file:///etc/passwd", ws, "t")).toThrow(SandboxDeniedError);
+    assertSandboxToolCall(any, "WebFetch", { url: "https://example.com/x" }, { cwd: ws });
+  });
+
+  it("documents, and keeps, the gap for programs that run code", () => {
+    // A pattern that grants an interpreter grants what it does: node -e can
+    // write a file in the readable-but-not-writable root. The checker reads
+    // the script as text, so this is allowed; only the OS sandbox (Claude's
+    // backing) can stop it. If this starts failing, the docs in
+    // docs/11-local-tools.md §3 ("What a profile cannot see") need updating.
+    const s = profile({ read: ["."], write: ["out"], commands: ["node -e *"] });
+    assertSandboxShellLine(s, `node -e "require('fs').writeFileSync('src/x', '1')"`, ws, "t");
+  });
+
+  it("refuse an agent whose provider cannot check its own tools", async () => {
+    const provider: ProviderAdapter = {
+      name: "cli-ish",
+      capabilities: { toolCalling: true, structuredOutput: false, streaming: false },
+      async run() {
+        throw new Error("must not run");
+      },
+    };
+    const direct = graph([{ id: "coder", type: "agent", provider: "cli-ish", sandbox: { read: ["."] }, with: { prompt: "go" } }]);
+    await expect(compileGraph(direct, { cwd: ws, providers: [provider] })).rejects.toThrow(/cannot check/);
+
+    // Inherited from a subgraph, it is refused when the node runs.
+    const child = { apiVersion: "flowgraph/v1", kind: "Graph", metadata: { name: "c" }, nodes: [{ id: "coder", type: "agent", provider: "cli-ish", with: { prompt: "go" } }], edges: [{ from: "START", to: "coder" }, { from: "coder", to: "END" }] };
+    const compiled = await compileGraph(graph([{ id: "sub", type: "subgraph", spec: child, sandbox: { read: ["."] } }]), { cwd: ws, providers: [provider] });
+    const r = await compiled.run({ input: {} });
+    expect(r.status).toBe("error");
+    expect(JSON.stringify(r)).toContain("SANDBOX_UNSUPPORTED");
   });
 });
 

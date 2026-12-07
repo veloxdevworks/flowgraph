@@ -380,6 +380,8 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
       builtinTools: [...CLAUDE_BUILTIN_TOOLS],
       mcp: true,
       thinking: ["mode", "budgetTokens", "effort"],
+      // Native tools are checked in a PreToolUse hook; flowgraph tools check themselves.
+      sandboxProfiles: true,
       ...(options.models ? { models: options.models } : {}),
     },
 

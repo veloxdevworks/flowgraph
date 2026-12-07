@@ -16,14 +16,14 @@ export function createScriptedProvider(
 ): ProviderAdapter {
   return defineProvider({
     name,
-    capabilities: { toolCalling: true, structuredOutput: true, streaming: false, ...capabilities },
+    capabilities: { toolCalling: true, structuredOutput: true, streaming: false, sandboxProfiles: true, ...capabilities },
     run: (req, ctx) => Promise.resolve(handler(req, ctx)),
   });
 }
 
 export const mockProvider: ProviderAdapter = defineProvider({
   name: "mock",
-  capabilities: { toolCalling: true, structuredOutput: true, streaming: false },
+  capabilities: { toolCalling: true, structuredOutput: true, streaming: false, sandboxProfiles: true },
 
   async run(req: AgentRequest, ctx: ProviderRunContext): Promise<AgentResult> {
     const steps: AgentResult["steps"] = [];

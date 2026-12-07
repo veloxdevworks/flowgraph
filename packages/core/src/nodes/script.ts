@@ -59,6 +59,9 @@ export function assertScriptWithinSandbox(
       );
     }
   }
+  // permissions.workerThreads needs no check: a worker runs in the same
+  // process under the same --permission flags, so it reaches nothing the
+  // script itself could not.
   if (!gatesNetwork && !sandboxAllowsAnyHost(stack)) {
     throw new SandboxDeniedError(
       `${where}: Node ${process.versions.node} cannot keep a script off the network, so it runs only under network: ["*"] (Node 25+ withholds network from scripts)`,

@@ -14,5 +14,7 @@ provider-native tools (before HITL and hooks), the `fs_*` tools, `shell`,
 `script` and command-skill spawns, and `http` hosts including redirects.
 Profiles stack through subgraphs and node-as-tool calls. The Claude adapter
 enforces the profile in a `PreToolUse` hook (which runs before `allowedTools`
-auto-approval) and backs it with Claude Code's sandbox; the Cursor adapter
-turns on `sandboxOptions` and warns that the pin cannot express roots.
+auto-approval) and backs it with Claude Code's sandbox. Providers that cannot
+check their own tools (Cursor, local CLI agents) refuse a sandboxed node with
+`SANDBOX_UNSUPPORTED`, as do MCP tools, subagents and skills. New provider
+capability `sandboxProfiles`.
