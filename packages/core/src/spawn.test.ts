@@ -502,7 +502,7 @@ describe("spawn / await", () => {
     // The cancel must land while the await is waiting on the child: a cancel before that
     // leaves an unfinished child, which the await continues (documented). Nothing observable
     // marks "await is waiting", so this waits for the child to exist and then gives the
-    // await to reach it (a short settle). The abort test below needs no settle.
+    // await a short settle to reach it. The abort test below needs no settle.
     await until(() => backgroundRun(saver, "p-host-cancel/review/1") !== undefined);
     await new Promise((r) => setTimeout(r, 50));
     expect(cancelBackgroundRun(saver, "p-host-cancel/review/1")).toBe(true);
