@@ -233,7 +233,7 @@ nodes:
       collect: { to: findings }
 ```
 
-**Graph-level loops** (edges that route back to an earlier node) are bounded by `runtime.recursionLimit` (LangGraph supersteps; default 25):
+**Graph-level loops** (edges that route back to an earlier node) are bounded by `runtime.recursionLimit` (LangGraph supersteps per invocation; default 1,000, applied in `buildInvokeConfig` in `packages/core/src/compiler.ts`; resume starts a new counter):
 
 ```yaml
 runtime:

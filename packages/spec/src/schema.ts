@@ -1574,7 +1574,7 @@ export const RuntimeSchema = z.object({
   retry: RetrySchema.optional(),
   timeoutDefault: DurationSchema.optional(),
   concurrency: z.number().int().positive().optional(),
-  /** Max LangGraph supersteps before abort (graph-level loops). Default: 25. */
+  /** Max LangGraph supersteps per invocation (graph-level loops). Default: 1000 (applied in `buildInvokeConfig`, packages/core/src/compiler.ts). Resume starts a new counter. */
   recursionLimit: z.number().int().positive().optional(),
   budget: z
     .object({

@@ -451,7 +451,7 @@ runtime:
     maxAttempts: 2
     backoff: exponential
   timeoutDefault: 300s            # default for every node that omits timeout
-  recursionLimit: 50            # max supersteps for graph-level loops (default: 25)
+  recursionLimit: 50            # max supersteps for graph-level loops (default: 1000; resume starts a new counter)
   concurrency: 4                # max parallel branches per superstep
   hooks:
     - on: agent:beforeToolCall
