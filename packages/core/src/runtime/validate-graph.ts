@@ -589,6 +589,74 @@ export function routerNoDefaultDiagnostics(spec: GraphSpec): Diagnostic[] {
 }
 
 /**
+ * A graph's `entries` must name its own nodes, once each, and never `START` or `END`:
+ * a caller's `with.entry` jumps straight to one of them.
+ */
+function graphEntriesDiagnostics(spec: GraphSpec, nodeIds: ReadonlySet<string>): Diagnostic[] {
+  const entries = (spec as { entries?: unknown }).entries;
+  if (!Array.isArray(entries)) return [];
+  const diagnostics: Diagnostic[] = [];
+  const seen = new Set<string>();
+  for (const [index, entry] of entries.entries()) {
+    if (typeof entry !== "string") continue;
+    const path = `entries[${index}]`;
+    if (entry === "START" || entry === "END") {
+      diagnostics.push({
+        severity: "error",
+        code: "GRAPH_ENTRY_INVALID",
+        path,
+        message: `entries cannot list "${entry}". List the node a caller should start at; a call without entry already starts at START.`,
+      });
+    } else if (!nodeIds.has(entry)) {
+      diagnostics.push({
+        severity: "error",
+        code: "GRAPH_ENTRY_INVALID",
+        path,
+        message: `entries lists "${entry}", which is not a node of this graph.`,
+      });
+    } else if (seen.has(entry)) {
+      diagnostics.push({ severity: "error", code: "GRAPH_ENTRY_INVALID", path, message: `entries lists "${entry}" more than once.` });
+    }
+    seen.add(entry);
+  }
+  return diagnostics;
+}
+
+/** The entry ids a child graph declares (only well-formed node ids). */
+export function declaredGraphEntries(child: GraphSpec): string[] {
+  const entries = (child as { entries?: unknown }).entries;
+  if (!Array.isArray(entries)) return [];
+  const nodeIds = new Set(
+    (Array.isArray(child.nodes) ? child.nodes : []).flatMap((n) => (isRecord(n) && typeof n.id === "string" ? [n.id] : [])),
+  );
+  return entries.filter((e): e is string => typeof e === "string" && e !== "START" && e !== "END" && nodeIds.has(e));
+}
+
+/** Why `entry` is not a legal start for `child`, or undefined when it is. */
+export function subgraphEntryProblem(entry: string, child: GraphSpec): string | undefined {
+  if (entry === "START" || entry === "END") {
+    return `entry cannot be "${entry}". Omit entry to start at START, or name one of the child's entries.`;
+  }
+  const declared = declaredGraphEntries(child);
+  if (declared.includes(entry)) return undefined;
+  const nodeIds = new Set((Array.isArray(child.nodes) ? child.nodes : []).flatMap((n) => (isRecord(n) && typeof n.id === "string" ? [n.id] : [])));
+  if (declared.length === 0) {
+    return `entry "${entry}" is set, but the child graph declares no entries. Add it to the child's top-level entries list.`;
+  }
+  return nodeIds.has(entry)
+    ? `entry "${entry}" is a node of the child graph but not one of its declared entries (${declared.join(", ")}).`
+    : `entry "${entry}" is not a node of the child graph. Its entries are: ${declared.join(", ")}.`;
+}
+
+/** `with.entry` on a subgraph (or map body subgraph) whose child spec is known. */
+export function subgraphEntryDiagnostics(node: NodeSpec | Record<string, unknown>, child: GraphSpec, path: string, label: string): Diagnostic[] {
+  const entry = isRecord(node.with) ? node.with["entry"] : undefined;
+  if (typeof entry !== "string" || !entry.trim()) return [];
+  const problem = subgraphEntryProblem(entry.trim(), child);
+  return problem ? [{ severity: "error", code: "SUBGRAPH_ENTRY_INVALID", path: `${path}.with.entry`, message: `${label}: ${problem}` }] : [];
+}
+
+/**
  * Subgraph nodes must identify the child via exactly one of `uses` (path/alias)
  * or `spec` (inline GraphSpec from bundling).
  */
@@ -636,6 +704,8 @@ export interface SubgraphOutputSite {
   inKeys: string[];
   /** Child keys set by the node's `input` object. Absent when `input` is not a literal object. */
   inputKeys?: string[] | undefined;
+  /** `with.entry`: the child node a fresh call starts at. */
+  entry?: string | undefined;
 }
 
 /** Every subgraph node, including map inners and nested inline specs. */
@@ -679,7 +749,13 @@ function siteFor(node: NodeSpec, path: string, graph: GraphSpec): SubgraphOutput
     ...(stateMapOutEntries(node.with) ? { out: stateMapOutEntries(node.with) } : {}),
     inKeys: stateMapInKeys(node.with),
     ...(literalInputKeys(node) ? { inputKeys: literalInputKeys(node) } : {}),
+    ...(subgraphEntryOf(node) ? { entry: subgraphEntryOf(node) } : {}),
   };
+}
+
+function subgraphEntryOf(node: NodeSpec): string | undefined {
+  const entry = isRecord(node.with) ? node.with["entry"] : undefined;
+  return typeof entry === "string" && entry.trim() ? entry.trim() : undefined;
 }
 
 function stateMapInKeys(config: unknown): string[] {
@@ -1811,6 +1887,8 @@ function graphStructure(spec: GraphSpec, prefix: string, out: Diagnostic[], lint
     push({ severity: "error", code: "NO_START_EDGE", message: 'Graph has no edge from "START"', ...(prefix ? { path: "edges" } : {}) });
   }
 
+  push(...graphEntriesDiagnostics(spec, nodeIds));
+
   const allTargets = new Set<string>();
   for (const { edge } of edges) {
     for (const target of edgeTargets(edge)) allTargets.add(target);
@@ -1906,6 +1984,17 @@ function nodeStructure(node: NodeSpec, path: string, label: string, prefix: stri
       // MapWithSchema has already parsed this body, including a subgraph spec.
       nodeStructure(body as unknown as NodeSpec, `${path}.with.node`, `Map "${node.id}" body${id ? ` "${id}"` : ""}`, prefix, out, lints, true, reg);
     }
+  }
+  if (node.type === "subgraph" && isRecord(node.spec) && Array.isArray(node.spec.nodes)) {
+    for (const d of subgraphEntryDiagnostics(node, node.spec, path, label)) push(d);
+  }
+  if (node.type === "subgraph" && node.runsOn !== undefined && subgraphEntryOf(node) !== undefined) {
+    push({
+      severity: "error",
+      code: "SUBGRAPH_ENTRY_PLACED",
+      path: `${path}.with.entry`,
+      message: `${label} sets entry and runsOn. A placed subgraph always starts at its child's START: remove runsOn, or remove entry.`,
+    });
   }
   if (node.type === "subgraph" && isRecord(node.spec)) {
     if (Array.isArray(node.spec.nodes)) graphStructure(node.spec, `${prefix}${path}.spec.`, out, lints, schemaChecked, reg);

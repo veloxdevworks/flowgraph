@@ -19,6 +19,7 @@ secrets: [ ... ]            # optional — host environment variables the graph 
 state: { ... }              # optional — channel (state) definitions
 inputs: [ ... ]             # optional — typed run parameters with defaults (collected before start)
 outputs: [ ... ]            # optional — values a subgraph file returns to its caller
+entries: [ ... ]            # optional — node ids a subgraph caller may start this graph at
 nodes: [ ... ]              # required — the node list
 edges: [ ... ]              # required — static + conditional edges
 runtime: { ... }            # optional — checkpoint/retry/hook defaults
@@ -151,6 +152,16 @@ outputs:
 The declared `inputs` and `outputs` are the call interface: a parent can pass only the declared `inputs` (or channels the child declares), and read only the declared `outputs`. They are checked at the call boundary, see [05](./05-state-and-data.md#subgraph-call-boundary). A top-level run does not check `outputs`.
 
 Do **not** use a leading `hitl` node for call parameters — reserve HITL for mid-run approvals and clarifying questions that depend on something computed during execution.
+
+## 2d. `entries` (where a caller may start a subgraph)
+
+A graph called as a subgraph starts at its `START` edges. To let a caller start it somewhere else, list the legal start nodes:
+
+```yaml
+entries: [review, publish]       # node ids of this graph
+```
+
+A parent picks one with `with.entry` on its `subgraph` node ([03 §6](./03-node-types.md#starting-a-child-at-a-named-entry)). A call without `entry` still starts at `START`. Each entry must be a node of this graph, listed once, and not `START` or `END` (`GRAPH_ENTRY_INVALID`, reported by `flowgraph validate` and refused by `compileGraph`). Every node must still be reachable from `START` (`UNREACHABLE_FROM_START`): an entry is a shortcut into the graph, not a separate graph. A top-level run ignores `entries`.
 
 ## 3. `imports`
 

@@ -162,6 +162,8 @@ A subgraph file declares its interface with `inputs` and `outputs` ([02 §2b](./
 - **Going in.** The values the parent passes (the node's `input:` and `stateMap.in`, plus same-name channels copied in) are validated against the child's `inputs`: defaults are applied, required and type checks run, and a key the child declares neither as an input nor as a channel is rejected with `INPUT_INVALID` instead of being dropped. A same-name parent channel that is copied in implicitly and still holds `null` is skipped. The node's `input:` must be an object (or omitted); anything else is `SUBGRAPH_INPUT_INVALID`.
 - **Coming back.** When the child declares `outputs`, only those channels return to the parent. Each must have been produced (unless `required: false`) and must match its `type` / `schema`, otherwise the node fails with `SUBGRAPH_OUTPUT_INVALID`. A child that declares no `outputs` returns its whole state, as before, and `stateMap.out` / same-name merge-back then work on that.
 
+A caller can also start the child at one of its declared `entries` instead of `START`, with `with.entry` ([03 §6](./03-node-types.md#starting-a-child-at-a-named-entry)). The inputs are checked the same way: the child's `inputs` apply whichever node it starts at.
+
 `flowgraph validate` catches the mismatches it can see without running: `SUBGRAPH_INPUT_UNKNOWN` (the parent passes a key the child does not declare), `SUBGRAPH_INPUT_MISSING` (a required child input is not passed and has no default) and `SUBGRAPH_OUTPUT_UNKNOWN` (`stateMap.out` reads a channel the child does not declare as an output).
 
 ## 3. Reading & writing state

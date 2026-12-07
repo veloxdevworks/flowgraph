@@ -34,7 +34,7 @@ import { assertSubgraphFileAllowed, isReservedChannel, nodePolicyOf, withoutRese
 import { childRunConfig } from "../providers/replay-cache.js";
 import type { EventBus, FlowgraphEvent } from "../events.js";
 import { ONCE_CHANNEL } from "../runtime/state-annotation.js";
-import { ensureDeclaredOutputChannels } from "../runtime/validate-graph.js";
+import { ensureDeclaredOutputChannels, subgraphEntryProblem } from "../runtime/validate-graph.js";
 import { InputValidationError, resolveAndValidateInput } from "../inputs.js";
 import { subgraphHostOptions } from "../runtime/subgraph-host-context.js";
 import { applyOutput, isOutputNone } from "./output.js";
@@ -94,6 +94,7 @@ export const subgraphNode = defineNode<Config>({
     const inlineSpec = isInlineGraphSpec(nodeSpec["spec"]) ? nodeSpec["spec"] : undefined;
     const parentNodeId = String(nodeSpec["id"] ?? (uses || "subgraph"));
     const remote = buildCtx.remote;
+    const entry = config.entry?.trim() || undefined;
     let childPromise: Promise<EmbeddedChild> | undefined;
     let remoteChildPromise: Promise<ChildSpecInfo> | undefined;
 
@@ -115,12 +116,12 @@ export const subgraphNode = defineNode<Config>({
         let embedded: EmbeddedChild | undefined;
         let remoteSpec: GraphSpec | undefined;
         if (remote) {
-          remoteChildPromise ??= loadRemoteChild(uses, inlineSpec, parentNodeId, ctx);
+          remoteChildPromise ??= loadRemoteChild(uses, inlineSpec, parentNodeId, ctx, entry);
           const info = await remoteChildPromise;
           child = info;
           remoteSpec = info.spec;
         } else {
-          childPromise ??= loadChild(uses, inlineSpec, parentNodeId, ctx.events, ctx);
+          childPromise ??= loadChild(uses, inlineSpec, parentNodeId, ctx.events, ctx, entry);
           embedded = await childPromise;
           child = embedded;
         }
@@ -222,6 +223,7 @@ export async function loadChildSpec(
   inlineSpec: GraphSpec | undefined,
   parentNodeId: string,
   ctx: NodeRunContext,
+  entry?: string,
 ): Promise<ChildSpecInfo> {
   let spec: GraphSpec;
   let cwd = ctx.config.graphDir ?? ctx.workspace;
@@ -242,6 +244,10 @@ export async function loadChildSpec(
     }
     spec = loaded.spec;
     cwd = path.dirname(path.resolve(cwd, ref));
+  }
+  if (entry !== undefined) {
+    const problem = subgraphEntryProblem(entry, spec);
+    if (problem) throw subgraphError("SUBGRAPH_ENTRY_INVALID", `subgraph "${uses || parentNodeId}": ${problem}`);
   }
 
   const declared = ensureDeclaredOutputChannels(spec);
@@ -268,7 +274,12 @@ async function loadRemoteChild(
   inlineSpec: GraphSpec | undefined,
   parentNodeId: string,
   ctx: NodeRunContext,
+  entry?: string,
 ): Promise<ChildSpecInfo> {
+  if (entry !== undefined) {
+    // The worker compiles the spec it is sent and has no way to start it elsewhere; validate reports this too.
+    throw subgraphError("SUBGRAPH_ENTRY_PLACED", `subgraph "${uses || parentNodeId}": entry is not supported on a placed subgraph (runsOn). Remove runsOn, or start the child at START.`);
+  }
   const info = await loadChildSpec(uses, inlineSpec, parentNodeId, ctx);
   const { bundleGraphForRemote } = await import("../runtime/bundle-graph.js");
   // Blockers (shell, skills, imports) describe what a generic server cannot run; the worker chosen
@@ -283,9 +294,10 @@ async function loadChild(
   parentNodeId: string,
   parentEvents: EventBus,
   ctx: NodeRunContext,
+  entry?: string,
 ): Promise<EmbeddedChild> {
   const { compileGraphForEmbedding, resolveGraphWorkspace } = await import("../compiler.js");
-  const { spec, cwd, channels, channelDefs, inputs, outputs } = await loadChildSpec(uses, inlineSpec, parentNodeId, ctx);
+  const { spec, cwd, channels, channelDefs, inputs, outputs } = await loadChildSpec(uses, inlineSpec, parentNodeId, ctx, entry);
 
   const forwardSink = (event: FlowgraphEvent) => {
     parentEvents.emit(event.type, event.data, {
@@ -312,7 +324,7 @@ async function loadChild(
     providers: graphProviderList(ctx),
     extraContext,
     ...(parentMemoryRuntime(ctx) ? { memory: parentMemoryRuntime(ctx)! } : { memory: "ephemeral" as const }),
-  });
+  }, entry !== undefined ? { entry } : {});
 
   return {
     async invoke(input, lgConfig) {

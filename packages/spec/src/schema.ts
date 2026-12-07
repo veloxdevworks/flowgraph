@@ -886,6 +886,17 @@ export const SubgraphWithSchema = BaseWithSchema.extend({
     })
     .optional()
     .describe("Explicit projection between parent and child channels"),
+  /**
+   * Start the child at this node instead of at its `START` edges. Must be one of the
+   * child's declared top-level `entries`. Applies to a fresh call only: a child parked
+   * on an interrupt resumes where it stopped.
+   */
+  entry: z
+    .string()
+    .trim()
+    .min(1)
+    .optional()
+    .describe("Child node to start at on a fresh call: one of the child graph's declared entries"),
 }).superRefine((value, ctx) => {
   if (value.stateMap?.out !== undefined && value.output !== undefined) {
     ctx.addIssue({
@@ -1829,6 +1840,14 @@ export const GraphSpecObjectSchema = z.object({
    * channels the parent can read. A top-level run does not check it.
    */
   outputs: z.array(OutputFieldSchema).optional(),
+  /**
+   * Node ids a caller may start this graph at, with a subgraph node's `with.entry`. A call
+   * without `entry` starts at `START` as usual. Not used by a top-level run.
+   */
+  entries: z
+    .array(z.string().trim().min(1))
+    .optional()
+    .describe("Node ids a subgraph caller may start this graph at with with.entry"),
   input: relocatedField(
     "top-level input was removed; give the matching inputs entry a default (and declare the key there if it is not an input yet)",
   ),
