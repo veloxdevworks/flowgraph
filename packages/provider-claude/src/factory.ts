@@ -44,7 +44,10 @@ export async function createClaudeProviderFromConfig(
     apiKeyEnv,
     ...(cfg.model ? { model: cfg.model } : {}),
     ...(cfg.permissionMode ? { permissionMode: cfg.permissionMode as ClaudePermissionMode } : {}),
-    ...(cfg.options ?? {}),
+    ...(cfg.thinking?.budgetTokens !== undefined ? { thinking: { budgetTokens: cfg.thinking.budgetTokens } } : {}),
+    // Explicit allowlist: the options bag never reaches the adapter or the SDK
+    // wholesale, so it cannot override apiKey, permissionMode or the like.
+    ...(cfg.options?.models ? { models: cfg.options.models } : {}),
   };
 
   return createClaudeProvider(providerOpts);

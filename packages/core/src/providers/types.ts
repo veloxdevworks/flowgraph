@@ -32,6 +32,19 @@ export interface ProviderCapabilities {
   builtinTools?: string[];
   mcp?: boolean;
   models?: string[];
+  /**
+   * The `AgentThinking` fields this adapter maps onto its SDK. A node that sets
+   * any other field fails with `PROVIDER_THINKING_UNSUPPORTED` before the call.
+   */
+  thinking?: Array<keyof AgentThinking>;
+}
+
+/** Per-node reasoning control (`with.thinking`). */
+export interface AgentThinking {
+  /** Thinking-token budget; 0 turns thinking off (Claude `maxThinkingTokens`). */
+  budgetTokens?: number | undefined;
+  /** Vendor model parameters by id (Cursor `model.params`). */
+  modelParams?: Record<string, string> | undefined;
 }
 
 export interface Message {
@@ -88,6 +101,8 @@ export interface AgentRequest {
   modelSource?: "node" | "default" | undefined;
   maxSteps?: number | undefined;
   maxTokens?: number | undefined;
+  /** Node-level reasoning control; the adapter merges it over its provider default. */
+  thinking?: AgentThinking | undefined;
   permission: "auto" | "ask" | "deny";
   streaming?: boolean | undefined;
 }
@@ -219,4 +234,16 @@ export function isProviderPlugin(value: unknown): value is ProviderPlugin {
     return false;
   }
   return true;
+}
+
+/** Fields of `thinking` the provider cannot honor (empty when all are supported). */
+export function unsupportedThinking(
+  thinking: AgentThinking | undefined,
+  capabilities: Pick<ProviderCapabilities, "thinking">,
+): Array<keyof AgentThinking> {
+  if (!thinking) return [];
+  const supported = new Set(capabilities.thinking ?? []);
+  return (Object.keys(thinking) as Array<keyof AgentThinking>).filter(
+    (key) => thinking[key] !== undefined && !supported.has(key),
+  );
 }

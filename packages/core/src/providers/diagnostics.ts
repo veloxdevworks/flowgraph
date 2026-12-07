@@ -1,5 +1,5 @@
 import type { Diagnostic, GraphSpec, NodeSpec } from "@flowgraph/spec";
-import type { ProviderAdapter, ProviderPlugin } from "./types.js";
+import { unsupportedThinking, type AgentThinking, type ProviderAdapter, type ProviderPlugin } from "./types.js";
 import { getProvider, getProviderPlugin, validatePluginProviderOptions } from "./registry.js";
 import { langchainConfigDiagnostics } from "./langchain/provider.js";
 import { providerSecretDiagnostics } from "../runtime/secret-declarations.js";
@@ -7,7 +7,7 @@ import { effectiveModel } from "./model-choice.js";
 
 /** The parts of a provider adapter that config diagnostics read. */
 export type ProviderValidation = Pick<ProviderAdapter, "name" | "validate"> & {
-  capabilities: Pick<ProviderAdapter["capabilities"], "models">;
+  capabilities: Pick<ProviderAdapter["capabilities"], "models" | "thinking">;
 };
 
 function providerNameOf(spec: GraphSpec, node: NodeSpec): string | undefined {
@@ -34,6 +34,10 @@ function isModelNode(node: NodeSpec): boolean {
 export function offlineProviderValidations(spec: GraphSpec): ProviderValidation[] {
   const out = new Map<string, ProviderValidation>();
   for (const [name, cfg] of Object.entries(spec.providers ?? {})) {
+    // The SDK adapters live in their own packages; offline, only the
+    // with.thinking fields they map are known (see their capabilities).
+    if (cfg?.kind === "claude") out.set(name, { name, capabilities: { thinking: ["budgetTokens"] } });
+    if (cfg?.kind === "cursor") out.set(name, { name, capabilities: { thinking: ["modelParams"] } });
     if (cfg?.kind !== "langchain") continue;
     out.set(name, {
       name,
@@ -131,6 +135,18 @@ export function providerConfigDiagnostics(
           code: diag.severity === "error" ? "PROVIDER_CONFIG_ERROR" : "PROVIDER_CONFIG_UNSUPPORTED",
           message: diag.message,
           path: `nodes.${node.id}.with.tools`,
+        });
+      }
+    }
+
+    const thinking = (node.with as { thinking?: AgentThinking } | undefined)?.thinking;
+    if (adapter && thinking) {
+      for (const field of unsupportedThinking(thinking, adapter.capabilities)) {
+        out.push({
+          severity: "error",
+          code: "PROVIDER_CONFIG_ERROR",
+          message: `Provider "${name}" does not support with.thinking.${field}.`,
+          path: `nodes.${node.id}.with.thinking.${field}`,
         });
       }
     }

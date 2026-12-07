@@ -110,6 +110,9 @@ An LLM-driven agent that runs a tool-calling loop. **This is the hub in hub-and-
     maxSteps: 25                   # tool-call iterations before forced stop
     maxTokens: 200000
     permission: auto               # auto | ask | deny  (tool-use approval policy; "ask" ⇒ HITL)
+    thinking:                      # optional reasoning control; see docs/08 §3–4
+      budgetTokens: 8000           # Claude: maxThinkingTokens (0 = off)
+      # modelParams: { reasoning: high }   # Cursor: model.params from Cursor.models.list()
 
     # output omitted → writes state.outputs.implement automatically
     # output: { to: implementation }   # optional shared/typed channel (additive)
@@ -122,6 +125,7 @@ An LLM-driven agent that runs a tool-calling loop. **This is the hub in hub-and-
 - A tool that is a **skill** or **node** is invoked through flowgraph's runtime, so tool-calls still emit events/traces (nested spans under the agent span) and respect contracts.
 - A `node` tool may be any node type except `map` (a map is expanded into the graph when it is compiled; put it in a `subgraph` and expose that instead). The model's arguments become the node's input. An interrupt anywhere below a node tool (an asking agent, a `hitl` node, a node inside a subgraph or map item it runs, or a node tool it calls in turn) saves the replay entries of the whole top-level node, so on resume every model turn and tool result already produced is reused and only the approved call runs. A reused tool result must have been recorded for the same tool name and arguments; if the model asks for a different call at that point the run fails with `REPLAY_MISMATCH` rather than reusing it.
 - `permission: ask` raises a **HITL interrupt before every tool call** on that node. `permission: deny` blocks all tool calls. `permission: auto` allows tools unless a hook vetoes or interrupts. A node without `permission` uses the host's default (`runConfig.permission` in `compileGraph`, inherited by embedded subgraphs), which is `auto` unless the host sets `ask` or `deny`. The host value is only a default, not a ceiling: a node that sets `permission: auto`, or a Claude provider with `permissionMode` such as `bypassPermissions`, still runs tools without asking. Gate untrusted graphs with `runtime.hooks`, a node policy, or by rejecting those settings before compiling.
+- `thinking` sets reasoning per node and overrides the provider's `thinking` field by field (Cursor `modelParams` merge key by key). Each field maps onto one SDK option: `budgetTokens` onto Claude's `maxThinkingTokens`, and `modelParams` onto Cursor's `model.params`. A provider that cannot honor a field fails `flowgraph validate` and compile with `PROVIDER_CONFIG_ERROR`, and the node fails with `PROVIDER_THINKING_UNSUPPORTED` before any call, rather than ignoring it. The LangChain adapter supports neither field; use `providers.<name>.options` there. See [08 — Providers](./08-providers.md).
 - Per-tool gates use `runtime.hooks` on `agent:beforeToolCall` (e.g. require approval only for `fs_write`). See [11 — Local Tools](./11-local-tools.md).
 - In CI, interrupt behavior is governed by the host: `--on-interrupt`, or `onInterrupt` in run options (default `fail`).
 - When a richer, *visible-in-the-graph* decomposition is wanted, use a `router` + explicit nodes or a `subgraph` instead of (or in addition to) agent tools. The two compose.
@@ -170,6 +174,13 @@ are refused, while resumed history can read its own thread's image snapshots.
 Adapters advertise `capabilities.imageInput`. Unsupported adapters fail before
 invocation instead of silently dropping images. Select a model that supports
 vision on the chosen adapter; provider-specific model limits still apply.
+
+The LangChain, Claude and Cursor adapters support image input. Only LangChain
+sends history as real chat turns (`capabilities.contextMessages`). Claude and
+Cursor receive history as a text transcript, so they take images on the current
+prompt only: a node whose `with.context.history` holds images from earlier turns
+fails with `PROVIDER_IMAGE_INPUT_UNSUPPORTED` on those adapters instead of
+dropping the older images. See [08 — Providers](./08-providers.md).
 
 ---
 
