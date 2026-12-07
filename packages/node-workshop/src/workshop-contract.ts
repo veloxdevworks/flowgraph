@@ -18,6 +18,12 @@ export type WorkshopVoiceHints = {
   voice?: string | undefined;
 };
 
+/** Text model a client should use for the facilitator chat (`with.facilitatorModel`). A hint; the engine never calls it. */
+export type WorkshopFacilitatorModel = {
+  provider: string;
+  model: string;
+};
+
 export type WorkshopLimits = {
   maxMinutes?: number | undefined;
   maxTurns?: number | undefined;
@@ -61,6 +67,8 @@ export type WorkshopContract = {
   context?: unknown;
   facilitator?: string | undefined;
   voice?: WorkshopVoiceHints | undefined;
+  /** Graph-declared facilitator model; a client uses it unless its own configuration overrides it. */
+  facilitatorModel?: WorkshopFacilitatorModel | undefined;
   limits?: WorkshopLimits | undefined;
   /** `with.timeout`, and when the gate expires (ISO). Enforced by the host's sweep, not the client. */
   timeout?: string | undefined;

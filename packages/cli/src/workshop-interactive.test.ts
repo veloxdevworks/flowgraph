@@ -111,6 +111,51 @@ describe("resolveWorkshopModel", () => {
   });
 });
 
+describe("graph facilitatorModel", () => {
+  const graphModel = { provider: "anthropic", model: "claude-x" };
+
+  it("is used when FLOWGRAPH_WORKSHOP_MODEL is unset", () => {
+    expect(resolveWorkshopModel({ ANTHROPIC_API_KEY: "k" }, graphModel)).toEqual({
+      status: "ok",
+      config: { vendor: "anthropic", model: "claude-x", apiKey: "k" },
+    });
+    expect(resolveWorkshopModel({ OPENAI_API_KEY: "k" }, { provider: "OpenAI", model: "gpt-x" })).toMatchObject({
+      status: "ok",
+      config: { vendor: "openai", model: "gpt-x" },
+    });
+  });
+
+  it("loses to FLOWGRAPH_WORKSHOP_MODEL, even when the override is invalid", () => {
+    const env = { FLOWGRAPH_WORKSHOP_MODEL: "openai:gpt-o", OPENAI_API_KEY: "o", ANTHROPIC_API_KEY: "a" };
+    expect(resolveWorkshopModel(env, graphModel)).toMatchObject({ status: "ok", config: { vendor: "openai", model: "gpt-o" } });
+    expect(resolveWorkshopModel({ ...env, FLOWGRAPH_WORKSHOP_MODEL: "bogus" }, graphModel).status).toBe("invalid");
+  });
+
+  it("reports a vendor it cannot call or a missing key without leaking, naming the graph as the source", () => {
+    const unknown = resolveWorkshopModel({}, { provider: "mistral", model: "large" });
+    expect(unknown).toMatchObject({ status: "invalid" });
+    expect((unknown as { error: string }).error).toContain("workshop facilitatorModel");
+    const noKey = resolveWorkshopModel({}, graphModel);
+    expect((noKey as { error: string }).error).toContain("ANTHROPIC_API_KEY");
+  });
+
+  it("offers chat as the default when the contract names a model and the key is present", async () => {
+    const s = scripted(["json", "{}"]);
+    await runWorkshopInteractive(interrupt(contractOf({ facilitatorModel: graphModel })), {
+      io: s.io,
+      env: { ANTHROPIC_API_KEY: "k" },
+    });
+    expect(s.prompts[0]).toBe("Choose [chat]: ");
+  });
+
+  it("falls back to the form with a note when the contract's vendor cannot be used", async () => {
+    const s = scripted(["json", "{}"]);
+    await runWorkshopInteractive(interrupt(contractOf({ facilitatorModel: graphModel })), { io: s.io, env: {} });
+    expect(s.text()).toContain("workshop facilitatorModel: anthropic needs ANTHROPIC_API_KEY");
+    expect(s.prompts[0]).toBe("Choose [form]: ");
+  });
+});
+
 describe("mode selection", () => {
   it("defaults to form without a model, and shows the validation error first", async () => {
     const s = scripted(["", "", "", "T", "3", "", "", "", "", "", ""]);

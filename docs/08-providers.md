@@ -206,6 +206,7 @@ Wraps `@anthropic-ai/claude-agent-sdk` (`query({ prompt, options })`). Maps:
 - `schema` → structured output via a final tool/`output` contract.
 - `permission` → SDK permission mode / `canUseTool` callback (→ flowgraph HITL). Unattended runs default to `dontAsk` (no TTY prompts); `permission: ask` keeps `default` so HITL can fire. Set `providers.claude.permissionMode` to override.
 - Streams SDK messages → `agent.step` / `agent.tool.call` / `agent.token` events.
+- `with.images` → one streamed user message whose content is the prompt text followed by base64 `image` blocks. The bytes are read from the checksummed workspace snapshots at the call and never stored in history or replay. A prompt without images is still sent as a plain string. History is sent as a text transcript, so images from earlier turns are refused (see [03 — Node types](./03-node-types.md)).
 
 ```yaml
 - id: implement
@@ -233,6 +234,25 @@ providers:
 
 Auth: `ANTHROPIC_API_KEY` (env/secret, or `apiKeyEnv` override). Requirements documented for preflight (Node ≥ 18; bundled binary).
 
+**Thinking.** `with.thinking.budgetTokens` (or the provider-level `thinking.budgetTokens` default) becomes the SDK's `maxThinkingTokens`; `0` turns extended thinking off. Unset leaves the SDK default. The pinned SDK (0.1.x) has no `effort` level or `thinking` object; those need an SDK upgrade, so they are not accepted yet. Some newer models treat a thinking budget as on or off rather than as a cap. `modelParams` is a Cursor field and fails validation here.
+
+```yaml
+providers:
+  claude:
+    kind: claude
+    thinking: { budgetTokens: 4000 }   # default for this provider's nodes
+
+nodes:
+  - id: plan
+    type: agent
+    provider: claude
+    with:
+      prompt: "Plan the migration"
+      thinking: { budgetTokens: 16000 } # this node only
+```
+
+**`options`.** Only `options.models` (the model ids `flowgraph validate` accepts) is read. Every other setting is a typed field, and the bag is never forwarded to the SDK, so keys such as `apiKey` or `permissionMode` in `options` fail validation instead of overriding the typed fields.
+
 ## 4. Adapter: Cursor (`@flowgraph/provider-cursor`)
 
 ```yaml
@@ -247,6 +267,30 @@ providers:
 Wraps `@cursor/sdk` (`Agent.create`/`prompt`/`stream`). Maps the same `AgentRequest` onto the Cursor agent loop, exposing skills/nodes as `local.customTools` and streaming run messages into flowgraph events. Supports Cursor's local vs. cloud runtime selection via `providers.cursor.runtime` (declare separate provider entries if different nodes need `local` vs. `cloud`). Auth via `CURSOR_API_KEY` (or `apiKeyEnv`), surfaced to preflight.
 
 Local runs always set `local.trust: true` (same idea as Cursor CLI `--trust`): flowgraph has already chosen the workspace, and there is no TTY to answer a trust prompt. That is not `--force` / `--yolo` (auto-allow shell).
+
+**Images (`with.images`).** The first message of a run is the SDK's user message, `{ text, images: [{ data, mimeType }] }`, with the image bytes inline as base64 from the checksummed workspace snapshots. The adapter never hands Cursor a URL to fetch, so the host's outbound policy stays the only place a remote image is downloaded. Schema repair turns are text only. History is sent as a text transcript, so images from earlier turns are refused. Usage estimates add each image's token estimate.
+
+**Structured output (`with.schema`).** The Cursor SDK has no output-schema option, so the adapter reports `structuredOutput: false`. It adds the schema to the agent instructions, parses JSON out of the final reply, and checks it with the same draft-07 validator the agent node uses. When the reply does not match, the adapter sends a follow-up turn on the same Cursor agent with the validation errors and the schema, and checks the new reply. It does this at most `outputRepairs` times (0–2, default 2), and each repair is another billed Cursor run that is counted in the node's usage. Each repair emits an `agent.step` event with `type: "output.repair"`, the attempt number and the errors. If the last reply still does not match, the node fails with `AGENT_OUTPUT_INVALID`. An invalid schema, or an `outputRepairs` outside 0–2, fails before the first Cursor run (`AGENT_SCHEMA_INVALID`, `PROVIDER_CONFIG_INVALID`) and is never repaired. Every repair turn's estimated usage is included in the node's `agent.usage` total, which is emitted once when the call finishes; if a later turn throws, the turns already sent are still counted. An aborted node cancels the current run and starts no further repair turn. The adapter caches only the final result for replay, so a resumed node does not repeat repairs.
+
+```yaml
+providers:
+  cursor:
+    kind: cursor
+    outputRepairs: 1   # 0 turns repair off
+```
+
+**Thinking.** The Cursor SDK has no effort enum or thinking budget. It takes model parameters, `model.params`, whose ids and values come from `Cursor.models.list()` for the account and model. `with.thinking.modelParams` (static values, not templates; merged key by key over the provider-level `thinking.modelParams`) is sent as `model.params`, and only ids and values that list names are accepted, from a model's `parameters` or its `variants`. The model may be named by id or alias. Before the first run that sets parameters, the adapter lists the account's models once and fails the node with `PROVIDER_MODEL_PARAM_UNKNOWN` before creating an agent if a parameter, value or model is not listed. A failed listing fails the node with `PROVIDER_MODEL_LIST_FAILED` (retryable) and is tried again on the next run; a successful one is kept for the adapter's lifetime. A host that passes `modelCatalog` (the list it already has) to `createCursorProvider` gets the same check in `validate()`, so `flowgraph validate` and compile reject it. Without a catalog, `validate()` cannot check offline and leaves it to the run. `budgetTokens` is a Claude field and fails validation here, on a node or as a provider default.
+
+```yaml
+providers:
+  cursor:
+    kind: cursor
+    model: gpt-5
+    thinking:
+      modelParams: { reasoning: medium }   # ids and values from Cursor.models.list()
+```
+
+**`options`.** Only `options.models` is read; other keys fail validation and are never forwarded to the SDK.
 
 **Governance note:** Custom tools (skills/nodes/functions) route through flowgraph `checkToolCall`/`reportToolResult`. Native Cursor builtin tools do not support per-call `canUseTool`; `validate()` warns when combining `tools.builtin` with `permission: ask` or `agent:beforeToolCall` hooks — use `provider: claude` or `@flowgraph/tools-fs` for fine-grained file-tool gating.
 
@@ -360,8 +404,8 @@ The compiler validates `options` against the plugin's `optionsSchema` / `validat
 | LangChain / Google | `@flowgraph/core` (built-in) + `@langchain/google-genai` | `GOOGLE_API_KEY` | `vendor: google` |
 | LangChain / Ollama | `@flowgraph/core` (built-in) + `@langchain/ollama` | _(none)_ | `baseUrl: http://localhost:11434` |
 | LangChain / Bedrock | `@flowgraph/core` (built-in) + `@langchain/aws` | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN`, or `AWS_PROFILE` | `vendor: bedrock`, `region`, inference-profile `model` ID |
-| Claude Agent SDK | `@flowgraph/provider-claude` | `ANTHROPIC_API_KEY` | `apiKeyEnv` in `providers.claude` |
-| Cursor SDK | `@flowgraph/provider-cursor` | `CURSOR_API_KEY` | `apiKeyEnv`, `runtime: local\|cloud` |
+| Claude Agent SDK | `@flowgraph/provider-claude` | `ANTHROPIC_API_KEY` | `apiKeyEnv`, `permissionMode`, `cwd`, `thinking` in `providers.claude` |
+| Cursor SDK | `@flowgraph/provider-cursor` | `CURSOR_API_KEY` | `apiKeyEnv`, `runtime: local\|cloud`, `thinking`, `outputRepairs` |
 
 MCP OAuth tokens (`.flowgraph/mcp-oauth/`) and LLM API keys are independent. For MCP setup, OAuth flows, and CI patterns, see [15 — MCP operations](./15-mcp-operations.md).
 
@@ -373,7 +417,7 @@ Adapters may report `costUSD`; media providers may also supply pre-call estimate
 
 ## 10. Agent completion and retries
 
-`with.schema` validates the final output against JSON Schema draft-07, including nested objects, arrays, required fields, enums, formats, and additional-property restrictions. Validation does not coerce data or remove fields. Invalid schemas/outputs fail with `AGENT_SCHEMA_INVALID`/`AGENT_OUTPUT_INVALID`. LangChain uses native structured output when supported. With tools, a constrained finalization call follows the tool loop; this can add one model call. Otherwise the final text must parse as valid JSON matching the schema. Vendor/model API restrictions still apply; OpenAI models that require the Responses API can set `options.useResponsesApi: true`.
+`with.schema` validates the final output against JSON Schema draft-07, including nested objects, arrays, required fields, enums, formats, and additional-property restrictions. Validation does not coerce data or remove fields. Invalid schemas/outputs fail with `AGENT_SCHEMA_INVALID`/`AGENT_OUTPUT_INVALID`. LangChain uses native structured output when supported. With tools, a constrained finalization call follows the tool loop; this can add one model call. Otherwise the final text must parse as valid JSON matching the schema. The Cursor adapter, which has no native structured output, spends up to two follow-up turns showing the model the validation errors before the node fails (see [section 4](#4-adapter-cursor-flowgraphprovider-cursor)). Vendor/model API restrictions still apply; OpenAI models that require the Responses API can set `options.useResponsesApi: true`.
 
 Tools are explicit. To offer issue reporting, add `tools: [{ function: report_issue }]`; it is no longer injected into every call. Recoverable tool-handler exceptions become `{ isError: true, error: { code, message } }` tool results, allowing the model to recover. Permission denial, interrupts, replay mismatches, cancellation, and non-retryable runtime failures still propagate. MCP `isError` fails deterministic nodes and becomes a recoverable tool failure inside an agent.
 

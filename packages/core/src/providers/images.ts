@@ -235,11 +235,27 @@ export async function resolveAgentImages(
   return out;
 }
 
-/** Materialize immutable references only at a model-call boundary. */
-export async function imageContentBlocks(images: ImageAttachment[], ctx: NodeRunContext) {
+/** An image attachment read back from its snapshot, checked against its Artifact. */
+export interface LoadedImage {
+  mimeType: string;
+  /** Base64 bytes. */
+  data: string;
+  detail: ImageDetail;
+}
+
+/**
+ * Materialize immutable references only at a model-call boundary. Re-reads each
+ * snapshot from the workspace and rejects it unless its checksum, format and
+ * size still match the Artifact. Adapters map the result onto their SDK's image
+ * blocks; history and replay keep the references, never these bytes.
+ */
+export async function loadImageAttachments(
+  images: ImageAttachment[],
+  ctx: NodeRunContext,
+): Promise<LoadedImage[]> {
   if (images.length > MAX_AGENT_IMAGES)
     throw imageError("IMAGE_INPUT_INVALID", "A model message supports at most 16 images");
-  const out: Array<{ type: "image_url"; image_url: { url: string; detail: ImageDetail } }> = [];
+  const out: LoadedImage[] = [];
   let total = 0;
   for (const image of images) {
     if (
@@ -263,15 +279,17 @@ export async function imageContentBlocks(images: ImageAttachment[], ctx: NodeRun
         "IMAGE_CONTENT_CHANGED",
         "Stored image content no longer matches its Artifact",
       );
-    out.push({
-      type: "image_url",
-      image_url: {
-        url: `data:${image.mimeType};base64,${bytes.toString("base64")}`,
-        detail: controls(image).detail,
-      },
-    });
+    out.push({ mimeType: image.mimeType!, data: bytes.toString("base64"), detail: controls(image).detail });
   }
   return out;
+}
+
+/** LangChain `image_url` content blocks for stored image attachments. */
+export async function imageContentBlocks(images: ImageAttachment[], ctx: NodeRunContext) {
+  return (await loadImageAttachments(images, ctx)).map((image) => ({
+    type: "image_url" as const,
+    image_url: { url: `data:${image.mimeType};base64,${image.data}`, detail: image.detail },
+  }));
 }
 
 export function assertImageBatch(images: ImageAttachment[]): void {

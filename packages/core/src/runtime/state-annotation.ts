@@ -295,14 +295,15 @@ export function reduceMapCollect(cur: Record<string, unknown> = {}, inc: Record<
       continue;
     }
     if (!value || typeof value !== "object") continue;
-    const next = value as { round?: string; items?: Array<{ i: number; v: unknown }>; reset?: boolean };
+    // `plan` / `sent` / `wave` are a dependsOn map's bookkeeping; a later write replaces each.
+    const { reset, ...next } = value as { round?: string; items?: Array<{ i: number; v: unknown }>; reset?: boolean };
     if (typeof next.round !== "string" || !Array.isArray(next.items)) continue;
-    if (next.reset) { out[id] = { round: next.round, items: next.items }; continue; }
+    if (reset) { out[id] = next; continue; }
     const prior = out[id] as { round?: string; items?: Array<{ i: number; v: unknown }> } | undefined;
     if (prior?.round !== next.round) continue;
     const items = new Map((prior.items ?? []).map((item) => [item.i, item]));
     for (const item of next.items) items.set(item.i, item);
-    out[id] = { round: next.round, items: [...items.values()] };
+    out[id] = { ...prior, ...next, items: [...items.values()] };
   }
   return out;
 }

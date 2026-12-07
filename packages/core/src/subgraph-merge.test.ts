@@ -11,9 +11,19 @@ import { registerFunction } from "./nodes/function.js";
 import { childChannelRefsInMapping, projectExplicitOutput, reducerInput } from "./nodes/subgraph-merge.js";
 import type { GraphSpec } from "@flowgraph/spec";
 
+const resumeCounters = { before: 0, after: 0 };
+
 const fixtureDir = path.join(path.dirname(fileURLToPath(import.meta.url)), "fixtures", "subgraph-merge");
 
 beforeAll(() => {
+  registerFunction("subgraphResumeCountBefore", () => {
+    resumeCounters.before += 1;
+    return { log: ["before"] };
+  });
+  registerFunction("subgraphResumeCountAfter", () => {
+    resumeCounters.after += 1;
+    return { log: ["after"] };
+  });
   registerFunction("subgraphMergeStamp", (input) => {
     const raw = (input as { log?: unknown }).log;
     const prev = Array.isArray(raw) ? raw : [];
@@ -952,5 +962,50 @@ describe("subgraph output mapping lint", () => {
         (d) => d.code === "SUBGRAPH_OUTPUT_UNKNOWN" && d.message.includes("nope") && d.severity === "error",
       ),
     ).toBe(true);
+  });
+
+  it("resumes a nested gate without re-running finished child nodes", async () => {
+    resumeCounters.before = 0;
+    resumeCounters.after = 0;
+    const child = {
+      apiVersion: "flowgraph/v1",
+      kind: "Graph",
+      metadata: { name: "child-counter" },
+      state: { channels: { log: { type: "array" }, gateResult: { type: "object" } } },
+      nodes: [
+        { id: "before", type: "function", with: { fn: "subgraphResumeCountBefore", output: { map: { log: "{{ result.log }}" } } } },
+        { id: "gate", type: "hitl", with: { mode: "approve", message: "approve child?", output: { to: "gateResult" } } },
+        { id: "after", type: "function", with: { fn: "subgraphResumeCountAfter", output: { map: { log: "{{ result.log }}" } } } },
+      ],
+      edges: [
+        { from: "START", to: "before" },
+        { from: "before", to: "gate" },
+        { from: "gate", to: "after" },
+        { from: "after", to: "END" },
+      ],
+      runtime: { checkpoint: { enabled: true, backend: "memory" } },
+    } as unknown as GraphSpec;
+    const parent = {
+      apiVersion: "flowgraph/v1",
+      kind: "Graph",
+      metadata: { name: "parent-counter" },
+      state: { channels: { log: { type: "array", reducer: "append", default: [] }, approval: { type: "object" } } },
+      nodes: [{ id: "embed", type: "subgraph", spec: child, with: { stateMap: { out: { approval: "gateResult", log: "log" } } } }],
+      edges: [
+        { from: "START", to: "embed" },
+        { from: "embed", to: "END" },
+      ],
+      runtime: { checkpoint: { enabled: true, backend: "memory" } },
+    } as unknown as GraphSpec;
+
+    const compiled = await compileGraph(parent, { checkpointer: "memory" });
+    const first = await compiled.run({ threadId: "resume-counter", input: {}, onInterrupt: "fail" });
+    expect(first.status).toBe("interrupted");
+    expect(resumeCounters).toEqual({ before: 1, after: 0 });
+
+    const resumed = await compiled.resume({ threadId: "resume-counter", resume: { approved: true } });
+    expect(resumed.status).toBe("completed");
+    // Finished child node `before` did not run again; `after` ran once.
+    expect(resumeCounters).toEqual({ before: 1, after: 1 });
   });
 });

@@ -17,6 +17,7 @@ export {
 export {
   WorkshopAgendaItemSchema,
   WorkshopVoiceSchema,
+  WorkshopFacilitatorModelSchema,
   WorkshopLimitsSchema,
   WorkshopWithSchema,
   type WorkshopWith,
@@ -24,6 +25,7 @@ export {
 export type {
   WorkshopAgendaItem,
   WorkshopVoiceHints,
+  WorkshopFacilitatorModel,
   WorkshopLimits,
   WorkshopDiff,
   WorkshopContract,

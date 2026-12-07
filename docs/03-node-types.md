@@ -110,6 +110,9 @@ An LLM-driven agent that runs a tool-calling loop. **This is the hub in hub-and-
     maxSteps: 25                   # tool-call iterations before forced stop
     maxTokens: 200000
     permission: auto               # auto | ask | deny  (tool-use approval policy; "ask" ⇒ HITL)
+    thinking:                      # optional reasoning control; see docs/08 §3–4
+      budgetTokens: 8000           # Claude: maxThinkingTokens (0 = off)
+      # modelParams: { reasoning: high }   # Cursor: model.params from Cursor.models.list()
 
     # output omitted → writes state.outputs.implement automatically
     # output: { to: implementation }   # optional shared/typed channel (additive)
@@ -122,6 +125,7 @@ An LLM-driven agent that runs a tool-calling loop. **This is the hub in hub-and-
 - A tool that is a **skill** or **node** is invoked through flowgraph's runtime, so tool-calls still emit events/traces (nested spans under the agent span) and respect contracts.
 - A `node` tool may be any node type except `map` (a map is expanded into the graph when it is compiled; put it in a `subgraph` and expose that instead). The model's arguments become the node's input. An interrupt anywhere below a node tool (an asking agent, a `hitl` node, a node inside a subgraph or map item it runs, or a node tool it calls in turn) saves the replay entries of the whole top-level node, so on resume every model turn and tool result already produced is reused and only the approved call runs. A reused tool result must have been recorded for the same tool name and arguments; if the model asks for a different call at that point the run fails with `REPLAY_MISMATCH` rather than reusing it.
 - `permission: ask` raises a **HITL interrupt before every tool call** on that node. `permission: deny` blocks all tool calls. `permission: auto` allows tools unless a hook vetoes or interrupts. A node without `permission` uses the host's default (`runConfig.permission` in `compileGraph`, inherited by embedded subgraphs), which is `auto` unless the host sets `ask` or `deny`. The host value is only a default, not a ceiling: a node that sets `permission: auto`, or a Claude provider with `permissionMode` such as `bypassPermissions`, still runs tools without asking. Gate untrusted graphs with `runtime.hooks`, a node policy, or by rejecting those settings before compiling.
+- `thinking` sets reasoning per node and overrides the provider's `thinking` field by field (Cursor `modelParams` merge key by key). Each field maps onto one SDK option: `budgetTokens` onto Claude's `maxThinkingTokens`, and `modelParams` onto Cursor's `model.params`. A provider that cannot honor a field fails `flowgraph validate` and compile with `PROVIDER_CONFIG_ERROR`, and the node fails with `PROVIDER_THINKING_UNSUPPORTED` before any call, rather than ignoring it. The LangChain adapter supports neither field; use `providers.<name>.options` there. See [08 — Providers](./08-providers.md).
 - Per-tool gates use `runtime.hooks` on `agent:beforeToolCall` (e.g. require approval only for `fs_write`). See [11 — Local Tools](./11-local-tools.md).
 - In CI, interrupt behavior is governed by the host: `--on-interrupt`, or `onInterrupt` in run options (default `fail`).
 - When a richer, *visible-in-the-graph* decomposition is wanted, use a `router` + explicit nodes or a `subgraph` instead of (or in addition to) agent tools. The two compose.
@@ -170,6 +174,13 @@ are refused, while resumed history can read its own thread's image snapshots.
 Adapters advertise `capabilities.imageInput`. Unsupported adapters fail before
 invocation instead of silently dropping images. Select a model that supports
 vision on the chosen adapter; provider-specific model limits still apply.
+
+The LangChain, Claude and Cursor adapters support image input. Only LangChain
+sends history as real chat turns (`capabilities.contextMessages`). Claude and
+Cursor receive history as a text transcript, so they take images on the current
+prompt only: a node whose `with.context.history` holds images from earlier turns
+fails with `PROVIDER_IMAGE_INPUT_UNSUPPORTED` on those adapters instead of
+dropping the older images. See [08 — Providers](./08-providers.md).
 
 ---
 
@@ -715,7 +726,7 @@ Inside `map`, the subgraph's update is the per-item value (`collect` merges thos
 
 Child events are nested under the parent's span. The parent must use checkpointing (`runtime.checkpoint`) for nested HITL inside the child to pause and resume correctly — the child inherits the parent's LangGraph checkpointer. The merge into the parent happens when the child finishes, so a resume sees the seeded parent value plus everything the child produced, once.
 
-On resume, the parent `subgraph` node re-executes from the top (recomputing `stateMap.in`). Side effects reached before a nested interrupt should use `ctx.once()` so they do not re-fire on replay (same pattern as top-level HITL nodes).
+**Resume guarantee.** Resume continues the child at the node that interrupted; it does not restart the child at `START`. Child nodes that already finished are not re-run, so their side effects do not repeat. Two things do re-enter: the parent `subgraph` node (recomputing `stateMap.in`), and the child node that called `interrupt()`, which runs again from its top until `interrupt()` returns the resume value. Use `ctx.once()` for side effects in the `subgraph` wrapper's inputs and for side effects inside the interrupting node before it pauses (same pattern as top-level HITL nodes). A regression test in `packages/core/src/subgraph-merge.test.ts` counts side effects across a nested gate. This holds because the child is invoked with the parent's checkpointer config; compiling the child with its own checkpointer would break it.
 
 `flowgraph validate` warns when an `out` key is not a declared parent channel (`UNDECLARED_OUTPUT_CHANNEL`; compile declares it as `type: any`) and errors when an `out` value names a child channel that does not exist, or is not one of the child's declared `outputs` (`SUBGRAPH_OUTPUT_UNKNOWN`). It also errors when the parent passes a key the child does not declare (`SUBGRAPH_INPUT_UNKNOWN`) and when a required child input is neither passed nor defaulted (`SUBGRAPH_INPUT_MISSING`). An inline `spec` is validated like a top-level graph, and so is a `uses:` file when the graph is loaded ([02 §11](./02-graph-spec.md#11-validation--diagnostics)).
 
@@ -793,9 +804,30 @@ An inner `when` is honoured per item, with the item and `index` in scope: an ite
 
 Set `with.memoize: true` to reuse completed per-item results when a loop returns to this map. The cache belongs to the thread/map checkpoint; it survives resume with a durable checkpointer and never crosses threads. Reordering items preserves reuse. Failed/unfinished work is not cached, and duplicates in the same dispatch may execute independently. Hits skip execution and side effects, then apply the current inner output projection and collection order.
 
-Keys include the item, inner request/configuration, rendered inputs, graph configuration and workspace. This is opt-in: pass all dependencies through rendered inputs, or supply `memoize: { key: "{{ state.sourceRevision }}", version: "v2" }` for implicit state, code or external data dependencies. Include the item index in an explicit input/key if work depends on position. Unchanged file paths do not imply unchanged file contents. Use a new version when external dependencies change.
+Keys include the item, inner request/configuration, rendered inputs, graph configuration and workspace. This is opt-in: pass all dependencies through rendered inputs, or supply `memoize: { key: "{{ state.sourceRevision }}", version: "v2" }` for implicit state, code or external data dependencies. Include the item index in an explicit input/key if work depends on position. With `dependsOn`, the key does not include the wave or the order: an item that reads a dependency's output (for example a file it built) must include that output in its rendered inputs or `memoize.key`, such as a content hash, or it can reuse a result computed from stale output. Unchanged file paths do not imply unchanged file contents. Use a new version when external dependencies change.
 
 The default FIFO cache retains at most 128 JSON-compatible results / 16 MiB per map. Configure `maxEntries` (up to 10,000) and `maxBytes` (up to 64 MiB); oversized or non-JSON results execute normally without caching. Evicted items execute again. Cached Artifact references must still exist within the workspace with matching size/checksum when supplied; missing/changed artifacts fail explicitly instead of silently repeating potentially paid work. Disable memoization to clear a map's saved cache.
+
+### Dependencies between items: `dependsOn`
+
+Set `with.dependsOn` to run items in dependency order. It is a template rendered once per item, with the item (under `as`) and `index` in scope, before any item starts. It renders the items this item waits for: one value, an array, or `null` / empty for none. An integer is an item index in `over`. A string is an item id, which needs `with.id`: a template rendering each item's id, which must be a non-empty string unique in the collection. Without `with.id`, only indexes are accepted. `with.id` without `dependsOn` is allowed and ignored. Both must be templates; a constant is a schema error.
+
+```yaml
+- id: build-packages
+  type: map
+  with:
+    over: "{{ state.packages }}"    # [{ name: util }, { name: lib, deps: [util] }, { name: app, deps: [lib, util] }]
+    as: pkg
+    id: "{{ pkg.name }}"
+    dependsOn: "{{ pkg.deps }}"     # ids; or indexes such as [0, 2]
+    concurrency: 2
+    node:
+      type: shell
+      with: { command: "pnpm --filter {{ pkg.name }} build" }
+    collect: { to: builds }
+```
+
+The map runs in waves: each wave starts every item whose dependencies all finished, under the same `concurrency` limit, and the next wave starts when the whole wave has finished. `collect` stays in input order, not wave order. Before any item starts, the map fails with `MAP_DEPENDENCY_CYCLE` (a cycle or self-dependency), `MAP_DEPENDENCY_UNKNOWN` (an id no item has, an index outside `over`, a string with no `with.id`, or a value that is neither), `MAP_ITEM_ID_DUPLICATE` or `MAP_ITEM_ID_INVALID`. A failing item fails the map as without `dependsOn`, and its dependents never start; under `on.error: continue` the independent items still run, under a `route:` policy no further wave starts, and each item that never started emits `node.skipped`. An item skipped by its body `when` counts as finished. An item that interrupts (for example a `hitl` body) holds back the next wave: finished items keep their results and do not re-run on resume, and its dependents start after it completes. Item results reach `collect` only when the whole map joins, so a dependent cannot read its dependencies' results from state; pass data through the workspace or an external system.
 
 ---
 
@@ -1028,6 +1060,9 @@ A specialized HITL node for a **bounded conversation** that produces a structure
       required: [title]
     context: "{{ state.packet }}"
     facilitator: "Cover every agenda item. Do not invent requirements."
+    facilitatorModel:              # which text model a client should use for the chat; optional
+      provider: anthropic          # anthropic | openai | xai (not the voice provider)
+      model: <model-id>
     voice:
       provider: xai
       model: grok-voice-latest
@@ -1040,6 +1075,10 @@ A specialized HITL node for a **bounded conversation** that produces a structure
     maxResumeAttempts: 3           # invalid outputs re-prompt this many times (default 3)
     output: { to: brief }
 ```
+
+**Templated agenda.** `agenda` may also be one whole-value template that renders to the list, for example `agenda: "{{ state.questions }}"` when a prepare node produced the questions. After rendering it must be a non-empty array of strings or `{ id?, title, description? }` objects; anything else (a string, an empty array, a number item) fails the node with an error naming it, instead of becoming an empty agenda. Text around the braces, such as `"Questions: {{ state.questions }}"`, is rejected when the graph is validated, because that renders a string. `requireCoverage` applies to the rendered list, and the interrupt carries the rendered agenda. Ids come from the titles, so keep titles stable between the interrupt and the resume. Strings inside a literal array are still templates (`agenda: ["{{ state.topic }} scope"]`).
+
+**Facilitator model.** `facilitatorModel: { provider, model }` names the text model a client should use to run the facilitator chat. The engine only copies it onto the interrupt payload (`payload.data.facilitatorModel`) and never calls it, so it is not the same thing as `voice` (speech hints) or `facilitator` (the system prompt). It carries no key: the client reads the vendor's key from its own environment or settings. The CLI uses it when `FLOWGRAPH_WORKSHOP_MODEL` is unset, and that variable stays the override. A vendor the client cannot call, or a missing key, is reported and the session falls back to the form.
 
 The node writes `{ output, transcript, coverage, endedReason, complete }`, so the deliverable above is `state.brief.output`. `complete` says whether `output` satisfies the whole schema.
 
@@ -1065,7 +1104,7 @@ edges:
 
 **In the terminal.** `flowgraph run|resume --on-interrupt prompt` on an interactive terminal runs a real session for a `workshop` interrupt, built on `WorkshopController`. It first shows any `validationError`, then asks how to take part:
 
-- `chat`: a text facilitator (`TextFacilitator`). Offered only when `FLOWGRAPH_WORKSHOP_MODEL=<vendor>:<model>` is set (`anthropic` with `ANTHROPIC_API_KEY`, `openai` with `OPENAI_API_KEY`, `xai` with `XAI_API_KEY` or `GROK_API_KEY`). After each turn it prints the agenda with coverage marks and what is still missing. Commands: `/status`, `/draft`, `/form` (switch, keeping the draft), `/end` (end as `human_ended`; only accepted when the contract allows it), `/json`, `/help`. Ctrl-C or end of input ends as `human_ended` when allowed, otherwise aborts the prompt.
+- `chat`: a text facilitator (`TextFacilitator`). Offered only when `FLOWGRAPH_WORKSHOP_MODEL=<vendor>:<model>` is set, or, when it is unset, the node declares `facilitatorModel` (`anthropic` with `ANTHROPIC_API_KEY`, `openai` with `OPENAI_API_KEY`, `xai` with `XAI_API_KEY` or `GROK_API_KEY`). After each turn it prints the agenda with coverage marks and what is still missing. Commands: `/status`, `/draft`, `/form` (switch, keeping the draft), `/end` (end as `human_ended`; only accepted when the contract allows it), `/json`, `/help`. Ctrl-C or end of input ends as `human_ended` when allowed, otherwise aborts the prompt.
 - `form`: confirm or annotate each agenda item, then fill each top-level schema property (parsed by declared type; arrays take one item per line or a JSON array; objects take JSON; Enter skips an optional field). If the engine's rule rejects the result, only the failing fields are asked again; with `allowPartial` you may end early.
 - `json`: paste the resume value, as before.
 
@@ -1073,7 +1112,7 @@ The default is `chat` when a model is configured, otherwise `form`, or `json` wh
 
 **Where a client opens.** A node that declares `voice` asks for a voice session. Without it, `fallback` is the starting mode, and voice is a click away. A client falls back to the form when voice cannot start.
 
-The interrupt payload (`payload.data`) is typed as `WorkshopContract` in `@flowgraph/spec` (re-exported by `@flowgraph/workshop-session`): `mode`, `agenda`, `fallback`, optional `schema` / `allowPartial` / `context` / `facilitator` / `voice` / `limits`, `artifactRefs` (rendered `with.artifacts`), and `diff` / `diffStat`. A git diff failure is reported on `diff.error` (no `diffStat`); patches over 256 KiB are cut and marked `diff.truncated: true`.
+The interrupt payload (`payload.data`) is typed as `WorkshopContract` in `@flowgraph/node-workshop` (re-exported by `@flowgraph/workshop-session`): `mode`, `agenda`, `fallback`, optional `schema` / `allowPartial` / `context` / `facilitator` / `facilitatorModel` / `voice` / `limits`, `artifactRefs` (rendered `with.artifacts`), and `diff` / `diffStat`. A git diff failure is reported on `diff.error` (no `diffStat`); patches over 256 KiB are cut and marked `diff.truncated: true`.
 
 **Deadlines.** `timeout`, `remind` and `routes.timeout` work as they do on [`hitl`](#deadlines-and-reminders-timeout-remind): the contract carries `timeout`, `deadlineAt` and `remindAt`, and the host's `sweepGates()` enforces them. `timeout` bounds how long the gate waits for a session at all. It is not `limits.maxMinutes`, which only times a session a client has open. An expired workshop is a partial session: the node writes `{ output: {}, transcript: [], coverage: {}, endedReason: "timeout", complete: false, timedOut: true }` without checking the schema or `requireCoverage`, and never re-prompts. That result is accepted only when the author said what an unfinished session means:
 

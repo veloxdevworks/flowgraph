@@ -88,7 +88,7 @@ import { createPluginProvider, providerConfigDiagnostics, type ProviderAdapter, 
 import { hostSupportDiagnostics } from "./runtime/host-support.js";
 import { GRAPH_PROVIDERS, type GraphProviders } from "./providers/registry.js";
 import { ReplayStore, RUN_SCOPE_KEY, replayNodeKey, replayStoreFromInterrupts, runScopeOf, runSignalOf, type RunScope } from "./providers/replay-cache.js";
-import { collectMapResults, mapSyntheticIds, runMapItem, type MapTask } from "./nodes/map.js";
+import { collectMapResults, mapSyntheticIds, planMapDependencies, readyMapItems, runMapItem, type MapPlan, type MapTask } from "./nodes/map.js";
 import type { ToolWiring } from "./providers/tools.js";
 import { UsageLedger, usageLedgerOf, withUsageLedger, type RunUsage } from "./usage/ledger.js";
 import type { McpHub } from "./mcp/types.js";
@@ -525,9 +525,11 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
   const authoredMapNames = new Map<string, string>();
   for (const node of graphSpec.nodes) {
     if (node.type !== "map") continue;
-    const { workerId, joinId } = mapSyntheticIds(node.id);
+    const { workerId, joinId, waveId } = mapSyntheticIds(node.id);
     authoredMapNames.set(workerId, node.id);
     authoredMapNames.set(joinId, node.id);
+    // The wave node exists only for a dependsOn map; a user node may otherwise use that id.
+    if ((node.with as { dependsOn?: unknown } | undefined)?.dependsOn !== undefined) authoredMapNames.set(waveId, node.id);
   }
   const publicNodeId = (id: string): string => authoredMapNames.get(id) ?? id;
   const declarations = await workspaceDeclarations(graphSpec, assembled.graphDir, !opts.nodePolicy?.blockSubgraphFiles);
@@ -3190,15 +3192,23 @@ function pushIndexOf(task: { path?: ReadonlyArray<unknown> }): number | undefine
  * `Send`s and an item's index is its task's Send index less the smallest
  * Send index of the same worker (other nodes' Sends in the same step come
  * before or after them). The snapshot lists every task of the step,
- * finished ones too, so that smallest index is the map's item 0.
+ * finished ones too, so that smallest index is the map's item 0. A
+ * `dependsOn` map sends only a wave of items; its collection bag records
+ * that wave's indexes in Send order.
  *
  * @internal Exported for tests.
  */
 export function pendingInterrupts(snap: {
+  values?: Record<string, unknown>;
   tasks?: ReadonlyArray<{ name?: string; path?: ReadonlyArray<unknown>; interrupts?: ReadonlyArray<{ value?: unknown }> }>;
 } | null | undefined): { values: unknown[]; taskRoots: Array<((nodeId: string) => boolean) | undefined> } {
   const values: unknown[] = [];
   const taskRoots: Array<((nodeId: string) => boolean) | undefined> = [];
+  const waves = new Map<string, unknown[]>();
+  for (const [mapId, bag] of Object.entries((snap?.values?.[MAP_COLLECT_CHANNEL] ?? {}) as Record<string, unknown>)) {
+    const wave = (bag as { wave?: unknown } | null)?.wave;
+    if (Array.isArray(wave)) waves.set(mapSyntheticIds(mapId).workerId, wave);
+  }
   const firstSend = new Map<string, number>();
   for (const task of snap?.tasks ?? []) {
     const index = pushIndexOf(task);
@@ -3207,7 +3217,8 @@ export function pendingInterrupts(snap: {
   for (const task of snap?.tasks ?? []) {
     const name = task.name;
     const sendIndex = pushIndexOf(task);
-    const itemIndex = name && sendIndex !== undefined ? sendIndex - firstSend.get(name)! : undefined;
+    const offset = name && sendIndex !== undefined ? sendIndex - firstSend.get(name)! : undefined;
+    const itemIndex = offset === undefined ? undefined : waves.has(name!) ? waves.get(name!)![offset] as number | undefined : offset;
     const isRoot = name
       ? (nodeId: string) => {
           if (nodeId === name) return true;
@@ -3299,7 +3310,7 @@ function addCheckpointedMap(
   }
   const config = parsed.data;
   const mapId = nodeSpec.id;
-  const { workerId, joinId } = mapSyntheticIds(mapId);
+  const { workerId, joinId, waveId } = mapSyntheticIds(mapId);
   mapJoinById.set(mapId, joinId);
 
   const innerType = String((config.node as Record<string, unknown>)["type"] ?? "");
@@ -3346,11 +3357,15 @@ function addCheckpointedMap(
       if (!Array.isArray(collection)) {
         throw new Error(`map node "${mapId}": "over" did not evaluate to an array.`);
       }
+      // Rejects cycles and unknown ids before any item starts.
+      const deps = config.dependsOn !== undefined ? planMapDependencies(mapId, config, collection, scope) : undefined;
       ctx.events.emit("node.start", { nodeId: mapId, type: "map" }, { nodeId: mapId, nodeType: "map" });
       ctx.events.emit("node.output", { map: { over: config.over, count: collection.length, concurrency: config.concurrency } }, { nodeId: mapId, nodeType: "map" });
       const memoGeneration = config.memoize ? mapMemoGeneration(state, mapId) : undefined;
       const round = randomUUID();
-      const reset = { ...(!config.memoize ? clearMapMemo(state, mapId) : {}), [MAP_COLLECT_CHANNEL]: { [mapId]: { round, items: [], reset: true } } };
+      const wave = deps ? readyMapItems(deps, new Set(), new Set()) : undefined;
+      const plan = deps ? { plan: { over: collection, deps, ...(memoGeneration !== undefined ? { memoGeneration } : {}) } satisfies MapPlan, sent: wave, wave } : {};
+      const reset = { ...(!config.memoize ? clearMapMemo(state, mapId) : {}), [MAP_COLLECT_CHANNEL]: { [mapId]: { round, items: [], reset: true, ...plan } } };
       if (collection.length === 0) {
         const update = collectMapResults(config, [], mapId, scope);
         ctx.events.emit("node.end", { nodeId: mapId, update }, { nodeId: mapId, nodeType: "map" });
@@ -3358,11 +3373,11 @@ function addCheckpointedMap(
       }
       return new Command({
         update: { ...reset, [ROUTING_CHANNEL]: { [mapId]: null } },
-        goto: collection.map(
-          (item, index) =>
+        goto: (wave ?? collection.map((_, index) => index)).map(
+          (index) =>
             new Send(workerId, {
               ...state,
-              [MAP_TASK_CHANNEL]: { mapId, index, item, as: config.as, count: collection.length, round, ...(memoGeneration !== undefined ? { memoGeneration } : {}) } satisfies MapTask,
+              [MAP_TASK_CHANNEL]: { mapId, index, item: collection[index], as: config.as, count: collection.length, round, ...(memoGeneration !== undefined ? { memoGeneration } : {}) } satisfies MapTask,
             }),
         ),
       }) as unknown as Record<string, unknown>;
@@ -3456,5 +3471,48 @@ function addCheckpointedMap(
     return update;
   }));
 
-  graph.addEdge(workerId as typeof START, joinId as typeof END);
+  if (config.dependsOn === undefined) {
+    graph.addEdge(workerId as typeof START, joinId as typeof END);
+    return;
+  }
+
+  // dependsOn: every wave of workers returns here. Send the items whose
+  // dependencies all finished, or join once nothing more can start. A wave
+  // runs as one superstep, so an interrupted item holds back the next wave
+  // and resume re-runs only that item.
+  graph.addNode(
+    waveId,
+    async (state: Record<string, unknown>) => {
+      const bag = (state[MAP_COLLECT_CHANNEL] as Record<string, unknown> | undefined)?.[mapId] as
+        | { round?: string; items?: Array<{ i: number }>; plan?: MapPlan; sent?: number[] }
+        | undefined;
+      const plan = bag?.plan;
+      if (!bag?.round || !plan) return new Command({ goto: joinId }) as unknown as Record<string, unknown>;
+      const sent = new Set(bag.sent ?? []);
+      // A swallowed item failure leaves no collected entry, so its dependents never become ready.
+      const finished = new Set((bag.items ?? []).map((item) => item.i));
+      const recovering = (state[ROUTING_CHANNEL] as Record<string, unknown> | undefined)?.[mapId] != null;
+      const ready = recovering ? [] : readyMapItems(plan.deps, sent, finished);
+      if (ready.length === 0) {
+        for (let index = 0; index < plan.over.length; index++) {
+          if (sent.has(index)) continue;
+          const itemId = `${mapId}[${index}]`;
+          ctx.events.emit("node.skipped", { nodeId: itemId, mapId, index, reason: "dependency did not finish" }, { nodeId: itemId, nodeType: innerType, parentSpanId: mapId });
+        }
+        return new Command({ goto: joinId }) as unknown as Record<string, unknown>;
+      }
+      return new Command({
+        update: { [MAP_COLLECT_CHANNEL]: { [mapId]: { round: bag.round, items: [], sent: [...sent, ...ready], wave: ready } } },
+        goto: ready.map(
+          (index) =>
+            new Send(workerId, {
+              ...state,
+              [MAP_TASK_CHANNEL]: { mapId, index, item: plan.over[index], as: config.as, count: plan.over.length, round: bag.round!, ...(plan.memoGeneration !== undefined ? { memoGeneration: plan.memoGeneration } : {}) } satisfies MapTask,
+            }),
+        ),
+      }) as unknown as Record<string, unknown>;
+    },
+    { ends: [workerId, joinId] } as Parameters<typeof graph.addNode>[2],
+  );
+  graph.addEdge(workerId as typeof START, waveId as typeof END);
 }
