@@ -543,12 +543,12 @@ describe("workshop facilitatorModel", () => {
     expect(dataOf(r1)?.facilitatorModel).toEqual({ provider: "openai", model: "gpt-x" });
   });
 
-  it("fails the node when a template renders to something other than a non-empty string", async () => {
+  it("fails the node when a template renders to an empty string", async () => {
     const compiled = await compileGraph(
-      workshopGraph({ facilitatorModel: { provider: "openai", model: "{{ state.questions }}" } }),
+      workshopGraph({ facilitatorModel: { provider: "openai", model: "{{ state.topic }}" } }),
       {},
     );
-    const r = await compiled.run({ threadId: "ws-fm-bad", input: { questions: [1] }, onInterrupt: "fail" });
+    const r = await compiled.run({ threadId: "ws-fm-bad", onInterrupt: "fail" });
     expect(r.status).toBe("error");
     expect(r.error?.message).toContain('workshop node "feature-workshop" facilitatorModel');
   });
