@@ -24,6 +24,15 @@ export const WorkshopVoiceSchema = z.object({
   voice: z.string().optional(),
 });
 
+export const WorkshopFacilitatorModelSchema = z
+  .object({
+    /** Text model vendor the client should use to facilitate: anthropic | openai | xai. Not the voice provider. */
+    provider: z.string().min(1),
+    /** Model id at that vendor. */
+    model: z.string().min(1),
+  })
+  .strict();
+
 export const WorkshopLimitsSchema = z.object({
   maxMinutes: z.number().positive().optional(),
   maxTurns: z.number().int().positive().optional(),
@@ -52,6 +61,13 @@ export const WorkshopWithSchema = BaseWithSchema.extend({
   context: z.union([z.string(), z.record(z.unknown())]).optional(),
   /** System prompt for the facilitator (voice or text). */
   facilitator: z.string().optional(),
+  /**
+   * Which text model a client should use to run the facilitator chat. A hint copied onto
+   * the interrupt: the engine never calls it, and API keys stay with the host (the CLI reads
+   * `ANTHROPIC_API_KEY` etc.; `FLOWGRAPH_WORKSHOP_MODEL` overrides this). Distinct from
+   * `voice`, which only hints at speech.
+   */
+  facilitatorModel: WorkshopFacilitatorModelSchema.optional(),
   voice: WorkshopVoiceSchema.optional(),
   /** Optional git diff at interrupt time (same shape as hitl). */
   diff: z

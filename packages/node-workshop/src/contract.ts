@@ -1,6 +1,7 @@
 export type {
   WorkshopAgendaItem,
   WorkshopVoiceHints,
+  WorkshopFacilitatorModel,
   WorkshopLimits,
   WorkshopDiff,
   WorkshopContract,

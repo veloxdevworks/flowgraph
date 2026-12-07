@@ -75,6 +75,12 @@ export const workshopNode = defineNode<WorkshopWith>({
         if (context !== undefined) data.context = context;
         if (facilitator) data.facilitator = facilitator;
         if (voice) data.voice = voice as WorkshopContract["voice"];
+        if (config.facilitatorModel) {
+          data.facilitatorModel = renderDeep(
+            config.facilitatorModel,
+            scope,
+          ) as WorkshopContract["facilitatorModel"];
+        }
         if (limits) data.limits = limits as WorkshopContract["limits"];
 
         if (config.artifacts) {

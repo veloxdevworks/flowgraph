@@ -516,3 +516,44 @@ describe("workshop templated agenda", () => {
     expect(parse(["a", "b"]).success).toBe(true);
   });
 });
+
+describe("workshop facilitatorModel", () => {
+  const dataOf = (r: { interrupts?: Array<{ payload?: unknown }> | undefined }) =>
+    (r.interrupts?.[0]?.payload as { data?: WorkshopContract })?.data;
+
+  it("is copied onto the interrupt payload and not called", async () => {
+    const compiled = await compileGraph(
+      workshopGraph({ facilitatorModel: { provider: "anthropic", model: "claude-x" } }),
+      {},
+    );
+    const r1 = await compiled.run({ threadId: "ws-fm-1", onInterrupt: "fail" });
+    expect(r1.status).toBe("interrupted");
+    expect(dataOf(r1)?.facilitatorModel).toEqual({ provider: "anthropic", model: "claude-x" });
+    // survives a re-prompt so a client that reconnects still sees it
+    const r2 = await compiled.resume({ threadId: "ws-fm-1", resume: { output: { title: 1 } }, onInterrupt: "fail" });
+    expect(dataOf(r2)?.facilitatorModel).toEqual({ provider: "anthropic", model: "claude-x" });
+  });
+
+  it("renders templates in the model fields", async () => {
+    const compiled = await compileGraph(
+      workshopGraph({ facilitatorModel: { provider: "openai", model: "{{ state.topic }}" } }),
+      {},
+    );
+    const r1 = await compiled.run({ threadId: "ws-fm-2", input: { topic: "gpt-x" }, onInterrupt: "fail" });
+    expect(dataOf(r1)?.facilitatorModel).toEqual({ provider: "openai", model: "gpt-x" });
+  });
+
+  it("is absent from the payload when the graph does not declare it", async () => {
+    const compiled = await compileGraph(workshopGraph(), {});
+    const r1 = await compiled.run({ threadId: "ws-fm-3", onInterrupt: "fail" });
+    expect(dataOf(r1)).not.toHaveProperty("facilitatorModel");
+  });
+
+  it("rejects an incomplete or key-carrying declaration at schema time", () => {
+    const parse = (facilitatorModel: unknown) => WorkshopWithSchema.safeParse({ facilitatorModel });
+    expect(parse({ provider: "xai", model: "grok" }).success).toBe(true);
+    expect(parse({ provider: "xai" }).success).toBe(false);
+    expect(parse({ provider: "xai", model: "" }).success).toBe(false);
+    expect(parse({ provider: "xai", model: "grok", apiKey: "sk-secret" }).success).toBe(false);
+  });
+});

@@ -1005,6 +1005,9 @@ A specialized HITL node for a **bounded conversation** that produces a structure
       required: [title]
     context: "{{ state.packet }}"
     facilitator: "Cover every agenda item. Do not invent requirements."
+    facilitatorModel:              # which text model a client should use for the chat; optional
+      provider: anthropic          # anthropic | openai | xai (not the voice provider)
+      model: <model-id>
     voice:
       provider: xai
       model: grok-voice-latest
@@ -1019,6 +1022,8 @@ A specialized HITL node for a **bounded conversation** that produces a structure
 ```
 
 **Templated agenda.** `agenda` may also be one whole-value template that renders to the list, for example `agenda: "{{ state.questions }}"` when a prepare node produced the questions. After rendering it must be a non-empty array of strings or `{ id?, title, description? }` objects; anything else (a string, an empty array, a number item) fails the node with an error naming it, instead of becoming an empty agenda. Text around the braces, such as `"Questions: {{ state.questions }}"`, is rejected when the graph is validated, because that renders a string. `requireCoverage` applies to the rendered list, and the interrupt carries the rendered agenda. Ids come from the titles, so keep titles stable between the interrupt and the resume. Strings inside a literal array are still templates (`agenda: ["{{ state.topic }} scope"]`).
+
+**Facilitator model.** `facilitatorModel: { provider, model }` names the text model a client should use to run the facilitator chat. The engine only copies it onto the interrupt payload (`payload.data.facilitatorModel`) and never calls it, so it is not the same thing as `voice` (speech hints) or `facilitator` (the system prompt). It carries no key: the client reads the vendor's key from its own environment or settings. The CLI uses it when `FLOWGRAPH_WORKSHOP_MODEL` is unset, and that variable stays the override. A vendor the client cannot call, or a missing key, is reported and the session falls back to the form.
 
 The node writes `{ output, transcript, coverage, endedReason, complete }`, so the deliverable above is `state.brief.output`. `complete` says whether `output` satisfies the whole schema.
 
@@ -1044,7 +1049,7 @@ edges:
 
 **In the terminal.** `flowgraph run|resume --on-interrupt prompt` on an interactive terminal runs a real session for a `workshop` interrupt, built on `WorkshopController`. It first shows any `validationError`, then asks how to take part:
 
-- `chat`: a text facilitator (`TextFacilitator`). Offered only when `FLOWGRAPH_WORKSHOP_MODEL=<vendor>:<model>` is set (`anthropic` with `ANTHROPIC_API_KEY`, `openai` with `OPENAI_API_KEY`, `xai` with `XAI_API_KEY` or `GROK_API_KEY`). After each turn it prints the agenda with coverage marks and what is still missing. Commands: `/status`, `/draft`, `/form` (switch, keeping the draft), `/end` (end as `human_ended`; only accepted when the contract allows it), `/json`, `/help`. Ctrl-C or end of input ends as `human_ended` when allowed, otherwise aborts the prompt.
+- `chat`: a text facilitator (`TextFacilitator`). Offered only when `FLOWGRAPH_WORKSHOP_MODEL=<vendor>:<model>` is set, or, when it is unset, the node declares `facilitatorModel` (`anthropic` with `ANTHROPIC_API_KEY`, `openai` with `OPENAI_API_KEY`, `xai` with `XAI_API_KEY` or `GROK_API_KEY`). After each turn it prints the agenda with coverage marks and what is still missing. Commands: `/status`, `/draft`, `/form` (switch, keeping the draft), `/end` (end as `human_ended`; only accepted when the contract allows it), `/json`, `/help`. Ctrl-C or end of input ends as `human_ended` when allowed, otherwise aborts the prompt.
 - `form`: confirm or annotate each agenda item, then fill each top-level schema property (parsed by declared type; arrays take one item per line or a JSON array; objects take JSON; Enter skips an optional field). If the engine's rule rejects the result, only the failing fields are asked again; with `allowPartial` you may end early.
 - `json`: paste the resume value, as before.
 
@@ -1052,7 +1057,7 @@ The default is `chat` when a model is configured, otherwise `form`, or `json` wh
 
 **Where a client opens.** A node that declares `voice` asks for a voice session. Without it, `fallback` is the starting mode, and voice is a click away. A client falls back to the form when voice cannot start.
 
-The interrupt payload (`payload.data`) is typed as `WorkshopContract` in `@flowgraph/spec` (re-exported by `@flowgraph/workshop-session`): `mode`, `agenda`, `fallback`, optional `schema` / `allowPartial` / `context` / `facilitator` / `voice` / `limits`, `artifactRefs` (rendered `with.artifacts`), and `diff` / `diffStat`. A git diff failure is reported on `diff.error` (no `diffStat`); patches over 256 KiB are cut and marked `diff.truncated: true`.
+The interrupt payload (`payload.data`) is typed as `WorkshopContract` in `@flowgraph/spec` (re-exported by `@flowgraph/workshop-session`): `mode`, `agenda`, `fallback`, optional `schema` / `allowPartial` / `context` / `facilitator` / `facilitatorModel` / `voice` / `limits`, `artifactRefs` (rendered `with.artifacts`), and `diff` / `diffStat`. A git diff failure is reported on `diff.error` (no `diffStat`); patches over 256 KiB are cut and marked `diff.truncated: true`.
 
 `limits` are enforced by the client, not the engine (the node is a single interrupt): `WorkshopSession` closes the session and fires `onTimeLimit` after `limits.maxMinutes` (default 30). `maxTurns` is advisory. The facilitator tools are `update_draft`, `cover_agenda_item`, `add_risk`, and `finish`; `read_artifact` is only advertised when the client opts in with `READ_ARTIFACT_TOOL` and serves it in `onToolCall`.
 
