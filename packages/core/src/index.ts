@@ -304,6 +304,8 @@ export {
 export { effectiveModel, modelRequest } from "./providers/model-choice.js";
 export type { ModelSource } from "./providers/model-choice.js";
 export { agentOutputProblem, validateAgentOutput } from "./runtime/agent-output.js";
+export { loadImageAttachments, type LoadedImage } from "./providers/images.js";
+export { DEFAULT_IMAGE_TOKENS } from "./providers/types.js";
 export type {
   ProviderAdapter,
   ProviderPlugin,

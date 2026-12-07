@@ -11,12 +11,18 @@ import type {
   TokenUsage,
   ToolSpec,
 } from "@flowgraph/core";
-import { agentOutputProblem, effectiveModel } from "@flowgraph/core";
+import { agentOutputProblem, DEFAULT_IMAGE_TOKENS, effectiveModel, loadImageAttachments } from "@flowgraph/core";
 
 export type CursorRuntime = "local" | "cloud";
 
+/** The SDK's `SDKUserMessage`: text plus inline images. */
+export interface CursorUserMessage {
+  text: string;
+  images?: Array<{ data: string; mimeType: string }>;
+}
+
 export interface CursorAgentHandle {
-  send(prompt: string, options?: Record<string, unknown>): Promise<CursorRunHandle>;
+  send(prompt: string | CursorUserMessage, options?: Record<string, unknown>): Promise<CursorRunHandle>;
   [Symbol.asyncDispose](): Promise<void>;
 }
 
@@ -141,6 +147,7 @@ export function createCursorProvider(options: CursorProviderOptions = {}): Provi
     name,
     capabilities: {
       toolCalling: true,
+      imageInput: true,
       structuredOutput: false,
       streaming: true,
       mcp: true,
@@ -227,7 +234,7 @@ export function createCursorProvider(options: CursorProviderOptions = {}): Provi
       const send = Object.keys(sendOptions).length ? sendOptions : undefined;
 
       /** One Cursor run on this agent: stream its events, return the final text. */
-      const runTurn = async (agent: CursorAgentHandle, message: string): Promise<string> => {
+      const runTurn = async (agent: CursorAgentHandle, message: string | CursorUserMessage): Promise<string> => {
         let text = "";
         const run = await agent.send(message, send);
         for await (const event of run.stream()) {
@@ -264,20 +271,31 @@ export function createCursorProvider(options: CursorProviderOptions = {}): Provi
       };
 
       const usage: TokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
-      const addUsage = (sent: string, received: string) => {
-        // The Cursor SDK reports no token counts; estimate from characters.
-        const input = Math.ceil(sent.length / 4);
+      const addUsage = (sent: string, received: string, imageTokens = 0) => {
+        // The Cursor SDK reports no token counts; estimate from characters,
+        // plus each image's token estimate.
+        const input = Math.ceil(sent.length / 4) + imageTokens;
         const out = Math.ceil(received.length / 4);
         usage.inputTokens! += input;
         usage.outputTokens! += out;
-        usage.totalTokens! += Math.ceil((sent.length + received.length) / 4);
+        usage.totalTokens! += input + out;
       };
 
       let output: unknown;
       {
         await using agent = await agentFactory(agentOptions);
-        let finalText = await runTurn(agent, req.prompt);
-        addUsage(req.prompt, finalText);
+        // Images go inline as base64 (never a URL the Cursor backend would
+        // fetch), read from the checksummed snapshots only at this call.
+        const images = req.images?.length ? await loadImageAttachments(req.images, ctx.node) : [];
+        const first: string | CursorUserMessage = images.length
+          ? { text: req.prompt, images: images.map(({ data, mimeType }) => ({ data, mimeType })) }
+          : req.prompt;
+        let finalText = await runTurn(agent, first);
+        const imageTokens = (req.images ?? []).reduce(
+          (sum, image) => sum + (typeof image.meta?.["imageTokens"] === "number" ? image.meta["imageTokens"] : DEFAULT_IMAGE_TOKENS),
+          0,
+        );
+        addUsage(req.prompt, finalText, imageTokens);
 
         if (req.schema) {
           // Cursor has no native structured output. Parse the reply, check it

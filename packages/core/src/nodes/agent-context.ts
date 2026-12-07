@@ -255,6 +255,12 @@ export function startAgentContext(args: {
       if (f.messages.some(message => message.images?.length) && !provider.capabilities.imageInput) {
         throw Object.assign(new Error(`Provider "${provider.name}" cannot consume image history`), { code: "PROVIDER_IMAGE_INPUT_UNSUPPORTED", retryable: false });
       }
+      // Without real chat turns, history becomes a text transcript and its
+      // images would be dropped silently. Only the current prompt's images
+      // reach such a provider.
+      if (!provider.capabilities.contextMessages && f.messages.slice(0, -1).some(message => message.images?.length)) {
+        throw Object.assign(new Error(`Provider "${provider.name}" cannot carry images from earlier turns; it sends history as a text transcript`), { code: "PROVIDER_IMAGE_INPUT_UNSUPPORTED", retryable: false });
+      }
       req.system = f.system;
       // The last message is the prompt (it carries the summary block when no history is kept).
       const history = f.messages.slice(0, -1);

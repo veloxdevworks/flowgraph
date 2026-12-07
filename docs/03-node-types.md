@@ -171,6 +171,13 @@ Adapters advertise `capabilities.imageInput`. Unsupported adapters fail before
 invocation instead of silently dropping images. Select a model that supports
 vision on the chosen adapter; provider-specific model limits still apply.
 
+The LangChain, Claude and Cursor adapters support image input. Only LangChain
+sends history as real chat turns (`capabilities.contextMessages`). Claude and
+Cursor receive history as a text transcript, so they take images on the current
+prompt only: a node whose `with.context.history` holds images from earlier turns
+fails with `PROVIDER_IMAGE_INPUT_UNSUPPORTED` on those adapters instead of
+dropping the older images. See [08 — Providers](./08-providers.md).
+
 ---
 
 ## 2. `skill` — invoke a declared skill

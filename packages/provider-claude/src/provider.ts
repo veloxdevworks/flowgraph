@@ -12,7 +12,7 @@ import type {
   TokenUsage,
   ToolSpec,
 } from "@flowgraph/core";
-import { effectiveModel } from "@flowgraph/core";
+import { effectiveModel, loadImageAttachments } from "@flowgraph/core";
 
 export const CLAUDE_BUILTIN_TOOLS = [
   "Read",
@@ -35,8 +35,23 @@ export type ClaudePermissionMode =
   | "plan"
   | "dontAsk";
 
+/** A user turn in the SDK's streaming-input form (used when a turn carries images). */
+export interface ClaudeUserMessage {
+  type: "user";
+  session_id: string;
+  parent_tool_use_id: null;
+  message: {
+    role: "user";
+    content: Array<
+      | { type: "text"; text: string }
+      | { type: "image"; source: { type: "base64"; media_type: string; data: string } }
+    >;
+  };
+}
+
 export interface ClaudeQueryRequest {
-  prompt: string;
+  /** A plain string, or one user turn with image blocks. */
+  prompt: string | AsyncIterable<ClaudeUserMessage>;
   options: Record<string, unknown>;
 }
 
@@ -144,6 +159,38 @@ function tryParseJson(text: string): unknown {
   }
 }
 
+/**
+ * The prompt for `query()`. Text-only turns stay a string. A turn with images
+ * becomes one streamed user message whose content is the text block followed
+ * by base64 image blocks, which is what the SDK itself writes for a string.
+ * The bytes are read from the checksummed snapshots only here, at the call.
+ */
+async function claudePrompt(
+  req: AgentRequest,
+  ctx: ProviderRunContext,
+): Promise<ClaudeQueryRequest["prompt"]> {
+  if (!req.images?.length) return req.prompt;
+  const images = await loadImageAttachments(req.images, ctx.node);
+  const message: ClaudeUserMessage = {
+    type: "user",
+    session_id: "",
+    parent_tool_use_id: null,
+    message: {
+      role: "user",
+      content: [
+        { type: "text", text: req.prompt },
+        ...images.map((image) => ({
+          type: "image" as const,
+          source: { type: "base64" as const, media_type: image.mimeType, data: image.data },
+        })),
+      ],
+    },
+  };
+  return (async function* () {
+    yield message;
+  })();
+}
+
 async function loadDefaultDeps(): Promise<ClaudeSdkDeps> {
   const sdk = await import("@anthropic-ai/claude-agent-sdk");
   return {
@@ -204,6 +251,7 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
     name,
     capabilities: {
       toolCalling: true,
+      imageInput: true,
       structuredOutput: true,
       streaming: true,
       builtinTools: [...CLAUDE_BUILTIN_TOOLS],
@@ -308,7 +356,7 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
       let usage: TokenUsage | undefined;
       let stopReason: AgentResult["stopReason"] = "done";
 
-      for await (const message of deps.query({ prompt: req.prompt, options: queryOptions })) {
+      for await (const message of deps.query({ prompt: await claudePrompt(req, ctx), options: queryOptions })) {
         if (!isRecord(message)) continue;
         const type = message["type"];
         if (type === "assistant") {

@@ -206,6 +206,7 @@ Wraps `@anthropic-ai/claude-agent-sdk` (`query({ prompt, options })`). Maps:
 - `schema` → structured output via a final tool/`output` contract.
 - `permission` → SDK permission mode / `canUseTool` callback (→ flowgraph HITL). Unattended runs default to `dontAsk` (no TTY prompts); `permission: ask` keeps `default` so HITL can fire. Set `providers.claude.permissionMode` to override.
 - Streams SDK messages → `agent.step` / `agent.tool.call` / `agent.token` events.
+- `with.images` → one streamed user message whose content is the prompt text followed by base64 `image` blocks. The bytes are read from the checksummed workspace snapshots at the call and never stored in history or replay. A prompt without images is still sent as a plain string. History is sent as a text transcript, so images from earlier turns are refused (see [03 — Node types](./03-node-types.md)).
 
 ```yaml
 - id: implement
@@ -247,6 +248,8 @@ providers:
 Wraps `@cursor/sdk` (`Agent.create`/`prompt`/`stream`). Maps the same `AgentRequest` onto the Cursor agent loop, exposing skills/nodes as `local.customTools` and streaming run messages into flowgraph events. Supports Cursor's local vs. cloud runtime selection via `providers.cursor.runtime` (declare separate provider entries if different nodes need `local` vs. `cloud`). Auth via `CURSOR_API_KEY` (or `apiKeyEnv`), surfaced to preflight.
 
 Local runs always set `local.trust: true` (same idea as Cursor CLI `--trust`): flowgraph has already chosen the workspace, and there is no TTY to answer a trust prompt. That is not `--force` / `--yolo` (auto-allow shell).
+
+**Images (`with.images`).** The first message of a run is the SDK's user message, `{ text, images: [{ data, mimeType }] }`, with the image bytes inline as base64 from the checksummed workspace snapshots. The adapter never hands Cursor a URL to fetch, so the host's outbound policy stays the only place a remote image is downloaded. Schema repair turns are text only. History is sent as a text transcript, so images from earlier turns are refused. Usage estimates add each image's token estimate.
 
 **Structured output (`with.schema`).** The Cursor SDK has no output-schema option, so the adapter reports `structuredOutput: false`. It adds the schema to the agent instructions, parses JSON out of the final reply, and checks it with the same draft-07 validator the agent node uses. When the reply does not match, the adapter sends a follow-up turn on the same Cursor agent with the validation errors and the schema, and checks the new reply. It does this at most `outputRepairs` times (0–2, default 2), and each repair is another billed Cursor run that is counted in the node's usage. Each repair emits an `agent.step` event with `type: "output.repair"`, the attempt number and the errors. If the last reply still does not match, the node fails with `AGENT_OUTPUT_INVALID`. An invalid schema fails at once with `AGENT_SCHEMA_INVALID` and is never repaired. The adapter caches only the final result for replay, so a resumed node does not repeat repairs.
 

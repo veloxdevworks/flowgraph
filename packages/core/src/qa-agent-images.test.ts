@@ -292,3 +292,30 @@ it("refuses changed image inputs during crash replay before repeating provider w
   expect(resumed.error).toMatchObject({ code: "REPLAY_MISMATCH" });
   expect(run).toHaveBeenCalledTimes(1);
 });
+
+it("refuses image history on a provider that sends history as a text transcript", async () => {
+  // Such a provider takes images on the current turn only; earlier-turn
+  // images would otherwise vanish into the transcript without an error.
+  const dir = await directory();
+  await writeFile(join(dir, "second.png"), PNG);
+  const requests: AgentRequest[] = [];
+  const provider = createScriptedProvider(
+    "vision",
+    (req) => {
+      requests.push(req);
+      return { output: { text: "seen" }, stopReason: "done" };
+    },
+    { imageInput: true },
+  );
+  const compiled = await compileGraph(
+    graph("{{ state.reference }}", { history: "messages", strategy: "trim", maxTokens: 8000, reserveTokens: 100 }),
+    { cwd: dir, providers: [provider] },
+  );
+  const first = await compiled.run({ threadId: "transcript-chat", input: { reference: { path: "picture.png" } } });
+  expect(first.status, String(first.error)).toBe("completed");
+  expect(requests[0]!.images).toHaveLength(1);
+  const second = await compiled.run({ threadId: "transcript-chat", input: { reference: { path: "second.png" } } });
+  expect(second.status).toBe("error");
+  expect(second.error).toMatchObject({ code: "PROVIDER_IMAGE_INPUT_UNSUPPORTED" });
+  expect(requests).toHaveLength(1);
+});
