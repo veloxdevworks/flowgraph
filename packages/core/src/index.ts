@@ -377,10 +377,16 @@ export {
   agentNode,
   intelligentNode,
   subgraphNode,
+  spawnNode,
+  awaitNode,
   mapNode,
   mcpNode,
   hitlNode,
 } from "./nodes/index.js";
+
+// Background child runs (spawn / await)
+export { spawnAwaitDiagnostics, type SpawnHandle, type SpawnRecord } from "./nodes/spawn.js";
+export { backgroundRun, cancelBackgroundRun, type BackgroundRun } from "./runtime/background-runs.js";
 
 // Shared node & runtime helpers for node packages
 export {

@@ -183,6 +183,8 @@ Runtime failure cannot be ruled out (a license expires, the app crashes), so:
 - **Checkpoints** for the child live on the worker. `getStateHistory` on the parent returns the pointer; the child's history is fetched from the worker on demand.
 - **Credentials** resolve on the worker. Nothing from the coordinator's environment is sent (same rule as REQ-RT-006).
 
+**Shared child identity with background runs.** The `spawn` node (background child runs, [07 §6b](../07-runtime-and-execution.md#6b-background-child-runs-spawn--await)) names its child with the same scheme, `{parentThreadId}/{spawnId}/{attempt}`, recorded with `ctx.once` the same way, and attaches on re-entry instead of starting a second child. Two things differ. Its attempt segment is always `1`, because a spawn returns at once and has nothing to retry; one spawn node has one child per parent thread. And its child runs in the coordinator's process and checkpoints into the parent's checkpointer, where a placed node's child checkpoints on the worker. A spawned child is not placed, and a `spawn` or `await` node cannot set `runsOn`. Because both use one scheme, a spawn and a placed node with the same id would name the same thread; node ids are unique in a graph, so this cannot happen within one parent.
+
 **Durable waiting.** The parent node currently stays in one long step while the child runs. Parking the parent thread as `paused` while the child runs, and reconnecting on wake, is not available yet. That would let a laptop coordinator sleep through a long remote step, and keep a long step from running into `activeTtl` on shared databases.
 
 ### 9. Transports

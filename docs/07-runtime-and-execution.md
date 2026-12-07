@@ -349,6 +349,44 @@ Without a `topology` and `transport` in `CompileOptions.placement`, only the loc
 
 **Current limits.** Gates inside a placed subgraph are not forwarded (`flowgraph validate` warns `PLACEMENT_GATE_NOT_FORWARDED`; at run time the node fails as above). `runsOn.wait` is rejected at validation and at compile time: queueing for a matching worker is not available. Artifact staging is by `sha256` over HTTP only: uploads are not resumable and there is no shared store (`ArtifactStore`, `uri` references), so a coordinator with a short-lived workspace is not supported yet. Only `Artifact` records are staged; a bare path string that crosses the boundary is passed as-is. The parent node holds one long step while the child runs; the coordinator must stay up. Re-matching after a transport failure does not honor `fallback: local`.
 
+## 6b. Background child runs (`spawn` / `await`)
+
+An interrupt pauses the whole thread at the end of the superstep; that is how the runtime works, and a gate cannot be made local to one branch. Work that must keep going while a human gate is open runs as a separate run instead: a [`spawn`](./03-node-types.md#6b-spawn--await--background-child-runs) node starts a child graph on its own thread and returns at once, and a later `await` node attaches to that child and maps its result into the parent. Gates inside the child are ordinary gates on the child's thread.
+
+**Identity.** The child's thread id is `{parentThreadId}/{spawnId}/1`, the scheme placed nodes use for their child runs (§6a). Inside an embedded subgraph the spawn id is qualified by the subgraph node ids above it (`outer.inner.spawnId`). The attempt segment is always `1`: one spawn node has one child per parent thread, and a retry or a loop back to it attaches to the same child. The 234-character limit applies (`SPAWN_THREAD_ID_TOO_LONG`). The spawn records `{ childThreadId, uses, startedAt }` with `ctx.once`; that record, in the parent's state, is the handle `await` reads.
+
+**Who owns the child checkpoint.** The child checkpoints into the parent's checkpointer (the same saver instance) under its own thread id, so it is stored, retained and inspected like any thread, and it takes its own thread admission claim (§10). It does not share the parent's checkpoint, channels, run id or usage ledger. The parent owns only the handle and, once joined, the result. A run without a checkpointer cannot spawn (`SPAWN_NEEDS_CHECKPOINTER`).
+
+**Where it runs.** The child runs in the host process that started it, compiled from its `uses:` file with the parent's host options (providers, node policy, store, memory runtime, MCP hub). The parent's run can end, or stop at a gate, while the child keeps running. The child's events are forwarded to the parent's event bus under the spawn (or await) node, with `scope.childThreadId` set; its own `run.*` and interrupt events are not forwarded.
+
+**Start is idempotent.** Before starting, `spawn` looks for a live invocation of the child in this process, then for the child's checkpoint. Either one means the child already exists, and the spawn attaches (`status: attached` in the handle) instead of starting a second child. This covers a host that dies after the child started but before the spawn's own result was checkpointed: the spawn runs again on recovery and finds the child. The spawn returns only after the child's first node has started, so its first checkpoint exists before the parent records the handle.
+
+**Parent crash or restart.** A child that runs in-process stops when its host stops. Its checkpoint stays. When the parent reaches the `await` (or the spawn runs again), a child that is neither finished nor waiting on a human is continued from its last checkpoint, once, as `continueRun` would. A durable checkpointer that kept the dead process's admission claim refuses that continuation with `THREAD_BUSY` until the claim is released (§10, *Inspecting and recovering an execution claim*); the `await` fails with that code.
+
+**Join.** `await` waits for a live child, reads the child's checkpoint, and applies the child's final state through the node's `output` in the same write that records the join. A re-run of the `await` writes nothing more, so reducers (for example `append`) see the child's result once. A child waiting on a human makes the `await` interrupt the parent (`kind: custom`, `data.childThreadId`, `data.interrupts`). The human answers the child's gate on the child's thread; any resume of the parent then checks the child again.
+
+**Cancel.**
+
+| How | What stops | Afterwards |
+|---|---|---|
+| `await` with `cancel: true` | The live child, if any | Recorded in the parent's state. A later `await` of that child fails with `SPAWN_CHILD_CANCELLED`; the child is not continued again |
+| Aborting the parent run (`signal`) while the child runs in-process | Parent and child | Both keep their checkpoints, as for any abort. A later `await` continues the child |
+| `cancelBackgroundRun(checkpointer, childThreadId)` | The child | Same as an abort. An `await` waiting on it fails with `SPAWN_CHILD_CANCELLED`; one that reaches it later continues it |
+
+Ending the parent normally (completed, or stopped at a gate) does not stop the child.
+
+**Outcomes at the `await`.**
+
+| Child | `await` |
+|---|---|
+| completed | Applies the child's result (only its declared `outputs`, when it has any) |
+| waiting on a human gate | Interrupts the parent, as above |
+| failed | Fails with `SPAWN_CHILD_FAILED`; a retry continues the child from its last checkpoint |
+| cancelled with `await` `cancel: true` | Fails with `SPAWN_CHILD_CANCELLED` |
+| no checkpoint for a recorded handle | Fails with `SPAWN_CHILD_MISSING` |
+
+**Current limits.** `spawn` takes a `uses:` file or alias, not an inline `spec`, and neither node can be placed with `runsOn`. A child of a host that exits runs again only when its parent reaches an `await`; nothing resumes orphaned children on host startup. The answer to the parent's wait interrupt is not forwarded to the child.
+
 ## 8. Secrets & redaction
 
 - A graph lists the host environment variables it reads as credentials under the top-level `secrets:` ([02 §7a](./02-graph-spec.md#7a-secrets-declared-credentials)). `{{ secret.NAME }}`, provider `apiKeyEnv`, and the `secret: true` vars of command skills read only those names; anything else fails with `SECRET_UNDECLARED` at validation, compile, or (for computed names) run time. Host code reads secrets through `ctx.secrets.get(name)`. The list limits what templates and provider settings read; it does not isolate child processes. A shell `inheritEnv` entry, a skill's non-secret `env.vars`, and the files or parent environment a `shell`, `script`, skill or `service` process can reach may still carry undeclared host values.

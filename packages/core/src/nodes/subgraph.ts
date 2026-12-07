@@ -53,7 +53,7 @@ type NodeCtx = NodeRunContext & {
   _lgConfig?: import("@langchain/langgraph").LangGraphRunnableConfig;
 };
 
-interface ChildSpecInfo {
+export interface ChildSpecInfo {
   spec: GraphSpec;
   /** Directory `uses:` refs inside the child resolve against. */
   cwd: string;
@@ -217,7 +217,7 @@ export const subgraphNode = defineNode<Config>({
 });
 
 /** Load the child graph and its channel definitions without compiling it. */
-async function loadChildSpec(
+export async function loadChildSpec(
   uses: string,
   inlineSpec: GraphSpec | undefined,
   parentNodeId: string,
@@ -333,7 +333,7 @@ async function loadChild(
  * The child shares the parent's long-term store (one store per run tree), so memory
  * written by a subgraph is visible to the parent and vice versa.
  */
-function childStore(_spec: GraphSpec, ctx: NodeRunContext): BaseStore | "none" {
+export function childStore(_spec: GraphSpec, ctx: NodeRunContext): BaseStore | "none" {
   return ctx.store ?? "none";
 }
 
@@ -341,7 +341,7 @@ function childStore(_spec: GraphSpec, ctx: NodeRunContext): BaseStore | "none" {
  * Subgraphs share the root graph's memory runtime: the same backend, identity,
  * graph name (scopes are keyed by the root graph) and per-thread bindings.
  */
-function parentMemoryRuntime(ctx: NodeRunContext): MemoryRuntime | undefined {
+export function parentMemoryRuntime(ctx: NodeRunContext): MemoryRuntime | undefined {
   return (ctx as unknown as Record<symbol, unknown>)[MEMORY_RUNTIME] as MemoryRuntime | undefined;
 }
 
@@ -351,7 +351,7 @@ function parentMemoryRuntime(ctx: NodeRunContext): MemoryRuntime | undefined {
  * are the child's own bookkeeping; letting them flow into the parent would
  * let a child write the parent's engine channels.
  */
-function stripSubgraphState(state: Record<string, unknown>): Record<string, unknown> {
+export function stripSubgraphState(state: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(state)) {
     if (k === ONCE_CHANNEL || isReservedChannel(k)) continue;
@@ -370,7 +370,7 @@ function subgraphError(code: string, message: string): Error {
  * key the child does not declare is an error instead of being dropped. A same-name parent channel
  * that is copied in implicitly and holds `null` means "no value yet" and is not checked.
  */
-function checkChildInput(
+export function checkChildInput(
   label: string,
   child: Pick<ChildSpecInfo, "channels" | "inputs">,
   input: Record<string, unknown>,
@@ -398,7 +398,7 @@ function checkChildInput(
  * and match its contract, and only declared outputs go back to the parent. A child that declares
  * none returns its whole state.
  */
-function exposedChildState(
+export function exposedChildState(
   label: string,
   outputs: readonly OutputField[],
   state: Record<string, unknown>,
@@ -432,7 +432,7 @@ function exposedChildState(
   return exposed;
 }
 
-function resolveRef(
+export function resolveRef(
   ref: unknown,
   primary: Record<string, unknown>,
   input: Record<string, unknown>,
