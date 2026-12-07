@@ -22,6 +22,7 @@ import {
 import type { Hook } from "../hooks/types.js";
 import { KNOWN_PHASES, knownHookDirective } from "../hooks/builtin.js";
 import { recoveryTargets } from "./routing-policy.js";
+import { parseDuration } from "./duration.js";
 import { cronScheduleProblem, isKnownTimeZone } from "./cron-schedule.js";
 
 /** Node ids on an edge `from`: one source, or every source of a barrier. */
@@ -48,6 +49,10 @@ function routeTargetsOf(node: NodeSpec | undefined): string[] {
   if (!node) return [];
   const w = (node.with ?? {}) as Record<string, unknown>;
   if (node.type === "hitl") return hitlRouteTargets(w);
+  if (node.type === "workshop") {
+    const to = normalizeHitlRoutes(w["routes"])["timeout"]?.to;
+    return to ? [to] : [];
+  }
   if (node.type !== "router") return [];
   const routes = w["routes"];
   const values = Array.isArray(routes)
@@ -798,6 +803,12 @@ export function hitlRouteDiagnostics(spec: GraphSpec): Diagnostic[] {
     const keys = Object.keys(routes);
     const mode = typeof w["mode"] === "string" ? w["mode"] : "approve";
 
+    if (keys.length > 0 && keys.every((k) => k === "timeout")) {
+      // Only an expiry routes; answers follow the ordinary edges, in any mode.
+      // The timeout setting and the target are checked by gateDeadlineDiagnostics.
+      continue;
+    }
+
     const known = hitlOutcomes(w);
     if (!known) {
       diagnostics.push({
@@ -871,6 +882,70 @@ export function hitlRouteDiagnostics(spec: GraphSpec): Diagnostic[] {
           path: `edges[${i}]`,
         });
       }
+    }
+  }
+  return diagnostics;
+}
+
+/**
+ * `hitl` / `workshop` `timeout`, `remind` and `routes.timeout`: a timeout route needs a
+ * timeout, a reminder at or after the deadline never fires, and a workshop that can
+ * expire needs `allowPartial` or `routes.timeout` to say what an expired session means.
+ */
+export function gateDeadlineDiagnostics(spec: GraphSpec): Diagnostic[] {
+  const diagnostics: Diagnostic[] = [];
+  const nodeIds = new Set(["END", ...spec.nodes.map((n) => n.id)]);
+  const ms = (d: unknown): number | undefined => {
+    if (typeof d !== "string") return undefined;
+    try { return parseDuration(d); } catch { return undefined; }
+  };
+  for (const node of spec.nodes) {
+    if (node.type !== "hitl" && node.type !== "workshop") continue;
+    const w = (node.with ?? {}) as Record<string, unknown>;
+    const base = `nodes.${node.id}.with`;
+    const timeout = ms(w["timeout"]);
+    const routes = normalizeHitlRoutes(w["routes"]);
+    const timeoutRoute = routes["timeout"];
+    if (timeoutRoute && w["timeout"] === undefined) {
+      diagnostics.push({
+        severity: "error",
+        code: "GATE_TIMEOUT_ROUTE_WITHOUT_TIMEOUT",
+        message: `${node.type} node "${node.id}" has a "timeout" route but no with.timeout, so it can never expire`,
+        path: `${base}.routes.timeout`,
+      });
+    }
+    // hitl answer routes check their own targets in hitlRouteDiagnostics.
+    const checkTarget = node.type === "workshop" || Object.keys(routes).every((k) => k === "timeout");
+    if (timeoutRoute && checkTarget && !nodeIds.has(timeoutRoute.to)) {
+      diagnostics.push({
+        severity: "error",
+        code: "GATE_TIMEOUT_ROUTE_UNKNOWN_TARGET",
+        message: `${node.type} node "${node.id}" route "timeout" goes to unknown node "${timeoutRoute.to}"`,
+        path: `${base}.routes.timeout`,
+      });
+    }
+    if (Array.isArray(w["remind"]) && timeout !== undefined) {
+      w["remind"].forEach((r, i) => {
+        const at = ms(r);
+        if (at !== undefined && at >= timeout) {
+          diagnostics.push({
+            severity: "warning",
+            code: "GATE_REMIND_AFTER_TIMEOUT",
+            message: `${node.type} node "${node.id}" reminder "${String(r)}" is not before its timeout "${String(w["timeout"])}", so it never fires`,
+            path: `${base}.remind[${i}]`,
+          });
+        }
+      });
+    }
+    if (node.type === "workshop" && w["timeout"] !== undefined && w["allowPartial"] !== true && !timeoutRoute) {
+      diagnostics.push({
+        severity: "warning",
+        code: "WORKSHOP_TIMEOUT_UNHANDLED",
+        message:
+          `workshop node "${node.id}" has a timeout but neither allowPartial nor a "timeout" route, ` +
+          `so an expired session fails the node (WORKSHOP_TIMED_OUT)`,
+        path: `${base}.timeout`,
+      });
     }
   }
   return diagnostics;
@@ -1453,6 +1528,7 @@ export function graphBodyLintDiagnostics(spec: GraphSpec, reg: NodeRegistry = re
   if (!lintableGraph(spec)) return [];
   return [
     ...hitlRouteDiagnostics(spec),
+    ...gateDeadlineDiagnostics(spec),
     ...hitlSelectDiagnostics(spec),
     ...topologyDiagnostics(spec, reg),
     ...channelReducerDiagnostics(spec, reg),
@@ -1984,6 +2060,7 @@ export function graphLintDiagnostics(spec: GraphSpec, reg: NodeRegistry = regist
   return [
     ...defaultModelDiagnostics(spec),
     ...hitlRouteDiagnostics(spec),
+    ...gateDeadlineDiagnostics(spec),
     ...hitlSelectDiagnostics(spec),
     ...hitlRouterMergeDiagnostics(spec),
     ...topologyDiagnostics(spec, reg),

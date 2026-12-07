@@ -2,6 +2,7 @@ import type { GraphSpec, NodeSpec } from "@flowgraph/spec";
 import { evalGuard, guardExpression } from "@flowgraph/expr";
 import { Command } from "@langchain/langgraph";
 import type { Hook } from "../hooks/types.js";
+import { timeoutOnlyRouteTarget } from "./gate-deadline.js";
 
 export const ROUTING_CHANNEL = "__routing";
 const phases = new Set(["node:error"]);
@@ -9,6 +10,9 @@ const phases = new Set(["node:error"]);
 export function recoveryTargets(spec: GraphSpec, node: NodeSpec, hooks: Hook[] = []): string[] {
   const targets = new Set<string>();
   if (node.on?.error?.startsWith("route:")) targets.add(node.on.error.slice(6));
+  // A gate's `routes.timeout` picks a node only when it expires; otherwise its edges apply.
+  const timeoutTarget = timeoutOnlyRouteTarget(node);
+  if (timeoutTarget) targets.add(timeoutTarget);
   const innerPolicy =
     node.type === "map"
       ? (node.with?.node as { on?: { error?: string } } | undefined)?.on?.error

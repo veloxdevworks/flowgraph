@@ -6,7 +6,10 @@ import {
   assertHostExecAllowed,
   collectGitDiff,
   defineNode,
+  gateDeadlineData,
+  GATE_TIMEOUT_ROUTE,
   interruptUntilValid,
+  isGateTimeout,
   nodePolicyOf,
   resolveGateArtifacts,
   type BuildContext,
@@ -101,11 +104,20 @@ export const workshopNode = defineNode<WorkshopWith>({
           await attachDiff(data, config, scope, ctx);
         }
 
+        // `timeout` / `remind`: stored on the interrupt; the host's clock acts on them.
+        Object.assign(data, gateDeadlineData(config));
+        const hasDeadline = typeof data.deadlineAt === "string";
+        const timeoutRoute = config.routes?.timeout;
+        const timeoutTo = typeof timeoutRoute === "string" ? timeoutRoute : timeoutRoute?.to;
+
         const result = interruptUntilValid(
           ctx,
           { reason: message, kind: "workshop", data: data as Record<string, unknown> },
           (resume) =>
-            mapWorkshopResume(resume, {
+            // An expired gate is not a session: no validation, no re-prompt.
+            isGateTimeout(resume, hasDeadline)
+              ? timedOutWorkshop()
+              : mapWorkshopResume(resume, {
               schema,
               nodeId: String(nodeSpec["id"]),
               allowPartial: config.allowPartial,
@@ -115,21 +127,45 @@ export const workshopNode = defineNode<WorkshopWith>({
           { maxAttempts: config.maxResumeAttempts },
         );
 
+        if (result.timedOut && config.allowPartial !== true && timeoutTo === undefined) {
+          // Thrown here, not in the parser, so it fails the node instead of re-prompting.
+          throw Object.assign(
+            new Error(
+              `workshop node "${String(nodeSpec["id"])}" timed out before a session ended. ` +
+                `Set allowPartial: true or routes.timeout to continue after a timeout.`,
+            ),
+            { code: "WORKSHOP_TIMED_OUT", retryable: false },
+          );
+        }
+
         const written: Partial<WorkshopResult> =
           config.transcript === "omit" ? omitTranscript(result) : result;
 
         ctx.emit("node.output", { workshop: written });
 
-        return {
-          update: applyOutput(config.output, written, {
-            nodeId: String(nodeSpec["id"] ?? ctx.nodeId),
-            scope,
-          }),
-        };
+        const update = applyOutput(config.output, written, {
+          nodeId: String(nodeSpec["id"] ?? ctx.nodeId),
+          scope,
+        });
+        if (result.timedOut && timeoutTo) {
+          ctx.emit("router.decision", { routes: [GATE_TIMEOUT_ROUTE], chosen: GATE_TIMEOUT_ROUTE, to: timeoutTo, mode: "workshop" });
+          return { command: { goto: timeoutTo, update } };
+        }
+        return { update };
       },
     };
   },
 });
+
+/**
+ * An expired workshop gate: a partial session with nothing captured. It skips the
+ * schema and `requireCoverage` checks (like any early end under `allowPartial`), and is
+ * accepted only when the author said what an unfinished session means: `allowPartial`
+ * or `routes.timeout`. Otherwise the node fails, once, without re-prompting.
+ */
+function timedOutWorkshop(): WorkshopResult {
+  return { output: {}, transcript: [], coverage: {}, endedReason: "timeout", complete: false, timedOut: true };
+}
 
 function omitTranscript(result: WorkshopResult): Omit<WorkshopResult, "transcript"> {
   const { transcript: _dropped, ...rest } = result;

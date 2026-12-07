@@ -70,6 +70,11 @@ export type WorkshopContract = {
   /** Graph-declared facilitator model; a client uses it unless its own configuration overrides it. */
   facilitatorModel?: WorkshopFacilitatorModel | undefined;
   limits?: WorkshopLimits | undefined;
+  /** `with.timeout`, and when the gate expires (ISO). Enforced by the host's sweep, not the client. */
+  timeout?: string | undefined;
+  deadlineAt?: string | undefined;
+  /** `with.remind` as ISO times, earliest first. */
+  remindAt?: string[] | undefined;
   /** Rendered `with.artifacts` references (paths / URLs). */
   artifactRefs?: string[] | undefined;
   diff?: WorkshopDiff | undefined;
@@ -99,4 +104,6 @@ export type WorkshopResume = {
 /** What the node writes to state: the resume, plus whether `output` satisfies the schema. */
 export type WorkshopResult = WorkshopResume & {
   complete: boolean;
+  /** Set when the gate's `timeout` passed before a session ended (`endedReason: "timeout"`). */
+  timedOut?: true;
 };

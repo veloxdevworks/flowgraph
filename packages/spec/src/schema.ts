@@ -1018,6 +1018,10 @@ export const HitlWithSchema = BaseWithSchema.extend({
    * `default` catches any outcome without its own route (needed when `choices` are
    * templated). Not available for `question` / `form`. The answer is still written to
    * `output`, so later nodes can read it.
+   *
+   * With `timeout`, `timeout` is one more outcome. A `routes` block with only a
+   * `timeout` key (allowed in every mode) sends an expired gate there, and every
+   * answer follows the node's ordinary edges.
    */
   routes: z.record(HitlRouteSchema).optional(),
   /**
@@ -1026,6 +1030,17 @@ export const HitlWithSchema = BaseWithSchema.extend({
    * rejected; then the run fails but the interrupt stays pending. Default 3.
    */
   maxResumeAttempts: z.number().int().positive().optional(),
+  /**
+   * How long the gate may stay open. The interrupt carries `deadlineAt`; once it has
+   * passed, the host's `sweepGates()` / `getState()` / `resume()` answers only this gate
+   * with `{ timedOut: true }`, and it follows `routes.timeout` when one is set.
+   */
+  timeout: DurationSchema.optional(),
+  /**
+   * Reminder offsets from when the gate opened (each before `timeout`). The interrupt
+   * carries `remindAt`; `sweepGates()` emits `interrupt.remind` as each one comes due.
+   */
+  remind: z.array(DurationSchema).optional(),
 });
 
 // wait node — deadline / until / signal / webhook (inbound HTTP resume)

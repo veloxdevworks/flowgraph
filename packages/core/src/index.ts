@@ -16,6 +16,7 @@ export {
   undeclaredOutputChannelDiagnostics,
   unconditionalFanOutDiagnostics,
   hitlRouteDiagnostics,
+  gateDeadlineDiagnostics,
   hitlSelectDiagnostics,
   hitlRouterMergeDiagnostics,
   graphEdges,
@@ -24,6 +25,7 @@ export {
   hitlOutcomes,
   hitlOutcomeKey,
   hitlRouteTargets,
+  hitlRoutesOnAnswer,
   normalizeHitlRoutes,
   resolveHitlRoute,
   HITL_DEFAULT_ROUTE,
@@ -135,6 +137,9 @@ export type {
   InterruptInfo,
   InterruptPolicy,
   StateSnapshot,
+  SweepGatesOptions,
+  GateSweep,
+  GateNotice,
 } from "./compiler.js";
 
 export {
@@ -150,6 +155,13 @@ export {
 } from "./runtime/state-annotation.js";
 export { ReplayMismatchError, ReplayStore, replayNodeKey, runScopeOf, runSignalOf, isGraphInterrupt, type RunScope } from "./providers/replay-cache.js";
 export { parseDuration, sleep } from "./runtime/duration.js";
+export {
+  GATE_TIMEOUT_ROUTE,
+  gateDeadlineData,
+  isGateTimeout,
+  timeoutOnlyRouteTarget,
+} from "./runtime/gate-deadline.js";
+export type { GateDeadlineData } from "./runtime/gate-deadline.js";
 export { runWithPolicy, isTimeoutError } from "./runtime/retry.js";
 export type { RetryConfig } from "./runtime/retry.js";
 export {

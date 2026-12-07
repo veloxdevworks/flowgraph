@@ -61,6 +61,7 @@ agent.usage        // token/cost accounting
 skill.preflight          skill.start     skill.end          skill.error
 checkpoint.write         checkpoint.load
 interrupt.raised         interrupt.resumed                  // HITL / webhook / wait
+interrupt.remind         interrupt.expired                  // gate reminders (sweepGates) and expiries
 hook.invoked             hook.error
 log                                          // structured log line forwarded as event
 custom.*                                     // user-emitted via ctx.emit()
