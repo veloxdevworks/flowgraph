@@ -76,10 +76,15 @@ export const workshopNode = defineNode<WorkshopWith>({
         if (facilitator) data.facilitator = facilitator;
         if (voice) data.voice = voice as WorkshopContract["voice"];
         if (config.facilitatorModel) {
-          data.facilitatorModel = renderDeep(
-            config.facilitatorModel,
-            scope,
-          ) as WorkshopContract["facilitatorModel"];
+          const fm = renderDeep(config.facilitatorModel, scope) as Record<string, unknown>;
+          const provider = typeof fm["provider"] === "string" ? fm["provider"].trim() : "";
+          const model = typeof fm["model"] === "string" ? fm["model"].trim() : "";
+          if (!provider || !model) {
+            throw new Error(
+              `workshop node "${ctx.nodeId}" facilitatorModel must render to non-empty strings for provider and model.`,
+            );
+          }
+          data.facilitatorModel = { provider, model };
         }
         if (limits) data.limits = limits as WorkshopContract["limits"];
 

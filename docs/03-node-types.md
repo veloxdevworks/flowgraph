@@ -1057,7 +1057,7 @@ The default is `chat` when a model is configured, otherwise `form`, or `json` wh
 
 **Where a client opens.** A node that declares `voice` asks for a voice session. Without it, `fallback` is the starting mode, and voice is a click away. A client falls back to the form when voice cannot start.
 
-The interrupt payload (`payload.data`) is typed as `WorkshopContract` in `@flowgraph/spec` (re-exported by `@flowgraph/workshop-session`): `mode`, `agenda`, `fallback`, optional `schema` / `allowPartial` / `context` / `facilitator` / `facilitatorModel` / `voice` / `limits`, `artifactRefs` (rendered `with.artifacts`), and `diff` / `diffStat`. A git diff failure is reported on `diff.error` (no `diffStat`); patches over 256 KiB are cut and marked `diff.truncated: true`.
+The interrupt payload (`payload.data`) is typed as `WorkshopContract` in `@flowgraph/node-workshop` (re-exported by `@flowgraph/workshop-session`): `mode`, `agenda`, `fallback`, optional `schema` / `allowPartial` / `context` / `facilitator` / `facilitatorModel` / `voice` / `limits`, `artifactRefs` (rendered `with.artifacts`), and `diff` / `diffStat`. A git diff failure is reported on `diff.error` (no `diffStat`); patches over 256 KiB are cut and marked `diff.truncated: true`.
 
 `limits` are enforced by the client, not the engine (the node is a single interrupt): `WorkshopSession` closes the session and fires `onTimeLimit` after `limits.maxMinutes` (default 30). `maxTurns` is advisory. The facilitator tools are `update_draft`, `cover_agenda_item`, `add_risk`, and `finish`; `read_artifact` is only advertised when the client opts in with `READ_ARTIFACT_TOOL` and serves it in `onToolCall`.
 

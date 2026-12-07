@@ -543,6 +543,16 @@ describe("workshop facilitatorModel", () => {
     expect(dataOf(r1)?.facilitatorModel).toEqual({ provider: "openai", model: "gpt-x" });
   });
 
+  it("fails the node when a template renders to something other than a non-empty string", async () => {
+    const compiled = await compileGraph(
+      workshopGraph({ facilitatorModel: { provider: "openai", model: "{{ state.questions }}" } }),
+      {},
+    );
+    const r = await compiled.run({ threadId: "ws-fm-bad", input: { questions: [1] }, onInterrupt: "fail" });
+    expect(r.status).toBe("error");
+    expect(r.error?.message).toContain('workshop node "feature-workshop" facilitatorModel');
+  });
+
   it("is absent from the payload when the graph does not declare it", async () => {
     const compiled = await compileGraph(workshopGraph(), {});
     const r1 = await compiled.run({ threadId: "ws-fm-3", onInterrupt: "fail" });
