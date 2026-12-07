@@ -92,18 +92,35 @@ export type WorkshopModelResolution =
 
 type Env = Record<string, string | undefined>;
 
-/** Parse `FLOWGRAPH_WORKSHOP_MODEL=<vendor>:<model>` and look up the vendor's API key. Never echoes a key. */
-export function resolveWorkshopModel(env: Env = process.env): WorkshopModelResolution {
+/**
+ * Choose the chat model. `FLOWGRAPH_WORKSHOP_MODEL=<vendor>:<model>` wins; when it is unset the
+ * graph's `facilitatorModel` (from the interrupt) is used. Looks up the vendor's API key from the
+ * environment, never from the graph. Never echoes a key.
+ */
+export function resolveWorkshopModel(
+  env: Env = process.env,
+  graphModel?: { provider?: unknown; model?: unknown } | undefined,
+): WorkshopModelResolution {
   const raw = env[WORKSHOP_MODEL_ENV]?.trim();
-  if (!raw) return { status: "unset" };
+  if (raw) return resolveModelSpec(raw, env, WORKSHOP_MODEL_ENV, `${WORKSHOP_MODEL_ENV}: `);
+  if (graphModel && typeof graphModel === "object") {
+    const vendor = typeof graphModel.provider === "string" ? graphModel.provider.trim() : "";
+    const model = typeof graphModel.model === "string" ? graphModel.model.trim() : "";
+    return resolveModelSpec(`${vendor}:${model}`, env, `workshop facilitatorModel`, `workshop facilitatorModel: `);
+  }
+  return { status: "unset" };
+}
+
+function resolveModelSpec(raw: string, env: Env, source: string, prefix: string): WorkshopModelResolution {
   const idx = raw.indexOf(":");
   const bad = (why: string): WorkshopModelResolution => ({
     status: "invalid",
-    error: `${WORKSHOP_MODEL_ENV}: ${why} (expected <vendor>:<model>, vendors: anthropic, openai, xai)`,
+    error: `${prefix}${why} (expected <vendor>:<model>, vendors: anthropic, openai, xai)`,
   });
-  if (idx < 0) return bad(`'${raw}' has no ':'`);
   const vendor = raw.slice(0, idx).trim().toLowerCase();
   const model = raw.slice(idx + 1).trim();
+  if (idx < 0) return bad(`'${raw}' has no ':'`);
+  if (!vendor) return bad("vendor is empty");
   if (!model) return bad("model id is empty");
   const key = (...names: string[]): { name: string; value: string } | undefined => {
     for (const n of names) {
@@ -115,17 +132,17 @@ export function resolveWorkshopModel(env: Env = process.env): WorkshopModelResol
   switch (vendor) {
     case "anthropic": {
       const k = key("ANTHROPIC_API_KEY");
-      if (!k) return { status: "invalid", error: `${WORKSHOP_MODEL_ENV}=anthropic:… needs ANTHROPIC_API_KEY to be set` };
+      if (!k) return { status: "invalid", error: `${source}: anthropic needs ANTHROPIC_API_KEY to be set` };
       return { status: "ok", config: { vendor, model, apiKey: k.value } };
     }
     case "openai": {
       const k = key("OPENAI_API_KEY");
-      if (!k) return { status: "invalid", error: `${WORKSHOP_MODEL_ENV}=openai:… needs OPENAI_API_KEY to be set` };
+      if (!k) return { status: "invalid", error: `${source}: openai needs OPENAI_API_KEY to be set` };
       return { status: "ok", config: { vendor, model, apiKey: k.value } };
     }
     case "xai": {
       const k = key("XAI_API_KEY", "GROK_API_KEY");
-      if (!k) return { status: "invalid", error: `${WORKSHOP_MODEL_ENV}=xai:… needs XAI_API_KEY (or GROK_API_KEY) to be set` };
+      if (!k) return { status: "invalid", error: `${source}: xai needs XAI_API_KEY (or GROK_API_KEY) to be set` };
       return { status: "ok", config: { vendor, model, apiKey: k.value, baseUrl: "https://api.x.ai/v1" } };
     }
     default:
@@ -276,7 +293,7 @@ export async function runWorkshopInteractive(it: InterruptInfo, opts: WorkshopIn
   const contract = contractFrom(it);
   const resolution: WorkshopModelResolution = opts.model
     ? { status: "ok", config: { vendor: "openai", model: "injected", apiKey: "" } }
-    : resolveWorkshopModel(opts.env ?? process.env);
+    : resolveWorkshopModel(opts.env ?? process.env, contract.facilitatorModel);
 
   io.write(`\n${it.reason ?? "Workshop"}`);
   if (it.validationError) {

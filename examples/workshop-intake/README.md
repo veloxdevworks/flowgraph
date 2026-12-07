@@ -62,6 +62,8 @@ export ANTHROPIC_API_KEY=...                           # OPENAI_API_KEY / XAI_AP
 $CLI run workshop-intake.graph.yaml --thread intake-4 --on-interrupt prompt
 ```
 
+A graph can name the model itself with `facilitatorModel: { provider, model }` on the workshop node; the CLI then needs only the key, and `FLOWGRAPH_WORKSHOP_MODEL` still overrides it.
+
 In chat: `/status`, `/draft`, `/form`, `/end`, `/json`. With piped stdin (no TTY) the prompt stays paste-JSON.
 
 An early end, on a second thread:

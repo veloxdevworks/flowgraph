@@ -35,6 +35,14 @@ full realtime voice stack.
    Anthropic Messages API. Adapters need a `model` argument; the package does not pick
    one. API keys stay wherever the adapter runs (sidecar / server / CLI), never in a
    webview.
+   **Amendment: the graph may name the model.** `with.facilitatorModel: { provider, model }`
+   on a `workshop` node is copied onto the interrupt payload (`facilitatorModel`). It is a
+   hint for the host: the engine still never calls a model, and the graph never carries a
+   key (the host looks the key up from its own environment or settings). `provider` is the
+   text-model vendor (`anthropic`, `openai`, `xai`), not the speech provider in `voice`. A
+   client uses the graph's value when its own configuration is unset; its own configuration
+   (the CLI's `FLOWGRAPH_WORKSHOP_MODEL`) overrides it. A client that cannot call the named
+   vendor, or lacks its key, says so and falls back to the form.
 4. **Dictation is the baseline microphone input.** Any facilitator can take spoken
    input: record a clip in the browser (`@flowgraph/workshop-session/browser`), encode
    it as WAV, send it to a `Transcriber` on the host, and drop the text into the input
