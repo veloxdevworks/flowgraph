@@ -903,6 +903,16 @@ export const MapWithSchema = z.object({
     .default("item")
     .describe("Name the current item is bound to in the node body: {{ <as> }}. {{ index }} is its position."),
   concurrency: z.number().int().positive().optional().default(5),
+  id: z
+    .string()
+    .refine((s) => s.includes("{{"), { message: "id must be a template, such as {{ item.name }}: a constant would give every item the same id" })
+    .optional()
+    .describe("Per-item id that dependsOn strings name, such as {{ item.name }}; must render a unique non-empty string"),
+  dependsOn: z
+    .string()
+    .refine((s) => s.includes("{{"), { message: "dependsOn must be a template, such as {{ item.after }}: it is rendered once per item" })
+    .optional()
+    .describe("Per-item template rendering the items this item waits for: an id (string, needs with.id) or index (integer), an array of them, or null"),
   node: z
     .lazy((): typeof MapBodyNodeSchema => MapBodyNodeSchema)
     .describe("The node run once per item: a node spec whose id is optional"),
