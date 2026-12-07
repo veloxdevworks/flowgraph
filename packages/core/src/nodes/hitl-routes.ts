@@ -41,6 +41,13 @@ export type HitlOutcomes = {
 
 /** The outcomes a hitl can produce, or undefined for modes that cannot route (`question`, `form`). */
 export function hitlOutcomes(withBlock: Record<string, unknown>): HitlOutcomes | undefined {
+  const base = answerOutcomes(withBlock);
+  // A gate with a deadline can also end in `timeout`.
+  if (base && typeof withBlock["timeout"] === "string") return { ...base, outcomes: [...base.outcomes, "timeout"] };
+  return base;
+}
+
+function answerOutcomes(withBlock: Record<string, unknown>): HitlOutcomes | undefined {
   const mode = typeof withBlock["mode"] === "string" ? withBlock["mode"] : "approve";
   const strings = (v: unknown): string[] =>
     Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
@@ -60,6 +67,7 @@ export function hitlOutcomes(withBlock: Record<string, unknown>): HitlOutcomes |
 
 /** Which outcome a mapped answer represents. */
 export function hitlOutcomeKey(mode: string, result: Record<string, unknown>): string {
+  if (result["timedOut"] === true) return "timeout";
   if (mode === "approve") return result["approved"] === true ? "approved" : "rejected";
   if (mode === "review") return String(result["decision"] ?? "");
   if (mode === "choice") return String(result["choice"] ?? "");
@@ -82,4 +90,13 @@ export function hitlRouteTargets(withBlock: Record<string, unknown>): string[] {
   const seen = new Set<string>();
   for (const r of Object.values(normalizeHitlRoutes(withBlock["routes"]))) seen.add(r.to);
   return [...seen];
+}
+
+/**
+ * True when `with.routes` routes on the human's answer, so the gate replaces its
+ * outgoing edges like a router. A block with only `timeout` does not: answers follow
+ * the ordinary edges and only an expiry is routed.
+ */
+export function hitlRoutesOnAnswer(withBlock: Record<string, unknown>): boolean {
+  return Object.keys(normalizeHitlRoutes(withBlock["routes"])).some((k) => k !== "timeout");
 }

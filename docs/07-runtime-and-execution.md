@@ -385,6 +385,23 @@ runGraph()
   └─ emit run.end (or run.error / run.aborted); close span
 ```
 
+### Gate deadlines and reminders
+
+`hitl` and `workshop` gates with `timeout` / `remind` store `deadlineAt` and `remindAt` on the checkpointed interrupt ([03 — hitl](./03-node-types.md#deadlines-and-reminders-timeout-remind)). The engine does not keep a clock for them, because an in-process timer would not survive a restart and a parked Desktop would miss it. The host keeps the clock and calls:
+
+```ts
+const sweep = await compiled.sweepGates(threadId, { now: Date.now(), since: lastCheckedAt });
+// sweep.reminders: due in (since, now]; each also emitted as `interrupt.remind`
+// sweep.expired:   gates answered with { timedOut: true }; each emitted as `interrupt.expired`
+// sweep.result:    the run that continued after them
+lastCheckedAt = sweep.checkedAt; // persist this
+```
+
+- **Reminders** are reported for each `remindAt` in `(since, now]`. The engine stores nothing about them, so the host persists `checkedAt` and passes it back as `since`. That is what keeps a restarted host from repeating them. Each notice has a stable `noticeId` (`<interruptId>:remind:<remindAt>`), so a host that crashes between notifying and saving its watermark can drop the duplicate. A reminder that falls due after its gate's deadline is not reported; the expiry is.
+- **Expiry** answers only the overdue gates with `{ timedOut: true }` and continues the run, like a keyed `resume()`; sibling gates stay pending. `interrupt.expired` (`noticeId` `<interruptId>:expired`) is emitted by the run that applies the timeout, under that thread's claim. The timeout consumes the gate, so the event happens once however many hosts sweep. It is also emitted when `getState()`, `resume()` or the `wait` timer apply a timeout, and when a host answers a timed gate with `{ timedOut: true }` itself. If another run holds the thread, the sweep returns `deferred: true` and the next one retries.
+- **Workshop.** An expired workshop ends with `endedReason: "timeout"` and `complete: false` and skips schema and `requireCoverage` checks. It needs `allowPartial` or `routes.timeout`; otherwise the node fails with `WORKSHOP_TIMED_OUT`.
+- `limits.maxMinutes` on a workshop is still the client's session timer, and it is separate from the gate's `timeout`.
+
 ## 10. Failure semantics
 
 After retries and `node:error` hooks, `on.error: fail` (the default) fails the run. `continue` records an issue, produces no node result, and follows normal successors while siblings finish. `route:<nodeId>` selects only the recovery path. A hook `continue` on `node:error` does the same as `on.error: continue`. A hook `fail` fails the node even when `on.error` is `continue`. A hook route is also exclusive. For maps, failed items have no collected value; admitted siblings finish before the map's recovery route runs. Inner item policies override the map's policy.
@@ -393,7 +410,7 @@ After retries and `node:error` hooks, `on.error: fail` (the default) fails the r
 
 Human gates require an explicit `resume` answer; CLI `resume` without `--resume` does not approve a gate. `continueRun`/`step` only continue a graceful pause or breakpoint and reject a pending human decision. `ask_human` choices accept the exact choice value or its one-based numeric index; invalid answers re-prompt with validation feedback. A historical checkpoint that already contains a decision fails with `HISTORICAL_DECISION_REPLAY`; fork before the gate to make a different decision.
 
-Each wait keeps its original deadline across sibling answers and process restarts. Re-entering a completed wait in a new loop round creates a new deadline. `interrupt.raised` is one run-level stop event carrying **all** pending `interrupts`, including already-pending siblings after a partial resume. `newInterruptIds` identifies newly raised/re-prompted gates for notification deduplication. Answered replay calls do not emit a node-level notification. Exhausting validation attempts ends with `run.error`, without an earlier terminal-looking interrupt event.
+Each wait and each timed gate keeps its original deadline across sibling answers and process restarts. Re-entering a completed wait in a new loop round creates a new deadline. `interrupt.raised` is one run-level stop event carrying **all** pending `interrupts`, including already-pending siblings after a partial resume. `newInterruptIds` identifies newly raised/re-prompted gates for notification deduplication. Answered replay calls do not emit a node-level notification. Exhausting validation attempts ends with `run.error`, without an earlier terminal-looking interrupt event.
 
 | Failure | Default behavior | Configurable |
 |---|---|---|

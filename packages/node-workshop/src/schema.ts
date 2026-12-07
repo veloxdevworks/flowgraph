@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { BaseWithSchema, ContractSchemaSchema, FormUiSchema } from "@flowgraph/spec";
+import { BaseWithSchema, ContractSchemaSchema, DurationSchema, FormUiSchema, HitlRouteSchema } from "@flowgraph/spec";
 
 export const WorkshopAgendaItemSchema = z.union([
   z.string(),
@@ -72,6 +72,18 @@ export const WorkshopWithSchema = BaseWithSchema.extend({
    * sessions do not bloat checkpointed state.
    */
   transcript: z.union([z.literal("keep"), z.literal("omit")]).optional(),
+  /**
+   * How long the gate may wait for a session. Unlike `limits.maxMinutes` (a client-side
+   * session timer), this is stored on the interrupt as `deadlineAt` and enforced by the
+   * host through `sweepGates()` / `getState()` / `resume()`. A timed-out workshop ends
+   * with `endedReason: "timeout"`, `complete: false`; it needs `allowPartial` or
+   * `routes.timeout`, otherwise the node fails with `WORKSHOP_TIMED_OUT`.
+   */
+  timeout: DurationSchema.optional(),
+  /** Reminder offsets from when the gate opened (each before `timeout`); see hitl `remind`. */
+  remind: z.array(DurationSchema).optional(),
+  /** `timeout`: the node to go to when the gate expires. Other endings follow ordinary edges. */
+  routes: z.object({ timeout: HitlRouteSchema }).strict().optional(),
 });
 
 export type WorkshopWith = z.infer<typeof WorkshopWithSchema>;

@@ -60,6 +60,8 @@ export type EventType =
   | "checkpoint.load"
   | "interrupt.raised"
   | "interrupt.resumed"
+  | "interrupt.remind"
+  | "interrupt.expired"
   | "hook.invoked"
   | "hook.error"
   | "log"

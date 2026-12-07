@@ -99,12 +99,13 @@ import "./nodes/index.js";
 import { planPlacements, type CompilePlacementOptions, type PlacementPlan } from "./placement/plan.js";
 import type { PlacementInfo, RemoteNodeExecutor } from "./placement/remote.js";
 import { wrapperSpecForNode } from "./placement/remote.js";
-import { hitlRouteTargets } from "./nodes/hitl-routes.js";
+import { hitlRoutesOnAnswer, hitlRouteTargets } from "./nodes/hitl-routes.js";
 import { acquireThreadRun, adoptThreadRunClaim, defaultThreadRunOwner, threadAdmissionError, type ThreadRunClaim } from "./checkpoint/execution-claim.js";
 import { flowFailure } from "./runtime/failure.js";
 import { captureSubgraphHostContext, SUBGRAPH_HOST_CONTEXT } from "./runtime/subgraph-host-context.js";
 import { exclusiveRouting, isEdgeGuardError, isNoMatchError, isRouterGuardError, isRoutingFailure, normalTargets, recoveryTargets, ROUTING_CHANNEL, selectBranchTarget, type GuardScope } from "./runtime/routing-policy.js";
 
+import { isGateTimeout } from "./runtime/gate-deadline.js";
 import { finishInterruptDeadline, preserveInterruptDeadline, seedInterruptDeadlines, interruptFingerprint } from "./runtime/interrupt-lifecycle.js";
 import { MemoryRuntime, MEMORY_RUNTIME, createEphemeralMemoryRuntime, LOCAL_MEMORY_IDENTITY, type RuntimeMemoryConfig } from "./memory/runtime.js";
 import { MemoryError, type MemoryBackend, type MemoryIdentity } from "./memory/types.js";
@@ -241,8 +242,10 @@ export interface InterruptInfo {
   /** How the interrupt should be answered (approval, free-text question, choice list). */
   kind?: import("./context.js").InterruptKind;
   choices?: string[];
-  /** ISO timestamp when a wait node's timeout elapses. */
+  /** ISO timestamp when the gate's timeout elapses (`wait`, and `hitl` / `workshop` with `timeout`). */
   deadlineAt?: string;
+  /** ISO timestamps of a `hitl` / `workshop` gate's reminders (`with.remind`), earliest first. */
+  remindAt?: string[];
   /** Set when this is a re-prompt after a rejected answer (hitl / workshop). */
   validationError?: string;
   /** Rejected answers so far (with `validationError`). */
@@ -327,6 +330,38 @@ export interface RunResult {
   issues?: RunIssue[] | undefined;
 }
 
+export interface SweepGatesOptions {
+  /** The host's current time in ms (default: the compile-time clock). */
+  now?: number;
+  /** Reminders at or before this time (ms) were already delivered. Default: none were. */
+  since?: number;
+  /** Event sinks for this sweep's notices and any timeout continuation. */
+  sinks?: EventSink[];
+  signal?: AbortSignal;
+}
+
+export interface GateNotice {
+  /** Stable id: `<interruptId>:remind:<remindAt>` or `<interruptId>:expired`. */
+  noticeId: string;
+  interruptId: string;
+  nodeId?: string;
+  /** When the reminder or the deadline was due (ISO). */
+  at: string;
+  deadlineAt?: string;
+}
+
+export interface GateSweep {
+  /** The `now` this sweep used. Pass it as the next `since`. */
+  checkedAt: number;
+  reminders: GateNotice[];
+  /** Gates answered with the timeout result by this sweep. */
+  expired: GateNotice[];
+  /** The continuation after the expired gates, when any were resumed. */
+  result?: RunResult;
+  /** Set when another run held the thread; the expiry is retried on the next sweep. */
+  deferred?: boolean;
+}
+
 export interface StateSnapshot {
   values: Record<string, unknown>;
   next: string[];
@@ -357,6 +392,15 @@ export interface CompiledGraph {
   /** Resume a paused/checkpointed thread from `next` (not HITL). */
   continueRun(opts: ContinueOptions): Promise<RunResult>;
   getState(threadId: string, opts?: { applyWaitTimeouts?: boolean }): Promise<StateSnapshot | null>;
+  /**
+   * The host's clock for gate deadlines and reminders. Emits `interrupt.remind` for
+   * each reminder due in `(since, now]`, and resumes only the gates whose deadline has
+   * passed with the timeout result (emitting `interrupt.expired`). The engine keeps no
+   * timer for `hitl` / `workshop` gates: a host calls this on its own schedule, and
+   * persists `checkedAt` to pass as the next `since` so a restart does not repeat
+   * reminders. Each notice has a stable `noticeId` for idempotent delivery.
+   */
+  sweepGates(threadId: string, opts?: SweepGatesOptions): Promise<GateSweep>;
   getStateHistory(threadId: string): Promise<StateSnapshot[]>;
   /** Continue from a historical checkpoint id (thin wrapper on getStateHistory). */
   resumeFrom(opts: ResumeOptions & { checkpointId: string }): Promise<RunResult>;
@@ -787,6 +831,17 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
     events.emit(startEvent, {
       graphName: graphSpec.metadata.name,
     });
+    // Emitted once per expiry: the timeout answer consumes the gate under this run's claim.
+    if (mode === "resume") {
+      for (const gate of expiredGates(payload, pendingResumeInterrupts)) {
+        const nodeId = (gate.payload as { data?: { __nodeId?: unknown } } | undefined)?.data?.__nodeId;
+        events.emit(
+          "interrupt.expired",
+          { interruptId: gate.id, noticeId: `${gate.id}:expired`, deadlineAt: gate.deadlineAt, ...(gate.reason ? { reason: gate.reason } : {}), ...(gate.kind ? { kind: gate.kind } : {}) },
+          typeof nodeId === "string" ? { nodeId } : {},
+        );
+      }
+    }
 
     if (mode === "start") {
       // Recorded like any other run issue, so RunResult.issues, the server's issue list and
@@ -998,12 +1053,15 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
         emitStopInterrupts(interrupts);
 
         if (policy === "fail" || policy === "webhook") {
+          // Only `wait` deadlines arm this in-process timer. Human-gate deadlines
+          // (hitl / workshop) are driven by the host's clock through sweepGates().
+          const waitInterrupts = interrupts.filter(isWaitInterrupt);
           const onWaitDeadline = () => {
             const at = clock();
-            const overdue = interrupts.filter((it) => it.deadlineAt !== undefined && Date.parse(it.deadlineAt) <= at);
+            const overdue = waitInterrupts.filter((it) => it.deadlineAt !== undefined && Date.parse(it.deadlineAt) <= at);
             if (overdue.length === 0) {
               // An early fire (clock skew, a short delay) should re-arm, not drop the timer.
-              scheduleWaitTimeoutTimer(waitTimers, threadId, interrupts, onWaitDeadline, clock, scheduleTimeout);
+              scheduleWaitTimeoutTimer(waitTimers, threadId, waitInterrupts, onWaitDeadline, clock, scheduleTimeout);
               return;
             }
             executeInvoke(
@@ -1051,7 +1109,7 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
               },
             );
           };
-          scheduleWaitTimeoutTimer(waitTimers, threadId, interrupts, onWaitDeadline, clock, scheduleTimeout);
+          scheduleWaitTimeoutTimer(waitTimers, threadId, waitInterrupts, onWaitDeadline, clock, scheduleTimeout);
           const clean = stripReserved(result);
           return finish({
             status: "interrupted",
@@ -1413,6 +1471,66 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
       }
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       return toSnapshot(snap as any, threadId);
+    },
+    sweepGates: async (threadId: string, sweepOpts: SweepGatesOptions = {}): Promise<GateSweep> => {
+      const now = sweepOpts.now ?? clock();
+      const since = sweepOpts.since ?? Number.NEGATIVE_INFINITY;
+      const sweep: GateSweep = { checkedAt: now, reminders: [], expired: [] };
+      if (!checkpointer) return sweep;
+      const snap = await getCheckpointState({ configurable: { thread_id: threadId } });
+      const overdue = new Set(overdueInterruptIds(snap, now));
+      const pending = (snap.tasks ?? []).flatMap((task) => task.interrupts ?? []).map(toInterruptInfo);
+      const nodeOf = (info: InterruptInfo) => {
+        const id = (info.payload as { data?: { __nodeId?: unknown } } | undefined)?.data?.__nodeId;
+        return typeof id === "string" ? { nodeId: id } : {};
+      };
+      for (const info of pending) {
+        // An expired gate gets its expiry, not a late reminder.
+        if (!info.id || overdue.has(info.id)) continue;
+        for (const at of info.remindAt ?? []) {
+          const t = Date.parse(at);
+          if (Number.isNaN(t) || t <= since || t > now) continue;
+          sweep.reminders.push({ noticeId: `${info.id}:remind:${at}`, interruptId: info.id, ...nodeOf(info), at, ...(info.deadlineAt ? { deadlineAt: info.deadlineAt } : {}) });
+        }
+      }
+      if (sweep.reminders.length > 0) {
+        const unsubs = (sweepOpts.sinks ?? []).map((sink) => events.subscribe(sink));
+        try {
+          withEventThread(threadId, () => {
+            for (const notice of sweep.reminders) {
+              const info = pending.find((it) => it.id === notice.interruptId)!;
+              events.emit(
+                "interrupt.remind",
+                { interruptId: notice.interruptId, noticeId: notice.noticeId, remindAt: notice.at, ...(notice.deadlineAt ? { deadlineAt: notice.deadlineAt } : {}), ...(info.reason ? { reason: info.reason } : {}), ...(info.kind ? { kind: info.kind } : {}) },
+                notice.nodeId ? { nodeId: notice.nodeId } : {},
+              );
+            }
+          });
+        } finally {
+          for (const unsub of unsubs) unsub();
+        }
+      }
+      if (overdue.size === 0) return sweep;
+      const command = new Command({ resume: Object.fromEntries([...overdue].map((id) => [id, { timedOut: true }])) });
+      try {
+        sweep.result = await executeInvoke(
+          command,
+          { threadId, resume: { timedOut: true }, onInterrupt: "fail", ...(sweepOpts.sinks ? { sinks: sweepOpts.sinks } : {}), ...(sweepOpts.signal ? { signal: sweepOpts.signal } : {}) },
+          "resume",
+          { preserveWebhookRoutes: true },
+        );
+      } catch (err) {
+        const code = (err as { code?: string }).code;
+        if (code === "THREAD_BUSY") return { ...sweep, deferred: true };
+        if (code === "THREAD_NOT_WAITING") return sweep;
+        throw err;
+      }
+      for (const id of overdue) unregisterWebhookRoute(threadId, undefined, id);
+      for (const info of pending) {
+        if (!info.id || !overdue.has(info.id) || !info.deadlineAt) continue;
+        sweep.expired.push({ noticeId: `${info.id}:expired`, interruptId: info.id, ...nodeOf(info), at: info.deadlineAt, deadlineAt: info.deadlineAt });
+      }
+      return sweep;
     },
     getStateHistory: async (threadId: string) => {
       if (!checkpointer) return [];
@@ -2468,7 +2586,7 @@ function resultToUpdate(result: NodeResult): Record<string, unknown> {
 function declaresRoutes(nodeSpec: { type: string; with?: unknown }): boolean {
   if (nodeSpec.type === "router") return true;
   if (nodeSpec.type !== "hitl") return false;
-  return hitlRouteTargets((nodeSpec.with ?? {}) as Record<string, unknown>).length > 0;
+  return hitlRoutesOnAnswer((nodeSpec.with ?? {}) as Record<string, unknown>);
 }
 
 function collectRouteEnds(nodeSpec: { type: string; with?: unknown }): string[] {
@@ -2589,6 +2707,23 @@ function mergeTimeoutResume(
  * The interrupt ids a resume Command will answer: the keys of a keyed map, or
  * every pending id when the value is a single unkeyed answer.
  */
+/**
+ * The pending gates this resume answers with the timeout result (`{ timedOut: true }`)
+ * that have a deadline: the engine's own expiry, or a host that expired them itself.
+ */
+function expiredGates(
+  payload: Record<string, unknown> | Command | null,
+  pending: ReadonlyArray<{ id?: string; value?: unknown }>,
+): InterruptInfo[] {
+  if (!(payload instanceof Command)) return [];
+  const value = payload.resume;
+  const keyed = isKeyedResumeMap(value, pending);
+  return pending
+    .map(toInterruptInfo)
+    .filter((info) => info.deadlineAt !== undefined && info.id)
+    .filter((info) => isGateTimeout(keyed ? (value as Record<string, unknown>)[info.id] : pending.length === 1 ? value : undefined, true));
+}
+
 function resumeAnswerIds(
   payload: Record<string, unknown> | Command | null,
   pending: ReadonlyArray<{ id?: string }>,
@@ -2675,6 +2810,8 @@ function toInterruptInfo(it: { id?: string; value?: unknown }): InterruptInfo {
     if (Array.isArray(choices) && choices.length > 0) info.choices = choices;
     const deadline = value.data?.deadlineAt ?? value.deadlineAt;
     if (typeof deadline === "string") info.deadlineAt = deadline;
+    const remindAt = (value.data as { remindAt?: unknown } | undefined)?.remindAt;
+    if (Array.isArray(remindAt) && remindAt.every((r) => typeof r === "string")) info.remindAt = [...remindAt];
     const v = resumeValidationInfo(value);
     if (v) {
       info.validationError = v.validationError;
@@ -2684,6 +2821,12 @@ function toInterruptInfo(it: { id?: string; value?: unknown }): InterruptInfo {
     }
   }
   return info;
+}
+
+/** An interrupt raised by a `wait` node (until / signal / webhook). */
+function isWaitInterrupt(info: InterruptInfo): boolean {
+  const mode = (info.payload as { data?: { mode?: unknown } } | undefined)?.data?.mode;
+  return mode === "until" || mode === "signal" || mode === "webhook";
 }
 
 function isWebhookInterrupt(info: InterruptInfo): boolean {

@@ -15,6 +15,7 @@ import { assertContractSchema, validateJsonSchema } from "../runtime/json-schema
 import { collectGitDiff } from "../runtime/git-diff.js";
 import { assertHostExecAllowed, hostExecAllowed, nodePolicyOf } from "../node-policy.js";
 import { interruptUntilValid } from "../runtime/resume-validation.js";
+import { GATE_TIMEOUT_ROUTE, gateDeadlineData, isGateTimeout } from "../runtime/gate-deadline.js";
 import type { Artifact } from "@flowgraph/spec";
 import {
   captureFailuresNotice,
@@ -144,11 +145,18 @@ export const hitlNode = defineNode<Config>({
           }
         }
 
+        // `timeout` / `remind`: stored on the interrupt; the host's clock acts on them.
+        Object.assign(data, gateDeadlineData(config));
+        const hasDeadline = typeof data["deadlineAt"] === "string";
+
         const result = interruptUntilValid(
           ctx,
           { reason: message, kind: MODE_TO_KIND[config.mode], data },
           (resume) =>
-            mapHitlResume(config, resume, {
+            // An expired gate is not an answer: no validation, no re-prompt.
+            isGateTimeout(resume, hasDeadline)
+              ? timedOutResult(config.mode)
+              : mapHitlResume(config, resume, {
               choices,
               decisions: (data["decision"] as string[] | undefined) ?? choices,
               schema: (data["schema"] as Record<string, unknown> | undefined) ?? config.schema,
@@ -178,6 +186,14 @@ export const hitlNode = defineNode<Config>({
 
         // `routes`: the answer picks the next node, like a router would.
         const routes = normalizeHitlRoutes(config.routes);
+        const timeoutOnly = Object.keys(routes).every((k) => k === GATE_TIMEOUT_ROUTE);
+        if (timeoutOnly && Object.keys(routes).length > 0) {
+          // Only an expiry routes; answers follow the node's ordinary edges.
+          if (result["timedOut"] !== true) return { update };
+          const to = routes[GATE_TIMEOUT_ROUTE]!.to;
+          ctx.emit("router.decision", { routes: [GATE_TIMEOUT_ROUTE], chosen: GATE_TIMEOUT_ROUTE, to, mode: "hitl" });
+          return { command: { goto: to, update } };
+        }
         if (Object.keys(routes).length > 0) {
           const outcome = hitlOutcomeKey(config.mode, result);
           const hit = resolveHitlRoute(routes, outcome);
@@ -201,6 +217,11 @@ export const hitlNode = defineNode<Config>({
     };
   },
 });
+
+/** What an expired gate writes: `timedOut`, and a refusal for the modes that approve. */
+function timedOutResult(mode: Config["mode"]): Record<string, unknown> {
+  return mode === "approve" || mode === "review" ? { timedOut: true, approved: false } : { timedOut: true };
+}
 
 function summarizeInlineDiff(before: string, after: string): string {
   const b = before.split("\n").length;

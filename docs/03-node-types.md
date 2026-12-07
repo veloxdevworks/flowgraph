@@ -854,6 +854,29 @@ For `approve`, `choice` and `review`, the human's answer *is* the routing decisi
 - For logic over state or model-based choices, keep using a [`router`](#3-router--intelligent--rule-based-routing).
 - A `router` right after a gate that only compares the gate's answer is flagged by lint as `HITL_ROUTER_MERGEABLE` (an `info` recommendation). Fold it in by moving its routes onto the gate — the desktop Builder does this with **Merge into HITL** (node right-click menu, or the Lint tab). Routers that test anything beyond the answer, take several routes, or write state are left alone.
 
+### Deadlines and reminders (`timeout`, `remind`)
+
+A gate can say how long it may stay open and when to nudge someone:
+
+```yaml
+- id: approve-deploy
+  type: hitl
+  with:
+    mode: approve
+    message: "Deploy {{ state.version }}?"
+    timeout: 24h              # the gate expires 24 hours after it opens
+    remind: [4h, 20h]         # reminders, measured from when it opens
+    routes:
+      timeout: page-oncall    # only an expiry goes here; answers follow the edges
+    output: { to: approval }
+```
+
+- The interrupt carries `deadlineAt` and `remindAt` (ISO times), and so does `InterruptInfo` from `run()`, `resume()` and `getState()`. They are fixed when the gate first opens: a re-prompt after an invalid answer, or a process restart, keeps them. A gate opened again by a loop gets new ones.
+- **The host owns the clock.** The engine keeps no timer for `hitl` or `workshop` gates. A host (Desktop, a server sweeper, a cron job) calls `compiled.sweepGates(threadId, { now, since })` on its own schedule. See [07 — Gate deadlines and reminders](./07-runtime-and-execution.md#gate-deadlines-and-reminders). `getState()` and `resume()` also expire an overdue gate, as they do for `wait`.
+- **On expiry** only that gate is answered, with `{ timedOut: true }`. It is not an answer to validate, so it never re-prompts. The node writes `{ timedOut: true }` to its output, plus `approved: false` in `approve` and `review` mode, so a later check on `approved` treats an expiry as a refusal.
+- **Routing an expiry.** A `routes` block with only a `timeout` key works in every mode, including `question` and `form`: an expired gate goes to that node and every answer follows the node's ordinary edges. In a gate that already routes on its answers, `timeout` is one more outcome. It falls back to `default` like any other, and lint reports `HITL_ROUTE_MISSING` when it has neither.
+- A reminder at or after the deadline never fires (`GATE_REMIND_AFTER_TIMEOUT`, a warning). A `timeout` route without `timeout` is an error (`GATE_TIMEOUT_ROUTE_WITHOUT_TIMEOUT`).
+
 `with.schema` is a [data contract](./05-state-and-data.md#data-contracts-json-schema) (JSON Schema draft-07, enforced at every depth). Labels, placeholders, widgets and field order go in `with.ui`, not in the schema.
 
 **Invalid answers re-prompt.** If a resume value fails validation (unknown choice, unknown review decision, or a `form`/`review` answer that fails `with.schema`), the node re-issues its interrupt with `validationError`, `attempt` and `maxAttempts` attached instead of failing. After `with.maxResumeAttempts` rejected answers (default `3`) the run reports `status: "error"` (`ResumeAttemptsExhaustedError`) but the interrupt stays pending, so the thread can still be inspected and resumed with a valid answer. See [07 — Invalid answers](./07-runtime-and-execution.md#invalid-answers-re-prompt-dont-brick).
@@ -1052,6 +1075,23 @@ The default is `chat` when a model is configured, otherwise `form`, or `json` wh
 
 The interrupt payload (`payload.data`) is typed as `WorkshopContract` in `@flowgraph/spec` (re-exported by `@flowgraph/workshop-session`): `mode`, `agenda`, `fallback`, optional `schema` / `allowPartial` / `context` / `facilitator` / `voice` / `limits`, `artifactRefs` (rendered `with.artifacts`), and `diff` / `diffStat`. A git diff failure is reported on `diff.error` (no `diffStat`); patches over 256 KiB are cut and marked `diff.truncated: true`.
 
+**Deadlines.** `timeout`, `remind` and `routes.timeout` work as they do on [`hitl`](#deadlines-and-reminders-timeout-remind): the contract carries `timeout`, `deadlineAt` and `remindAt`, and the host's `sweepGates()` enforces them. `timeout` bounds how long the gate waits for a session at all. It is not `limits.maxMinutes`, which only times a session a client has open. An expired workshop is a partial session: the node writes `{ output: {}, transcript: [], coverage: {}, endedReason: "timeout", complete: false, timedOut: true }` without checking the schema or `requireCoverage`, and never re-prompts. That result is accepted only when the author said what an unfinished session means:
+
+- `allowPartial: true`: the node follows its ordinary edges (or `routes.timeout`), and a `branch` on `complete` sees `false`.
+- `routes.timeout: <node>`: the expiry goes there, even without `allowPartial`. A finished session still follows the ordinary edges.
+- Neither: the node fails with `WORKSHOP_TIMED_OUT` (not retryable), and lint warns with `WORKSHOP_TIMEOUT_UNHANDLED`. Use `on.error: route:<node>` to handle that instead.
+
+```yaml
+- id: plan-session
+  type: workshop
+  with:
+    agenda: [scope, risks]
+    timeout: 2d
+    remind: [1d]
+    allowPartial: true
+    routes: { timeout: ask-async }
+```
+
 `limits` are enforced by the client, not the engine (the node is a single interrupt): `WorkshopSession` closes the session and fires `onTimeLimit` after `limits.maxMinutes` (default 30). `maxTurns` is advisory. The facilitator tools are `update_draft`, `cover_agenda_item`, `add_risk`, and `finish`; `read_artifact` is only advertised when the client opts in with `READ_ARTIFACT_TOOL` and serves it in `onToolCall`.
 
 The node is **interrupt-and-map only** — no side effects. Research belongs in a prior `prepare` agent node; writing plans/tickets belongs in a later `post` node. Headless: `--on-interrupt fail` then `flowgraph resume` with the output JSON, or paste the output object at the CLI prompt.
@@ -1073,7 +1113,7 @@ Prefer cheap `hitl` `approve` / `review` when a single decision is enough. Use `
     # or: signal: deploy-finished    (durable interrupt; resume with that signal name)
     # or: webhook: true              (durable interrupt; embedded HTTP listener resumes)
     # optional on until/signal/webhook:
-    timeout: 24h                    # informational deadline (see below)
+    timeout: 24h                    # deadline; overdue waits resume with { timedOut: true } (see below)
 ```
 
 Inbound webhook example:
@@ -1111,9 +1151,9 @@ Malformed percent-encoded paths return HTTP 400. Each route registration is clai
 - **`until` / `signal` / `webhook`:** optional `timeout` is included in the interrupt `data` payload (visible via `flowgraph resume --list --json`) so operators can see the intended deadline.
 - **`webhook`:** interrupt `data` also includes `mode: "webhook"` and `webhookUrl`.
 
-### `timeout` (informational only)
+### `timeout`
 
-`timeout` on `until`/`signal`/`webhook` sets `deadlineAt` on the interrupt. It is enforced two ways, both best-effort and in-process: (1) when a run returns `interrupted` under `onInterrupt: fail` or `webhook`, the compiled graph arms a timer that resumes only the overdue interrupt(s) with `{ timedOut: true }` at the earliest deadline, then re-arms for any remaining deadlines (pass `onWaitTimeout(result)` to `compileGraph` to receive that background run's result; failures are also emitted as `run.error`); (2) a later `resume()` or `getState()` after the deadline times out only those overdue interrupts. A `resume()` in that window keeps the caller's answers for gates that are not overdue and applies `{ timedOut: true }` only to the overdue ones. Sibling gates, including human approvals and later webhook waits, stay pending, and their HTTP routes stay registered. Timers do not survive a process restart, so a durable cross-restart deadline still needs an external scheduler (same class of feature as cron-driven resume). Calling `compiled.getState(threadId)` after a restart applies any overdue timeouts the same way, without answering siblings.
+`timeout` on `until`/`signal`/`webhook` sets `deadlineAt` on the interrupt. It is enforced two ways, both best-effort and in-process: (1) when a run returns `interrupted` under `onInterrupt: fail` or `webhook`, the compiled graph arms a timer that resumes only the overdue interrupt(s) with `{ timedOut: true }` at the earliest deadline, then re-arms for any remaining deadlines (pass `onWaitTimeout(result)` to `compileGraph` to receive that background run's result; failures are also emitted as `run.error`); (2) a later `resume()` or `getState()` after the deadline times out only those overdue interrupts. A `resume()` in that window keeps the caller's answers for gates that are not overdue and applies `{ timedOut: true }` only to the overdue ones. Sibling gates, including human approvals and later webhook waits, stay pending, and their HTTP routes stay registered. Timers do not survive a process restart. The deadline does, because it is stored on the checkpointed interrupt: after a restart, a host that calls `compiled.sweepGates(threadId)` (or `getState(threadId)`) applies any overdue timeouts the same way, without answering siblings, and the engine emits `interrupt.expired` for each. Only `wait` arms the in-process timer; `hitl` and `workshop` deadlines are driven by the host alone (see [`hitl` deadlines](#deadlines-and-reminders-timeout-remind)).
 
 `wait` for external signals/conditions/webhooks uses interrupt/resume so the pause survives restarts (the HTTP listener itself does not).
 
