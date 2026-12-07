@@ -499,6 +499,11 @@ describe("spawn / await", () => {
       checkpointer: saver,
     });
     const running = parent.run({ threadId: "p-host-cancel", onInterrupt: "fail" });
+    // The cancel must land while the await is waiting on the child: a cancel before that
+    // leaves an unfinished child, which the await continues (documented). Nothing observable
+    // marks "await is waiting", so this waits for the child to exist and then gives the
+    // await to reach it (a short settle). The abort test below needs no settle.
+    await until(() => backgroundRun(saver, "p-host-cancel/review/1") !== undefined);
     await new Promise((r) => setTimeout(r, 50));
     expect(cancelBackgroundRun(saver, "p-host-cancel/review/1")).toBe(true);
     const done = await running;
@@ -515,7 +520,7 @@ describe("spawn / await", () => {
     });
     const ac = new AbortController();
     const running = parent.run({ threadId: "p-abort", signal: ac.signal, onInterrupt: "fail" });
-    await new Promise((r) => setTimeout(r, 50));
+    await until(() => backgroundRun(saver, "p-abort/review/1") !== undefined);
     const live = backgroundRun(saver, "p-abort/review/1");
     expect(live).toBeDefined();
     ac.abort();
@@ -581,6 +586,44 @@ describe("spawn / await validation", () => {
     );
   });
 
+  it("checks spawn and await inside an inline subgraph and a map body", () => {
+    const spec = {
+      apiVersion: "flowgraph/v1",
+      kind: "Graph",
+      metadata: { name: "nested-lint" },
+      nodes: [
+        {
+          id: "inner",
+          type: "subgraph",
+          spec: {
+            apiVersion: "flowgraph/v1",
+            kind: "Graph",
+            metadata: { name: "inner" },
+            nodes: [
+              { id: "s", type: "spawn" },
+              { id: "w", type: "await", with: { spawn: "missing" } },
+            ],
+            edges: [],
+          },
+        },
+        {
+          id: "each",
+          type: "map",
+          with: { over: "{{ state.items }}", node: { type: "spawn", uses: "./x.graph.yaml", runsOn: ["gpu"] } },
+        },
+      ],
+      edges: [],
+    } as unknown as GraphSpec;
+    const codes = spawnAwaitDiagnostics(spec).map((d) => `${d.code}:${d.path}`);
+    expect(codes).toEqual(
+      expect.arrayContaining([
+        "SPAWN_REF_MISSING:nodes.inner.spec.nodes.s",
+        "AWAIT_UNKNOWN_SPAWN:nodes.inner.spec.nodes.w.with.spawn",
+        "SPAWN_PLACEMENT_UNSUPPORTED:nodes.each.with.node.runsOn",
+      ]),
+    );
+  });
+
   it("refuses to spawn without a checkpointer", async () => {
     const parent = await compileGraph(parentSpec("plain", { gate: false }), {
       cwd: dir,
@@ -591,3 +634,12 @@ describe("spawn / await validation", () => {
     expect(done.error?.message).toContain("SPAWN_NEEDS_CHECKPOINTER");
   });
 });
+
+/** Wait for a condition without depending on a fixed delay. */
+async function until(cond: () => boolean, timeoutMs = 5000): Promise<void> {
+  const end = Date.now() + timeoutMs;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error("condition not met in time");
+    await new Promise((r) => setTimeout(r, 5));
+  }
+}

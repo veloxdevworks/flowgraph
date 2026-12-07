@@ -549,22 +549,39 @@ function waitFor(run: BackgroundRun, signal: AbortSignal | undefined): Promise<R
 // Validation (registered as a compile validator)
 // ---------------------------------------------------------------------------
 
-/** Cheap misuse checks on one graph level: unknown spawn refs, missing uses, placement. */
+/**
+ * Cheap misuse checks: unknown spawn refs, missing uses, placement. Applied to the graph and to
+ * every graph nested in it (inline subgraph `spec`, `map` body `with.node`), since compile runs
+ * this validator on the top graph only.
+ */
 export function spawnAwaitDiagnostics(spec: GraphSpec): Diagnostic[] {
   const diagnostics: Diagnostic[] = [];
-  const nodes = Array.isArray(spec?.nodes)
-    ? spec.nodes.filter((n) => n && typeof n === "object")
+  spawnAwaitLevel(spec, "", diagnostics, 0);
+  return diagnostics;
+}
+
+type LintNode = GraphSpec["nodes"][number];
+
+function lintNodesOf(spec: unknown): LintNode[] {
+  const nodes = (spec as { nodes?: unknown } | undefined)?.nodes;
+  return Array.isArray(nodes)
+    ? (nodes.filter((n) => n && typeof n === "object" && typeof (n as { id?: unknown }).id === "string") as LintNode[])
     : [];
+}
+
+function spawnAwaitLevel(spec: unknown, prefix: string, diagnostics: Diagnostic[], depth: number): void {
+  if (depth > 32) return;
+  const nodes = lintNodesOf(spec);
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const awaited = new Set<string>();
-  for (const node of nodes) {
-    if (node.type !== "spawn" && node.type !== "await") continue;
+  const check = (node: LintNode, path: string, scope: Map<string, LintNode>) => {
+    if (node.type !== "spawn" && node.type !== "await") return;
     if (node.runsOn !== undefined) {
       diagnostics.push({
         severity: "error",
         code: "SPAWN_PLACEMENT_UNSUPPORTED",
         message: `Node "${node.id}" (type ${node.type}) cannot set runsOn: background child runs start in the coordinator`,
-        path: `nodes.${node.id}.runsOn`,
+        path: `${path}.runsOn`,
       });
     }
     if (node.type === "spawn") {
@@ -574,29 +591,46 @@ export function spawnAwaitDiagnostics(spec: GraphSpec): Diagnostic[] {
           severity: "error",
           code: "SPAWN_REF_MISSING",
           message: `Node "${node.id}" (type spawn) needs "uses" (the child graph's path or alias); an inline "spec" is not supported`,
-          path: `nodes.${node.id}`,
+          path,
         });
       }
-      continue;
+      return;
     }
     const target = (node.with as { spawn?: unknown } | undefined)?.spawn;
-    if (typeof target !== "string") continue; // the with schema reports it
+    if (typeof target !== "string") return; // the with schema reports it
     awaited.add(target);
-    const ref = byId.get(target);
+    const ref = scope.get(target);
     if (!ref) {
       diagnostics.push({
         severity: "error",
         code: "AWAIT_UNKNOWN_SPAWN",
         message: `Node "${node.id}" awaits "${target}", which is not a node in this graph`,
-        path: `nodes.${node.id}.with.spawn`,
+        path: `${path}.with.spawn`,
       });
     } else if (ref.type !== "spawn") {
       diagnostics.push({
         severity: "error",
         code: "AWAIT_UNKNOWN_SPAWN",
         message: `Node "${node.id}" awaits "${target}", which is a ${ref.type} node, not a spawn node`,
-        path: `nodes.${node.id}.with.spawn`,
+        path: `${path}.with.spawn`,
       });
+    }
+  };
+  for (const node of nodes) {
+    const path = `${prefix}nodes.${node.id}`;
+    check(node, path, byId);
+    if (node.spec !== undefined && node.type !== "spawn") {
+      spawnAwaitLevel(node.spec, `${path}.spec.`, diagnostics, depth + 1);
+    }
+    const body = (node.with as { node?: unknown } | undefined)?.node;
+    if (node.type === "map" && body && typeof body === "object") {
+      const inner = body as LintNode;
+      const innerPath = `${path}.with.node`;
+      // A map body is one node; an await there names a spawn of the enclosing graph.
+      check({ ...inner, id: typeof inner.id === "string" ? inner.id : `${node.id}.body` }, innerPath, byId);
+      if (inner.spec !== undefined && inner.type !== "spawn") {
+        spawnAwaitLevel(inner.spec, `${innerPath}.spec.`, diagnostics, depth + 1);
+      }
     }
   }
   for (const node of nodes) {
@@ -605,9 +639,8 @@ export function spawnAwaitDiagnostics(spec: GraphSpec): Diagnostic[] {
         severity: "warning",
         code: "SPAWN_NOT_AWAITED",
         message: `Spawn node "${node.id}" has no await node; its child run's result never reaches this graph`,
-        path: `nodes.${node.id}`,
+        path: `${prefix}nodes.${node.id}`,
       });
     }
   }
-  return diagnostics;
 }
