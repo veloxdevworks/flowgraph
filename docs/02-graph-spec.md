@@ -236,7 +236,7 @@ Full per-type configuration is documented in [03 — Node Types](./03-node-types
 
 ### `runsOn` (placement)
 
-`runsOn` declares what a node needs from the machine that runs it. It is optional and valid on every node type except `hitl`, `workshop` and `wait`.
+`runsOn` declares what a node needs from the machine that runs it. It is optional and valid on every node type except `hitl`, `workshop`, `wait`, `spawn` and `await`.
 
 ```yaml
 nodes:
@@ -261,6 +261,7 @@ nodes:
 - A label is `namespace:value`, for example `os:windows`, `app:cc5`, `plugin:@acme/cc5-nodes`, `flowgraph:0.42`. The namespace starts with a lowercase letter; the value starts with a letter, digit or `@`.
 - `labels` is all-of. The graph never names hosts or URLs; `target` is a name that the host's topology resolves.
 - `runsOn` on `hitl`, `workshop` or `wait` is an error (`PLACEMENT_NOT_ALLOWED`): gates run on the coordinator, and a gate inside a placed subgraph is forwarded to it.
+- `runsOn` on `spawn` or `await` is an error (`SPAWN_PLACEMENT_UNSUPPORTED`): a background child run starts and is joined on the coordinator.
 - A subgraph with `runsOn` may not contain a node with `runsOn`, inline or through `uses:` (`PLACEMENT_NESTED`).
 - Only top-level nodes are placed. `runsOn` on a node inside an unplaced subgraph (inline, through `uses:`, or a `map` inner node) is an error (`PLACEMENT_NOT_TOP_LEVEL`): it would be ignored and the node run on the coordinator. Set `runsOn` on the top-level subgraph node instead.
 - Two directly connected nodes with the same labels and `target` produce the warning `PLACEMENT_ADJACENT_HOPS`: each is its own round trip through the coordinator, so group them in a subgraph.

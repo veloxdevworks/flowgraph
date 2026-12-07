@@ -760,6 +760,54 @@ Reviewer nodes run in parallel. The child writes `result.answer`, `result.status
 
 ---
 
+## 6b. `spawn` / `await` — background child runs
+
+A human gate pauses the whole thread: LangGraph stops at the end of the superstep, and no later node of any branch runs until the gate is answered. When one branch has long work that should keep going while a human looks at something else, start that work as a separate run with `spawn`, and take its result later with `await`.
+
+```yaml
+nodes:
+  - id: research
+    type: spawn
+    uses: ./research.graph.yaml      # path or imports[].subgraph alias, as for subgraph
+    input: { topic: "{{ state.topic }}" }
+    with:
+      stateMap: { in: { brief: brief } }   # optional, as for subgraph
+      output: { to: researchRun }          # the handle (optional)
+  - id: approve-outline
+    type: hitl
+    with: { mode: approve, message: "Approve the outline?", output: { to: outlineOk } }
+  - id: collect
+    type: await
+    with:
+      spawn: research                      # the spawn node's id
+      output: { map: { findings: "{{ [result.summary] }}" } }
+edges:
+  - { from: START, to: research }
+  - { from: research, to: approve-outline }
+  - { from: approve-outline, to: collect }
+  - { from: collect, to: END }
+```
+
+**`spawn`** starts the child graph on its own thread and returns as soon as the child's first node has started. The child is seeded exactly as a `subgraph` child is (`input`, `stateMap.in`, same-name channels, checked against the child's `inputs`). The node's result is a handle:
+
+```yaml
+{ childThreadId: "<parentThread>/research/1", uses: ./research.graph.yaml, startedAt: "…", spawn: research, status: started }
+```
+
+`status` is `started` for a new child and `attached` when the child already existed (see below). Write it with `output` like any node result; `await` does not read it from there.
+
+**`await`** waits for the child named by `with.spawn` and returns the child's final state (only its declared `outputs` when it declares any, checked as for a subgraph). Project it with `output.to` / `output.map`; `{{ result.<channel> }}` reads the child's values. With `cancel: true` it stops the child instead of waiting and returns `{ childThreadId, cancelled: true }`.
+
+- **Child gates.** A `hitl`, `workshop` or `wait` in the child pauses only the child's thread. It is answered on that thread (`resume` with `threadId: <childThreadId>`, using the child graph). When `await` reaches a child that is waiting on a human, the parent interrupts too, with `kind: custom` and `data: { spawn, childThreadId, interrupts }` listing the child's pending gates. Any resume of the parent checks the child again: it continues once the child has finished, and interrupts again while the child still waits. The answer to that parent interrupt is not forwarded to the child.
+- **Exactly once.** The child's result is applied when the `await` node completes, in the same write as the node's record that it joined that child. A re-run of the `await` node (resume of its superstep, a loop back to it) writes nothing more, so an `append` channel receives the child's result once.
+- **Child errors.** A child run that fails fails the `await` node with `SPAWN_CHILD_FAILED` (with the child's message). `retry` and `on.error` apply as usual; a retried `await` continues the child from its last checkpoint, so the failed step runs again.
+- **Cancel.** `await` with `cancel: true` stops a running child and records the cancellation in the parent's state. A later `await` of that child fails with `SPAWN_CHILD_CANCELLED`, and the child is never continued again by this parent. Aborting the parent run (its `signal`) also stops a child that is running in the process, and so does `cancelBackgroundRun(checkpointer, childThreadId)` from `@flowgraph/core`; an `await` waiting on it fails with `SPAWN_CHILD_CANCELLED`. Those two are aborts: the child keeps its checkpoint like any aborted run, and an `await` that reaches it later continues it.
+- **One child per spawn node and parent thread.** A loop back to a `spawn` attaches to the same child instead of starting another.
+
+Ownership, restart and the shared child identity are described in [07 — Runtime §6b](./07-runtime-and-execution.md#6b-background-child-runs-spawn--await).
+
+`flowgraph validate` errors when an `await` names a node that does not exist or is not a `spawn` (`AWAIT_UNKNOWN_SPAWN`), when a `spawn` has no `uses` or sets an inline `spec` (`SPAWN_REF_MISSING`), and when either node sets `runsOn` (`SPAWN_PLACEMENT_UNSUPPORTED`). It warns when no `await` takes a spawn's result (`SPAWN_NOT_AWAITED`). A run without a checkpointer fails at the `spawn` with `SPAWN_NEEDS_CHECKPOINTER`.
+
 ## 7. `map` — fan-out over a collection
 
 Run a node/subgraph once per item in a collection, concurrently, then fan-in. (Sugar over LangGraph's parallel branches + reducers.)
@@ -1516,6 +1564,8 @@ Core built-in node types live in `@flowgraph/core`. Product node packages are se
 | `function` | Registered TS function | varies | `@flowgraph/core` |
 | `fail` | End the run as failed with a rendered reason (`FLOW_FAILED`) | terminal | `@flowgraph/core` |
 | `subgraph` | Nested / embed a child graph | composite | `@flowgraph/core` |
+| `spawn` | Start a child graph on its own thread and continue | side-effecting | `@flowgraph/core` |
+| `await` | Wait for a spawned child and take its result | interruptible | `@flowgraph/core` |
 | `map` | Fan-out over a collection | composite, parallel | `@flowgraph/core` |
 | `hitl` | Human approve / question / choice gate | interruptible | `@flowgraph/core` |
 | `wait` | Delay / condition / signal / inbound webhook gate | interruptible | `@flowgraph/core` |
