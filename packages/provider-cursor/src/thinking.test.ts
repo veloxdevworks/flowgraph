@@ -89,6 +89,35 @@ describe("Cursor thinking control", () => {
     expect(listModels).toHaveBeenCalledTimes(1);
   });
 
+  it("accepts ids and values that only a model variant lists", async () => {
+    const { r, created } = await run(
+      { thinking: { modelParams: { thinking: "on" } } },
+      { modelCatalog: [{ id: "gpt-5", variants: [{ params: [{ id: "thinking", value: "on" }] }] }] },
+    );
+    expect(r.status, String(r.error)).toBe("completed");
+    expect(created[0]!["model"]).toEqual({ id: "gpt-5", params: [{ id: "thinking", value: "on" }] });
+  });
+
+  it("codes a failed model listing and lists again on the next run", async () => {
+    const listModels = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValue(catalog);
+    const provider = createCursorProvider({
+      apiKey: "k",
+      listModels,
+      agentFactory: async () => ({
+        async send() {
+          return { async *stream() {}, async wait() { return { status: "finished", result: "ok" }; } };
+        },
+        async [Symbol.asyncDispose]() {},
+      }),
+    });
+    const compiled = await compileGraph(spec({ thinking: { modelParams: { reasoning: "low" } } }), { providers: [provider] });
+    const first = await compiled.run();
+    expect(first.error).toMatchObject({ code: "PROVIDER_MODEL_LIST_FAILED", retryable: true });
+    const second = await compiled.run();
+    expect(second.status, String(second.error)).toBe("completed");
+    expect(listModels).toHaveBeenCalledTimes(2);
+  });
+
   it("refuses params for a model the account cannot see", async () => {
     const { r, created } = await run({ thinking: { modelParams: { reasoning: "low" } } }, { listModels: async () => catalog }, "secret-model");
     expect(r.error).toMatchObject({ code: "PROVIDER_MODEL_PARAM_UNKNOWN" });

@@ -1339,7 +1339,7 @@ export const ClaudeProviderConfigSchema = z.object({
   cwd: z.string().optional(),
   apiKeyEnv: z.string().optional(),
   /** Default reasoning control for this provider's nodes; `with.thinking` overrides it. */
-  thinking: AgentThinkingSchema.optional(),
+  thinking: AgentThinkingSchema.pick({ budgetTokens: true }).strict().optional(),
   options: AgentProviderOptionsSchema.optional(),
 });
 
@@ -1351,7 +1351,7 @@ export const CursorProviderConfigSchema = z.object({
   runtime: CursorRuntimeSchema.optional(),
   apiKeyEnv: z.string().optional(),
   /** Default reasoning control for this provider's nodes; `with.thinking` overrides it. */
-  thinking: AgentThinkingSchema.optional(),
+  thinking: AgentThinkingSchema.pick({ modelParams: true }).strict().optional(),
   /** Follow-up turns spent repairing output that fails `with.schema` (0–2, default 2). */
   outputRepairs: z.number().int().min(0).max(2).optional(),
   options: AgentProviderOptionsSchema.optional(),

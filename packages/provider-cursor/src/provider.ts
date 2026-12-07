@@ -30,6 +30,8 @@ export interface CursorAgentHandle {
 export interface CursorRunHandle {
   stream(): AsyncIterable<unknown>;
   wait(): Promise<{ status: string; result?: string; id?: string }>;
+  /** Stop the run (SDK `Run.cancel`); called when the node is aborted. */
+  cancel?(): Promise<void>;
 }
 
 export type CursorAgentFactory = (options: Record<string, unknown>) => Promise<CursorAgentHandle>;
@@ -67,6 +69,8 @@ export interface CursorModelInfo {
   id: string;
   aliases?: string[] | undefined;
   parameters?: Array<{ id: string; values: Array<{ value: string }> }> | undefined;
+  /** Preset parameter combinations; their ids and values are accepted too. */
+  variants?: Array<{ params: Array<{ id: string; value: string }> }> | undefined;
 }
 
 /**
@@ -80,14 +84,23 @@ export function modelParamsProblem(
 ): string | undefined {
   const entry = catalog.find((m) => m.id === model || (m.aliases ?? []).includes(model));
   if (!entry) return `model "${model}" is not in this account's Cursor model list`;
+  // Allowed values per parameter id, from the definitions and the variants.
+  const allowed = new Map<string, string[]>();
+  const allow = (id: string, value: string) => {
+    const values = allowed.get(id) ?? [];
+    if (!values.includes(value)) values.push(value);
+    allowed.set(id, values);
+  };
+  for (const def of entry.parameters ?? []) for (const v of def.values) allow(def.id, v.value);
+  for (const variant of entry.variants ?? []) for (const p of variant.params) allow(p.id, p.value);
   for (const [id, value] of Object.entries(params)) {
-    const def = (entry.parameters ?? []).find((p) => p.id === id);
-    if (!def) {
-      const known = (entry.parameters ?? []).map((p) => p.id);
+    const values = allowed.get(id);
+    if (!values) {
+      const known = [...allowed.keys()];
       return `model "${model}" has no parameter "${id}"${known.length ? ` (known: ${known.join(", ")})` : " (it takes no parameters)"}`;
     }
-    if (!def.values.some((v) => v.value === value)) {
-      return `model "${model}" parameter "${id}" does not accept "${value}" (allowed: ${def.values.map((v) => v.value).join(", ")})`;
+    if (!values.includes(value)) {
+      return `model "${model}" parameter "${id}" does not accept "${value}" (allowed: ${values.join(", ")})`;
     }
   }
   return undefined;
@@ -104,7 +117,10 @@ export const MAX_OUTPUT_REPAIRS = 2;
 function repairBudget(value: number | undefined): number {
   if (value === undefined) return MAX_OUTPUT_REPAIRS;
   if (!Number.isInteger(value) || value < 0 || value > MAX_OUTPUT_REPAIRS) {
-    throw new Error(`Cursor provider outputRepairs must be an integer from 0 to ${MAX_OUTPUT_REPAIRS}; got ${String(value)}`);
+    throw Object.assign(
+      new Error(`Cursor provider outputRepairs must be an integer from 0 to ${MAX_OUTPUT_REPAIRS}; got ${String(value)}`),
+      { code: "PROVIDER_CONFIG_INVALID", retryable: false },
+    );
   }
   return value;
 }
@@ -195,9 +211,15 @@ export function createCursorProvider(options: CursorProviderOptions = {}): Provi
     ? Promise.resolve(options.modelCatalog)
     : undefined;
   const modelCatalog = () => {
-    catalog ??= (options.listModels ?? (() => defaultListModels(options.apiKey ?? process.env[options.apiKeyEnv ?? "CURSOR_API_KEY"])))();
-    // A failed listing is not cached, so a later run can retry it.
-    catalog.catch(() => { catalog = undefined; });
+    catalog ??= (options.listModels ?? (() => defaultListModels(options.apiKey ?? process.env[options.apiKeyEnv ?? "CURSOR_API_KEY"])))()
+      .catch((cause: unknown) => {
+        // A failed listing is not cached, so a later attempt lists again.
+        catalog = undefined;
+        throw Object.assign(
+          new Error(`Cursor provider "${name}": could not list models to check with.thinking.modelParams: ${cause instanceof Error ? cause.message : String(cause)}`, { cause }),
+          { code: "PROVIDER_MODEL_LIST_FAILED", retryable: true },
+        );
+      });
     return catalog;
   };
   const mergedParams = (req: Pick<AgentRequest, "thinking">): Record<string, string> | undefined => {
@@ -265,6 +287,11 @@ export function createCursorProvider(options: CursorProviderOptions = {}): Provi
       const model = effectiveModel(req, options.model) ?? "composer-2.5";
       const apiKey = options.apiKey ?? process.env[options.apiKeyEnv ?? "CURSOR_API_KEY"];
 
+      // Refuse what no reply can fix before the first billed turn.
+      const label = `agent node "${ctx.node.nodeId}" schema`;
+      const repairs = req.schema ? repairBudget(options.outputRepairs) : 0;
+      if (req.schema) agentOutputProblem(null, req.schema, label); // throws AGENT_SCHEMA_INVALID
+
       // Model params are passed only when the account's model list names them.
       const params = mergedParams(req);
       if (params) {
@@ -320,38 +347,46 @@ export function createCursorProvider(options: CursorProviderOptions = {}): Provi
       /** One Cursor run on this agent: stream its events, return the final text. */
       const runTurn = async (agent: CursorAgentHandle, message: string | CursorUserMessage): Promise<string> => {
         let text = "";
+        ctx.signal?.throwIfAborted();
         const run = await agent.send(message, send);
-        for await (const event of run.stream()) {
-          if (!isRecord(event)) continue;
-          const type = event["type"];
-          if (type === "assistant") {
-            ctx.emit("step", event);
-            const msg = event["message"];
-            if (isRecord(msg) && Array.isArray(msg["content"])) {
-              for (const block of msg["content"]) {
-                if (isRecord(block) && block["type"] === "text" && typeof block["text"] === "string") {
-                  text += block["text"];
-                  ctx.emit("token", { text: block["text"] });
-                }
-                if (isRecord(block) && block["type"] === "tool_call") {
-                  const toolName = typeof block["name"] === "string" ? block["name"] : "tool";
-                  steps.push({ type: "tool_call", tool: toolName, args: block["input"] });
-                  ctx.emit("tool.call", { tool: toolName, args: block["input"] });
+        const cancel = () => { void run.cancel?.(); };
+        ctx.signal?.addEventListener("abort", cancel, { once: true });
+        try {
+          for await (const event of run.stream()) {
+            if (!isRecord(event)) continue;
+            const type = event["type"];
+            if (type === "assistant") {
+              ctx.emit("step", event);
+              const msg = event["message"];
+              if (isRecord(msg) && Array.isArray(msg["content"])) {
+                for (const block of msg["content"]) {
+                  if (isRecord(block) && block["type"] === "text" && typeof block["text"] === "string") {
+                    text += block["text"];
+                    ctx.emit("token", { text: block["text"] });
+                  }
+                  if (isRecord(block) && block["type"] === "tool_call") {
+                    const toolName = typeof block["name"] === "string" ? block["name"] : "tool";
+                    steps.push({ type: "tool_call", tool: toolName, args: block["input"] });
+                    ctx.emit("tool.call", { tool: toolName, args: block["input"] });
+                  }
                 }
               }
+            } else if (type === "tool_result") {
+              const toolName = typeof event["name"] === "string" ? event["name"] : "tool";
+              steps.push({ type: "tool_result", tool: toolName, result: event["result"] });
+              ctx.emit("tool.result", { tool: toolName, result: event["result"] });
             }
-          } else if (type === "tool_result") {
-            const toolName = typeof event["name"] === "string" ? event["name"] : "tool";
-            steps.push({ type: "tool_result", tool: toolName, result: event["result"] });
-            ctx.emit("tool.result", { tool: toolName, result: event["result"] });
           }
+          const result = await run.wait();
+          ctx.signal?.throwIfAborted();
+          if (result.status === "error") {
+            stopReason = "error";
+            throw new Error(`Cursor agent run failed (${result.id ?? "unknown"})`);
+          }
+          return result.result ? result.result : text;
+        } finally {
+          ctx.signal?.removeEventListener("abort", cancel);
         }
-        const result = await run.wait();
-        if (result.status === "error") {
-          stopReason = "error";
-          throw new Error(`Cursor agent run failed (${result.id ?? "unknown"})`);
-        }
-        return result.result ? result.result : text;
       };
 
       const usage: TokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
@@ -363,6 +398,9 @@ export function createCursorProvider(options: CursorProviderOptions = {}): Provi
         usage.inputTokens! += input;
         usage.outputTokens! += out;
         usage.totalTokens! += input + out;
+        // Report each billed turn as it ends, so a later failing turn does
+        // not lose it; the node sums these events.
+        ctx.emit("usage", { inputTokens: input, outputTokens: out, totalTokens: input + out });
       };
 
       let output: unknown;
@@ -385,24 +423,22 @@ export function createCursorProvider(options: CursorProviderOptions = {}): Provi
           // Cursor has no native structured output. Parse the reply, check it
           // with the engine's validator, and spend a bounded number of
           // follow-up turns showing the model what was wrong. An invalid
-          // schema throws AGENT_SCHEMA_INVALID here and is never repaired.
-          const repairs = repairBudget(options.outputRepairs);
+          // schema was refused above, before any turn.
           output = tryParseJson(finalText) ?? { text: finalText };
-          let problem = agentOutputProblem(output, req.schema, `agent node "${ctx.node.nodeId}" schema`);
+          let problem = agentOutputProblem(output, req.schema, label);
           for (let attempt = 1; problem && attempt <= repairs; attempt++) {
             ctx.emit("step", { type: "output.repair", attempt, maxAttempts: repairs, errors: problem });
             const message = repairPrompt(problem, req.schema);
             finalText = await runTurn(agent, message);
             addUsage(message, finalText);
             output = tryParseJson(finalText) ?? { text: finalText };
-            problem = agentOutputProblem(output, req.schema, `agent node "${ctx.node.nodeId}" schema`);
+            problem = agentOutputProblem(output, req.schema, label);
           }
           // Still invalid: return it; the agent node fails with AGENT_OUTPUT_INVALID.
         } else {
           output = { text: finalText };
         }
       }
-      ctx.emit("usage", usage);
 
       const agentResult = { output, steps, usage, stopReason };
       await ctx.replay?.set("provider:result", agentResult);

@@ -32,6 +32,11 @@ describe("Claude and Cursor provider options", () => {
     },
   );
 
+  it("refuse a provider-level thinking field the adapter cannot honor", () => {
+    expect(ClaudeProviderConfigSchema.safeParse({ kind: "claude", thinking: { modelParams: { a: "b" } } }).success).toBe(false);
+    expect(CursorProviderConfigSchema.safeParse({ kind: "cursor", thinking: { budgetTokens: 10 } }).success).toBe(false);
+  });
+
   it("still accept options.models", () => {
     expect(ClaudeProviderConfigSchema.safeParse({ kind: "claude", options: { models: ["claude-sonnet-4.5"] } }).success).toBe(true);
   });
