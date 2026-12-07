@@ -274,8 +274,10 @@ describe("hosts without runtime code generation", () => {
     expect(spec.HitlWithSchema.safeParse({ mode: "form", message: "hi", schema }).success).toBe(true);
     const v = await import("./validate-json-schema.js");
     expect(v.contractSchemaProblem(schema)).toBeUndefined();
-    // Structural problems that need no compiler still surface.
+    // Only the "must be an object" check runs without a compiler. Everything else, including
+    // unknown keywords and `$ref` cycles, is left to the Node host that can compile.
     expect(v.contractSchemaProblem("nope")).toMatch(/must be an object/);
+    expect(v.contractSchemaProblem({ type: "string", bogus: 1 })).toBeUndefined();
   });
 
   it("still rejects a genuinely invalid schema where code generation works", () => {
