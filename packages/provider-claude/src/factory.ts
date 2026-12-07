@@ -4,7 +4,7 @@
 
 import { assertSecretDeclared, currentEnvironment, type ProviderAdapter } from "@flowgraph/core";
 import type { ClaudeProviderConfig } from "@flowgraph/spec";
-import { createClaudeProvider, type ClaudePermissionMode } from "./provider.js";
+import { createClaudeProvider, type ClaudePermissionMode, type ClaudeThinkingDefaults } from "./provider.js";
 
 const DEFAULT_API_KEY_ENV = "ANTHROPIC_API_KEY";
 
@@ -12,6 +12,14 @@ function readEnvKey(name: string): string | undefined {
   const raw = currentEnvironment()[name];
   if (raw === undefined || raw === "") return undefined;
   return raw.trim();
+}
+
+function pickThinkingDefaults(t: NonNullable<ClaudeProviderConfig["thinking"]>): ClaudeThinkingDefaults {
+  return {
+    ...(t.mode !== undefined ? { mode: t.mode } : {}),
+    ...(t.budgetTokens !== undefined ? { budgetTokens: t.budgetTokens } : {}),
+    ...(t.effort !== undefined ? { effort: t.effort } : {}),
+  };
 }
 
 export interface ClaudeProviderFromConfigOptions {
@@ -44,7 +52,8 @@ export async function createClaudeProviderFromConfig(
     apiKeyEnv,
     ...(cfg.model ? { model: cfg.model } : {}),
     ...(cfg.permissionMode ? { permissionMode: cfg.permissionMode as ClaudePermissionMode } : {}),
-    ...(cfg.thinking?.budgetTokens !== undefined ? { thinking: { budgetTokens: cfg.thinking.budgetTokens } } : {}),
+    // Field by field, so nothing but the typed thinking defaults gets through.
+    ...(cfg.thinking ? { thinking: pickThinkingDefaults(cfg.thinking) } : {}),
     // Explicit allowlist: the options bag never reaches the adapter or the SDK
     // wholesale, so it cannot override apiKey, permissionMode or the like.
     ...(cfg.options?.models ? { models: cfg.options.models } : {}),

@@ -236,13 +236,22 @@ Auth: `ANTHROPIC_API_KEY` (env/secret, or `apiKeyEnv` override). Requirements do
 
 The Agent SDK has no `apiKey` option: Claude Code reads its key from the environment it is started with. When the adapter has a key (from `apiKeyEnv`, the default `ANTHROPIC_API_KEY` read by the factory, or `apiKey` passed to `createClaudeProvider`), it starts Claude Code with the host environment plus `ANTHROPIC_API_KEY` set to that key, and without `ANTHROPIC_AUTH_TOKEN` or `CLAUDE_CODE_OAUTH_TOKEN`, which Claude Code would otherwise prefer or fall back to. The host's own `process.env` is not changed. A programmatic `createClaudeProvider({ apiKeyEnv })` reads that variable at run time. With no key at all, the SDK's own environment handling is left alone.
 
-**Thinking.** `with.thinking.budgetTokens` (or the provider-level `thinking.budgetTokens` default) becomes the SDK's `maxThinkingTokens`; `0` turns extended thinking off. Unset leaves the SDK default. The pinned SDK (0.1.x) has no `effort` level or `thinking` object; those need an SDK upgrade, so they are not accepted yet. Some newer models treat a thinking budget as on or off rather than as a cap. `modelParams` is a Cursor field and fails validation here.
+**Thinking.** `with.thinking` (or the provider-level `thinking` default) maps onto the SDK's `thinking` and `effort` options. The deprecated `maxThinkingTokens` is never sent.
+
+| `with.thinking` | SDK option |
+| --- | --- |
+| `mode: adaptive` | `thinking: { type: "adaptive" }`: the model decides when and how much to think |
+| `mode: disabled`, or `budgetTokens: 0` | `thinking: { type: "disabled" }` |
+| `budgetTokens: N` (with or without `mode: enabled`) | `thinking: { type: "enabled", budgetTokens: N }` |
+| `effort: low \| medium \| high \| xhigh \| max` | `effort` |
+
+`mode: enabled` needs a `budgetTokens` above 0, and `adaptive` or `disabled` with a `budgetTokens` fails validation. A node that sets `mode` or `budgetTokens` replaces both provider defaults as a pair, so a node budget never mixes with a provider-level `adaptive`. `effort` is overridden on its own and works with any mode. Unset leaves the model's default. Which modes and effort levels a model accepts is up to the model: adaptive thinking needs a model that supports it, and newer models may treat a budget as on or off. `modelParams` is a Cursor field and fails validation here.
 
 ```yaml
 providers:
   claude:
     kind: claude
-    thinking: { budgetTokens: 4000 }   # default for this provider's nodes
+    thinking: { mode: adaptive, effort: medium }   # default for this provider's nodes
 
 nodes:
   - id: plan
@@ -250,7 +259,21 @@ nodes:
     provider: claude
     with:
       prompt: "Plan the migration"
-      thinking: { budgetTokens: 16000 } # this node only
+      thinking: { effort: high }                    # this node only; mode stays adaptive
+  - id: summarize
+    type: agent
+    provider: claude
+    with:
+      prompt: "Summarize the plan"
+      thinking: { mode: disabled, effort: low }
+```
+
+**Settings isolation.** Claude Code runs with `settingSources: []`, so `~/.claude/settings.json`, project `.claude/` settings, their hooks, `env` and `apiKeyHelper`, and `CLAUDE.md` are not loaded. Since SDK 0.3 an omitted `settingSources` loads all of them; the adapter pins the empty list to keep the 0.1.x behavior.
+
+**SDK requirements.** `@flowgraph/provider-claude` needs `@anthropic-ai/claude-agent-sdk` `^0.3.337` and `zod` 4 as peers. The SDK itself has peer dependencies on `@anthropic-ai/sdk` and `@modelcontextprotocol/sdk`, and installs Claude Code as a native binary from a platform package (`@anthropic-ai/claude-agent-sdk-<os>-<arch>`), so do not skip optional dependencies when installing.
+
+```bash
+pnpm add @flowgraph/provider-claude @anthropic-ai/claude-agent-sdk @anthropic-ai/sdk @modelcontextprotocol/sdk zod@^4
 ```
 
 **`options`.** Only `options.models` (the model ids `flowgraph validate` accepts) is read. Every other setting is a typed field, and the bag is never forwarded to the SDK, so keys such as `apiKey` or `permissionMode` in `options` fail validation instead of overriding the typed fields.
@@ -406,7 +429,7 @@ The compiler validates `options` against the plugin's `optionsSchema` / `validat
 | LangChain / Google | `@flowgraph/core` (built-in) + `@langchain/google-genai` | `GOOGLE_API_KEY` | `vendor: google` |
 | LangChain / Ollama | `@flowgraph/core` (built-in) + `@langchain/ollama` | _(none)_ | `baseUrl: http://localhost:11434` |
 | LangChain / Bedrock | `@flowgraph/core` (built-in) + `@langchain/aws` | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN`, or `AWS_PROFILE` | `vendor: bedrock`, `region`, inference-profile `model` ID |
-| Claude Agent SDK | `@flowgraph/provider-claude` | `ANTHROPIC_API_KEY` | `apiKeyEnv`, `permissionMode`, `cwd`, `thinking` in `providers.claude` |
+| Claude Agent SDK | `@flowgraph/provider-claude` | `ANTHROPIC_API_KEY` | `apiKeyEnv`, `permissionMode`, `cwd`, `thinking` (`mode`, `budgetTokens`, `effort`) in `providers.claude` |
 | Cursor SDK | `@flowgraph/provider-cursor` | `CURSOR_API_KEY` | `apiKeyEnv`, `runtime: local\|cloud`, `thinking`, `outputRepairs` |
 
 MCP OAuth tokens (`.flowgraph/mcp-oauth/`) and LLM API keys are independent. For MCP setup, OAuth flows, and CI patterns, see [15 — MCP operations](./15-mcp-operations.md).

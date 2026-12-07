@@ -5,6 +5,7 @@ export type {
   ClaudeSdkDeps,
   ClaudeBuiltinTool,
   ClaudePermissionMode,
+  ClaudeThinkingDefaults,
 } from "./provider.js";
 export { createClaudeProviderFromConfig } from "./factory.js";
 export type { ClaudeProviderFromConfigOptions } from "./factory.js";

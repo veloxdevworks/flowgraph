@@ -36,7 +36,7 @@ export function offlineProviderValidations(spec: GraphSpec): ProviderValidation[
   for (const [name, cfg] of Object.entries(spec.providers ?? {})) {
     // The SDK adapters live in their own packages; offline, only the
     // with.thinking fields they map are known (see their capabilities).
-    if (cfg?.kind === "claude") out.set(name, { name, capabilities: { thinking: ["budgetTokens"] } });
+    if (cfg?.kind === "claude") out.set(name, { name, capabilities: { thinking: ["mode", "budgetTokens", "effort"] } });
     if (cfg?.kind === "cursor") out.set(name, { name, capabilities: { thinking: ["modelParams"] } });
     if (cfg?.kind !== "langchain") continue;
     out.set(name, {

@@ -12,7 +12,7 @@ export ANTHROPIC_API_KEY=...
 Install the Claude provider and SDK if not already present:
 
 ```bash
-pnpm add @flowgraph/provider-claude @anthropic-ai/claude-agent-sdk
+pnpm add @flowgraph/provider-claude @anthropic-ai/claude-agent-sdk @anthropic-ai/sdk @modelcontextprotocol/sdk zod@^4
 ```
 
 ## Run
