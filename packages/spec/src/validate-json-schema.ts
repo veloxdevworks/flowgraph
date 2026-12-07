@@ -296,12 +296,21 @@ export type ContractSchemaProblemOptions = {
   templates?: boolean;
 };
 
-/** Why `schema` is not a valid contract schema, or `undefined` when it is. */
+/**
+ * Why `schema` is not a valid contract schema, or `undefined` when it is.
+ *
+ * Where the host forbids runtime code generation ({@link contractValidationAvailable} is
+ * false, for example a webview whose Content-Security-Policy omits `unsafe-eval`), Ajv
+ * cannot compile anything. A failed compile there says nothing about the schema, so this
+ * returns `undefined` and leaves the check to the engine host that can compile
+ * (`loadGraph` / `validateSpec` in Node).
+ */
 export function contractSchemaProblem(
   schema: unknown,
   opts: ContractSchemaProblemOptions = {},
 ): string | undefined {
   if (!isObj(schema)) return "schema must be an object";
+  if (!contractValidationAvailable()) return undefined;
   try {
     compileContractSchema(opts.templates ? (checkableSchema(schema) as Json) : schema);
     return undefined;
