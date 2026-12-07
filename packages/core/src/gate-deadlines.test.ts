@@ -204,6 +204,25 @@ describe("hitl timeout and remind", () => {
     expect(sweep.result?.state.answer).toMatchObject({ timedOut: true });
   });
 
+  it("validates an answer that carries timedOut next to real fields instead of treating it as an expiry", async () => {
+    const spec = graph({
+      mode: "form",
+      message: "Intake",
+      schema: { type: "object", required: ["title"], properties: { title: { type: "string" } } },
+      timeout: "1h",
+    });
+    const compiled = await compileGraph(spec, { checkpointer: new MemorySaver() });
+    await compiled.run({ threadId: "mixed", onInterrupt: "fail" });
+    const seen = collect(["interrupt.expired"]);
+    const bad = await compiled.resume({ threadId: "mixed", resume: { title: 7, timedOut: true }, sinks: [seen.sink] });
+    expect(bad.status).toBe("interrupted");
+    expect(bad.interrupts![0]!.validationError).toBeDefined();
+    const good = await compiled.resume({ threadId: "mixed", resume: { title: "x", timedOut: true }, sinks: [seen.sink] });
+    expect(good.status).toBe("completed");
+    expect(good.state.answer).toMatchObject({ title: "x" });
+    expect(seen.events).toHaveLength(0);
+  });
+
   it("treats { timedOut: true } as an ordinary answer on a gate without timeout", async () => {
     const compiled = await compileGraph(graph({ mode: "question", message: "Why?" }), { checkpointer: new MemorySaver() });
     await compiled.run({ threadId: "plain", onInterrupt: "fail" });

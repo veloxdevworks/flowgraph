@@ -44,19 +44,18 @@ export function gateDeadlineData(
 }
 
 /**
- * True when a resume value is the engine's timeout answer (`{ timedOut: true }`)
- * for a gate that has a deadline. A gate without `timeout` treats it as an
+ * True when a resume value is exactly the engine's timeout answer (`"timedOut"` or
+ * `{ timedOut: true }` with no other keys) for a gate that has a deadline. A gate without `timeout` treats it as an
  * ordinary answer.
  */
 export function isGateTimeout(resume: unknown, hasDeadline: boolean): boolean {
   if (!hasDeadline) return false;
   if (resume === "timedOut") return true;
-  return (
-    resume !== null &&
-    typeof resume === "object" &&
-    !Array.isArray(resume) &&
-    (resume as { timedOut?: unknown }).timedOut === true
-  );
+  // Only the exact timeout answer counts. An answer that also carries other keys
+  // (a form, review or workshop resume) is a real answer and gets validated.
+  if (resume === null || typeof resume !== "object" || Array.isArray(resume)) return false;
+  const keys = Object.keys(resume);
+  return keys.length === 1 && keys[0] === "timedOut" && (resume as { timedOut?: unknown }).timedOut === true;
 }
 
 /**
