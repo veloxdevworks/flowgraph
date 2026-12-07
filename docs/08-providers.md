@@ -248,6 +248,16 @@ Wraps `@cursor/sdk` (`Agent.create`/`prompt`/`stream`). Maps the same `AgentRequ
 
 Local runs always set `local.trust: true` (same idea as Cursor CLI `--trust`): flowgraph has already chosen the workspace, and there is no TTY to answer a trust prompt. That is not `--force` / `--yolo` (auto-allow shell).
 
+**Structured output (`with.schema`).** The Cursor SDK has no output-schema option, so the adapter reports `structuredOutput: false`. It adds the schema to the agent instructions, parses JSON out of the final reply, and checks it with the same draft-07 validator the agent node uses. When the reply does not match, the adapter sends a follow-up turn on the same Cursor agent with the validation errors and the schema, and checks the new reply. It does this at most `outputRepairs` times (0–2, default 2), and each repair is another billed Cursor run that is counted in the node's usage. Each repair emits an `agent.step` event with `type: "output.repair"`, the attempt number and the errors. If the last reply still does not match, the node fails with `AGENT_OUTPUT_INVALID`. An invalid schema fails at once with `AGENT_SCHEMA_INVALID` and is never repaired. The adapter caches only the final result for replay, so a resumed node does not repeat repairs.
+
+```yaml
+providers:
+  cursor:
+    kind: cursor
+    options:
+      outputRepairs: 1   # 0 turns repair off
+```
+
 **Governance note:** Custom tools (skills/nodes/functions) route through flowgraph `checkToolCall`/`reportToolResult`. Native Cursor builtin tools do not support per-call `canUseTool`; `validate()` warns when combining `tools.builtin` with `permission: ask` or `agent:beforeToolCall` hooks — use `provider: claude` or `@flowgraph/tools-fs` for fine-grained file-tool gating.
 
 ```yaml
@@ -373,7 +383,7 @@ Adapters may report `costUSD`; media providers may also supply pre-call estimate
 
 ## 10. Agent completion and retries
 
-`with.schema` validates the final output against JSON Schema draft-07, including nested objects, arrays, required fields, enums, formats, and additional-property restrictions. Validation does not coerce data or remove fields. Invalid schemas/outputs fail with `AGENT_SCHEMA_INVALID`/`AGENT_OUTPUT_INVALID`. LangChain uses native structured output when supported. With tools, a constrained finalization call follows the tool loop; this can add one model call. Otherwise the final text must parse as valid JSON matching the schema. Vendor/model API restrictions still apply; OpenAI models that require the Responses API can set `options.useResponsesApi: true`.
+`with.schema` validates the final output against JSON Schema draft-07, including nested objects, arrays, required fields, enums, formats, and additional-property restrictions. Validation does not coerce data or remove fields. Invalid schemas/outputs fail with `AGENT_SCHEMA_INVALID`/`AGENT_OUTPUT_INVALID`. LangChain uses native structured output when supported. With tools, a constrained finalization call follows the tool loop; this can add one model call. Otherwise the final text must parse as valid JSON matching the schema. The Cursor adapter, which has no native structured output, spends up to two follow-up turns showing the model the validation errors before the node fails (see [section 4](#4-adapter-cursor-flowgraphprovider-cursor)). Vendor/model API restrictions still apply; OpenAI models that require the Responses API can set `options.useResponsesApi: true`.
 
 Tools are explicit. To offer issue reporting, add `tools: [{ function: report_issue }]`; it is no longer injected into every call. Recoverable tool-handler exceptions become `{ isError: true, error: { code, message } }` tool results, allowing the model to recover. Permission denial, interrupts, replay mismatches, cancellation, and non-retryable runtime failures still propagate. MCP `isError` fails deterministic nodes and becomes a recoverable tool failure inside an agent.
 

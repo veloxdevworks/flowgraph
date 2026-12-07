@@ -303,6 +303,7 @@ export {
 } from "./providers/index.js";
 export { effectiveModel, modelRequest } from "./providers/model-choice.js";
 export type { ModelSource } from "./providers/model-choice.js";
+export { agentOutputProblem, validateAgentOutput } from "./runtime/agent-output.js";
 export type {
   ProviderAdapter,
   ProviderPlugin,

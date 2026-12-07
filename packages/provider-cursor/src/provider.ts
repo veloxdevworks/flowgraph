@@ -11,7 +11,7 @@ import type {
   TokenUsage,
   ToolSpec,
 } from "@flowgraph/core";
-import { effectiveModel } from "@flowgraph/core";
+import { agentOutputProblem, effectiveModel } from "@flowgraph/core";
 
 export type CursorRuntime = "local" | "cloud";
 
@@ -37,6 +37,32 @@ export interface CursorProviderOptions {
   cwd?: string;
   models?: string[];
   agentFactory?: CursorAgentFactory;
+  /**
+   * Follow-up turns allowed when `with.schema` output does not validate
+   * (0–2, default 2). Each repair is another billed Cursor run.
+   */
+  outputRepairs?: number;
+}
+
+/** Most follow-up turns spent repairing schema output. */
+export const MAX_OUTPUT_REPAIRS = 2;
+
+function repairBudget(value: number | undefined): number {
+  if (value === undefined) return MAX_OUTPUT_REPAIRS;
+  if (!Number.isInteger(value) || value < 0 || value > MAX_OUTPUT_REPAIRS) {
+    throw new Error(`Cursor provider outputRepairs must be an integer from 0 to ${MAX_OUTPUT_REPAIRS}; got ${String(value)}`);
+  }
+  return value;
+}
+
+/** The follow-up turn that shows the model why its last reply was rejected. */
+export function repairPrompt(errors: string, schema: Record<string, unknown>): string {
+  return [
+    "Your last reply did not match the required JSON schema.",
+    `Validation errors: ${errors}`,
+    "Reply again with only the corrected JSON value, no prose and no code fence. The schema is:",
+    JSON.stringify(schema),
+  ].join("\n");
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -197,58 +223,84 @@ export function createCursorProvider(options: CursorProviderOptions = {}): Provi
       }
 
       const steps: AgentStep[] = [];
-      let finalText = "";
       let stopReason: AgentResult["stopReason"] = "done";
+      const send = Object.keys(sendOptions).length ? sendOptions : undefined;
 
-      await using agent = await agentFactory(agentOptions);
-      const run = await agent.send(req.prompt, Object.keys(sendOptions).length ? sendOptions : undefined);
-
-      for await (const event of run.stream()) {
-        if (!isRecord(event)) continue;
-        const type = event["type"];
-        if (type === "assistant") {
-          ctx.emit("step", event);
-          const message = event["message"];
-          if (isRecord(message) && Array.isArray(message["content"])) {
-            for (const block of message["content"]) {
-              if (isRecord(block) && block["type"] === "text" && typeof block["text"] === "string") {
-                finalText += block["text"];
-                ctx.emit("token", { text: block["text"] });
-              }
-              if (isRecord(block) && block["type"] === "tool_call") {
-                const toolName = typeof block["name"] === "string" ? block["name"] : "tool";
-                steps.push({ type: "tool_call", tool: toolName, args: block["input"] });
-                ctx.emit("tool.call", { tool: toolName, args: block["input"] });
+      /** One Cursor run on this agent: stream its events, return the final text. */
+      const runTurn = async (agent: CursorAgentHandle, message: string): Promise<string> => {
+        let text = "";
+        const run = await agent.send(message, send);
+        for await (const event of run.stream()) {
+          if (!isRecord(event)) continue;
+          const type = event["type"];
+          if (type === "assistant") {
+            ctx.emit("step", event);
+            const msg = event["message"];
+            if (isRecord(msg) && Array.isArray(msg["content"])) {
+              for (const block of msg["content"]) {
+                if (isRecord(block) && block["type"] === "text" && typeof block["text"] === "string") {
+                  text += block["text"];
+                  ctx.emit("token", { text: block["text"] });
+                }
+                if (isRecord(block) && block["type"] === "tool_call") {
+                  const toolName = typeof block["name"] === "string" ? block["name"] : "tool";
+                  steps.push({ type: "tool_call", tool: toolName, args: block["input"] });
+                  ctx.emit("tool.call", { tool: toolName, args: block["input"] });
+                }
               }
             }
+          } else if (type === "tool_result") {
+            const toolName = typeof event["name"] === "string" ? event["name"] : "tool";
+            steps.push({ type: "tool_result", tool: toolName, result: event["result"] });
+            ctx.emit("tool.result", { tool: toolName, result: event["result"] });
           }
-        } else if (type === "tool_result") {
-          const toolName = typeof event["name"] === "string" ? event["name"] : "tool";
-          steps.push({ type: "tool_result", tool: toolName, result: event["result"] });
-          ctx.emit("tool.result", { tool: toolName, result: event["result"] });
         }
-      }
-
-      const result = await run.wait();
-      if (result.status === "error") {
-        stopReason = "error";
-        throw new Error(`Cursor agent run failed (${result.id ?? "unknown"})`);
-      }
-      if (result.result) finalText = result.result;
-
-      const usage: TokenUsage = {
-        inputTokens: Math.ceil(req.prompt.length / 4),
-        outputTokens: Math.ceil(finalText.length / 4),
-        totalTokens: Math.ceil((req.prompt.length + finalText.length) / 4),
+        const result = await run.wait();
+        if (result.status === "error") {
+          stopReason = "error";
+          throw new Error(`Cursor agent run failed (${result.id ?? "unknown"})`);
+        }
+        return result.result ? result.result : text;
       };
-      ctx.emit("usage", usage);
+
+      const usage: TokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+      const addUsage = (sent: string, received: string) => {
+        // The Cursor SDK reports no token counts; estimate from characters.
+        const input = Math.ceil(sent.length / 4);
+        const out = Math.ceil(received.length / 4);
+        usage.inputTokens! += input;
+        usage.outputTokens! += out;
+        usage.totalTokens! += Math.ceil((sent.length + received.length) / 4);
+      };
 
       let output: unknown;
-      if (req.schema) {
-        output = tryParseJson(finalText) ?? { text: finalText };
-      } else {
-        output = { text: finalText };
+      {
+        await using agent = await agentFactory(agentOptions);
+        let finalText = await runTurn(agent, req.prompt);
+        addUsage(req.prompt, finalText);
+
+        if (req.schema) {
+          // Cursor has no native structured output. Parse the reply, check it
+          // with the engine's validator, and spend a bounded number of
+          // follow-up turns showing the model what was wrong. An invalid
+          // schema throws AGENT_SCHEMA_INVALID here and is never repaired.
+          const repairs = repairBudget(options.outputRepairs);
+          output = tryParseJson(finalText) ?? { text: finalText };
+          let problem = agentOutputProblem(output, req.schema, `agent node "${ctx.node.nodeId}" schema`);
+          for (let attempt = 1; problem && attempt <= repairs; attempt++) {
+            ctx.emit("step", { type: "output.repair", attempt, maxAttempts: repairs, errors: problem });
+            const message = repairPrompt(problem, req.schema);
+            finalText = await runTurn(agent, message);
+            addUsage(message, finalText);
+            output = tryParseJson(finalText) ?? { text: finalText };
+            problem = agentOutputProblem(output, req.schema, `agent node "${ctx.node.nodeId}" schema`);
+          }
+          // Still invalid: return it; the agent node fails with AGENT_OUTPUT_INVALID.
+        } else {
+          output = { text: finalText };
+        }
       }
+      ctx.emit("usage", usage);
 
       const agentResult = { output, steps, usage, stopReason };
       await ctx.replay?.set("provider:result", agentResult);
