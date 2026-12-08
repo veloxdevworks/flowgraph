@@ -87,6 +87,7 @@ import {
 import { createPluginProvider, providerConfigDiagnostics, type ProviderAdapter, type ProviderPlugin } from "./providers/index.js";
 import { hostSupportDiagnostics } from "./runtime/host-support.js";
 import { GRAPH_PROVIDERS, type GraphProviders } from "./providers/registry.js";
+import { isSameProvider } from "./providers/identity.js";
 import { ReplayStore, RUN_SCOPE_KEY, replayNodeKey, replayStoreFromInterrupts, runScopeOf, runSignalOf, type RunScope } from "./providers/replay-cache.js";
 import { collectMapResults, mapSyntheticIds, planMapDependencies, readyMapItems, runMapItem, type MapPlan, type MapTask } from "./nodes/map.js";
 import type { ToolWiring } from "./providers/tools.js";
@@ -1715,6 +1716,9 @@ async function assembleCompiledLangGraph(
   for (const p of opts.providers ?? []) allCompileProviders.set(p.name, p);
   for (const p of imported.providers) {
     const existing = allCompileProviders.get(p.name);
+    // A host may register a wrapper (call recording, metrics) of the provider the graph imports:
+    // that is the same provider, so keep the host's wrapper instead of refusing the graph.
+    if (existing !== undefined && existing !== p && isSameProvider(existing, p)) continue;
     if (existing !== undefined && existing !== p) {
       const existingSource = compileProviderSources.get(p.name);
       const target = existingSource

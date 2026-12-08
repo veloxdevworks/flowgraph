@@ -333,6 +333,7 @@ export {
   reportToolResult,
   requireToolApproval,
 } from "./providers/index.js";
+export { PROVIDER_WRAPS, markProviderWrapper, unwrapProvider, isSameProvider } from "./providers/identity.js";
 export { effectiveModel, modelRequest } from "./providers/model-choice.js";
 export type { ModelSource } from "./providers/model-choice.js";
 export { agentOutputProblem, validateAgentOutput } from "./runtime/agent-output.js";
