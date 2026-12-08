@@ -1939,6 +1939,12 @@ function graphStructure(spec: GraphSpec, prefix: string, out: Diagnostic[], lint
   for (const node of nodes) {
     const routeTargets = declaredRouteTargets(spec, node.id, byId);
     for (const t of routeTargets) allTargets.add(t);
+    // A node reached only through another node's `on.error: route:` (or a routing
+    // `node:error` hook) has an inbound path too.
+    for (const t of nodeRouteTargets(spec, node.id, byId)) if (t !== node.id) allTargets.add(t);
+    const inner = node.type === "map" && isRecord(node.with) && isRecord(node.with["node"]) ? node.with["node"] : undefined;
+    const innerError = inner && isRecord(inner["on"]) ? inner["on"]["error"] : undefined;
+    if (typeof innerError === "string" && innerError.startsWith("route:")) allTargets.add(innerError.slice(6));
     if (routeTargets.includes("START")) {
       push({ severity: "error", code: "ROUTE_TO_START", path: `nodes.${node.id}.with.routes`, message: `${node.type === "hitl" ? "Hitl" : "Router"} "${node.id}" has a route to "START". Route to the first node instead.` });
     }

@@ -49,7 +49,9 @@ import {
 import {
   appendRunIssue,
   dedupeIssues,
+  errorRoutedIssue,
   issueDedupeKey,
+  lastErrorOf,
   readRunIssues,
   runIssuesKey,
   stampIssue,
@@ -497,6 +499,18 @@ interface AssembledGraph {
   warnings: Diagnostic[];
   stateChannelKeys: string[];
   compileRegistry: NodeRegistry;
+}
+
+/**
+ * Whether a node's own `on.error` catches a `fail` raised inside it. Only a
+ * `subgraph` node with an explicit `on.error: route:<node>` does: the parent
+ * names where the child's failure goes. `continue`, hooks and retries never
+ * turn an intentional failure into success, and a `fail` reached any other way
+ * (the node itself, a node called as a tool) still ends the run.
+ */
+export function catchesChildFailure(node: { type: string; on?: { error?: string | undefined } | undefined }): boolean {
+  const policy = node.on?.error;
+  return node.type === "subgraph" && typeof policy === "string" && policy.startsWith("route:");
 }
 
 /** A compile warning as a run issue, so run results report it with the run's own issues. */
@@ -1962,6 +1976,16 @@ async function assembleCompiledLangGraph(
     const routeEnds = [...new Set([...collectRouteEnds(nodeSpec), ...nodeRouteTargets(spec, nodeSpec.id, routeNodes), ...nodeToolTargets(spec, nodeSpec.id), ...recovery].map(target => target === "END" ? END : target))];
     const addNodeOpts = routeEnds.length > 0 ? { ends: routeEnds } : undefined;
 
+    // `on.error: route:` (or a routing `node:error` hook) records what failed, so
+    // the node it routes to can read it as `{{ lastError }}` and in `issues`.
+    const recordRoutedError = (err: unknown, to: string, lgConfig: LangGraphRunnableConfig | undefined, runMeta: RunMeta): RunIssue => {
+      const info = errorInfo(err, "NODE_ERROR");
+      const issue = errorRoutedIssue(nodeSpec.id, nodeSpec.type, info, to);
+      events.emit("run.issue", issue, scope);
+      try { appendRunIssue(runScopeOf(lgConfig)?.replayWorkspace ?? (!embedded ? runScopeOf(lgConfig)?.workspace : undefined) ?? graphWorkspace, runIssuesKey(runMeta), issue); } catch { /* the issue is also checkpointed */ }
+      return issue;
+    };
+
     const executeNode = async (state: Record<string, unknown>, lgConfig?: LangGraphRunnableConfig) => {
       const runMeta = (runScopeOf(lgConfig)?.meta ?? baseCtx.meta ?? { runId, graph: spec.metadata.name, startedAt: "" }) as RunMeta;
 
@@ -1972,12 +1996,13 @@ async function assembleCompiledLangGraph(
         lgInterrupt({ reason: "paused", __flowgraphPause: true, ...(data !== undefined ? { data } : {}) });
       }
 
+      const lastError = lastErrorOf(state[ISSUES_CHANNEL] as RunIssue[] | undefined);
       const renderedInput = nsRecord["input"] !== undefined
-        ? renderDeep(nsRecord["input"], { state, config: baseCtx.config, run: runMeta })
+        ? renderDeep(nsRecord["input"], { state, config: baseCtx.config, run: runMeta, lastError })
         : {};
       // `when` guard — same scope and brace rule as branch edges and router rules
       if (nodeSpec.when) {
-        const guardScope = { state, input: renderedInput, config: baseCtx.config ?? {}, run: runMeta };
+        const guardScope = { state, input: renderedInput, config: baseCtx.config ?? {}, run: runMeta, lastError };
         if (!evalGuard(guardExpression(nodeSpec.when), guardScope)) {
           events.emit("node.skipped", { nodeId: nodeSpec.id }, scope);
           return {};
@@ -2052,7 +2077,9 @@ async function assembleCompiledLangGraph(
       } catch (err) {
         if (isInterruptLike(err)) throw err; // let LangGraph handle the suspend
         const terminal = flowFailure(err);
-        if (terminal) {
+        // A `fail` ends the run, except that a subgraph node with `on.error: route:`
+        // sends its child's `fail` to that route.
+        if (terminal && !catchesChildFailure(nodeSpec)) {
           events.emit("node.error", { nodeId: nodeSpec.id, error: terminal.reason, code: terminal.code }, scope);
           throw terminal;
         }
@@ -2062,7 +2089,7 @@ async function assembleCompiledLangGraph(
         }
 
         // node:error — fail, continue, route, or retry
-        if (hooks.has("node:error")) {
+        if (!terminal && hooks.has("node:error")) {
           const error = err instanceof Error ? err : new Error(String(err));
           const r = await hooks.run("node:error", { state, run: runMeta, payload: { nodeId: nodeSpec.id, nodeType: nodeSpec.type, error } });
           const c = r.control;
@@ -2078,6 +2105,7 @@ async function assembleCompiledLangGraph(
                 severity: "warning",
                 message: `node "${nodeSpec.id}" error was swallowed: ${error.message}`,
                 impact: "The node did not produce its expected result; downstream steps may be incomplete.",
+                detail: { code: errorInfo(error, "NODE_ERROR").code, error: errorInfo(error, "NODE_ERROR").message },
                 nodeId: nodeSpec.id,
                 nodeType: nodeSpec.type,
               },
@@ -2093,7 +2121,8 @@ async function assembleCompiledLangGraph(
           }
           if (c?.kind === "route") {
             events.emit("node.error", { nodeId: nodeSpec.id, ...errorInfo(error,"NODE_ERROR"), routed: c.to }, scope);
-            return new Command({ goto: c.to }) as unknown as Record<string, unknown>;
+            const routed = recordRoutedError(error, c.to, lgConfig, runMeta);
+            return new Command({ goto: c.to, update: { [ISSUES_CHANNEL]: [routed] } }) as unknown as Record<string, unknown>;
           }
           if (c?.kind === "retry") {
             events.emit("node.retry", { nodeId: nodeSpec.id, reason: "hook" }, scope);
@@ -2110,7 +2139,8 @@ async function assembleCompiledLangGraph(
         const policy = nodeSpec.on?.error;
         if (policy === "continue") {
           events.emit("node.error", { nodeId: nodeSpec.id, ...errorInfo(err,"NODE_ERROR"), swallowed: true, policy }, scope);
-          const issue = stampIssue({ code: "ERROR_SWALLOWED", severity: "warning", message: `node "${nodeSpec.id}" continued after an error: ${String(err)}`, impact: "The node produced no result; subsequent nodes and sibling branches continue." }, { nodeId: nodeSpec.id, nodeType: nodeSpec.type });
+          const info = errorInfo(err, "NODE_ERROR");
+          const issue = stampIssue({ code: "ERROR_SWALLOWED", severity: "warning", message: `node "${nodeSpec.id}" continued after an error: ${info.message}`, impact: "The node produced no result; subsequent nodes and sibling branches continue.", detail: { code: info.code, error: info.message } }, { nodeId: nodeSpec.id, nodeType: nodeSpec.type });
           events.emit("run.issue", issue, scope);
           try { appendRunIssue(runScopeOf(lgConfig)?.replayWorkspace ?? (!embedded ? runScopeOf(lgConfig)?.workspace : undefined) ?? graphWorkspace, runIssuesKey(runMeta), issue); } catch { /* the issue is also checkpointed */ }
           return { [ISSUES_CHANNEL]: [issue] };
@@ -2118,7 +2148,8 @@ async function assembleCompiledLangGraph(
         if (policy?.startsWith("route:")) {
           const to = policy.slice(6);
           events.emit("node.error", { nodeId: nodeSpec.id, ...errorInfo(err,"NODE_ERROR"), routed: to }, scope);
-          return new Command({ goto: to === "END" ? END : to }) as unknown as Record<string, unknown>;
+          const routed = recordRoutedError(err, to, lgConfig, runMeta);
+          return new Command({ goto: to === "END" ? END : to, update: { [ISSUES_CHANNEL]: [routed] } }) as unknown as Record<string, unknown>;
         }
         events.emit("node.error", { nodeId: nodeSpec.id, ...errorInfo(err,"NODE_ERROR") }, scope);
         throw err;
@@ -2151,7 +2182,7 @@ async function assembleCompiledLangGraph(
       _input: toolArgs,
       render(template: string, extra: Record<string, unknown> = {}) {
         const issues = (state[ISSUES_CHANNEL] as RunIssue[] | undefined) ?? [];
-        return renderDeep(template, { state, input: toolArgs, config: ctx.config, run: ctx.meta, issues, ...extra });
+        return renderDeep(template, { state, input: toolArgs, config: ctx.config, run: ctx.meta, issues, lastError: lastErrorOf(issues), ...extra });
       },
       issue(input: IssueInput) {
         const targetType = spec.nodes.find((n) => n.id === id)?.type;
@@ -3039,7 +3070,7 @@ function buildNodeCtx(
   // top graph's run and thread (from the run scope in the invoke config).
   const runScope = runScopeOf(lgConfig);
   const meta = (runScope?.meta ?? base.meta) as RunMeta | undefined;
-  const scope = { state, config: base.config ?? {}, run: meta ?? {} };
+  const scope = { state, config: base.config ?? {}, run: meta ?? {}, lastError: lastErrorOf(state[ISSUES_CHANNEL] as RunIssue[] | undefined) };
   // Rendered `input` and node:before replacements alike lose `__` keys.
   const _input = withoutReservedKeys(
     inputOverride
@@ -3094,6 +3125,7 @@ function buildNodeCtx(
         config: base.config,
         run: meta,
         issues,
+        lastError: lastErrorOf(existingIssues),
         ...extra,
       });
     },
@@ -3395,18 +3427,24 @@ function addCheckpointedMap(
   const recover = async (err: unknown, state: Record<string, unknown>, itemId = mapId, lgConfig?: LangGraphRunnableConfig) => {
     if (isInterruptLike(err) || ctx.baseCtx.signal?.aborted) throw err;
     const terminal = flowFailure(err);
-    if (terminal) throw terminal;
+    // A `fail` inside an item's subgraph reaches an `on.error: route:` like any item error;
+    // a `fail` node as the map body, or `continue`, still ends the run.
+    if (terminal && (itemId === mapId || !catchesChildFailure({ type: innerType, on: { error: (config.node as { on?: { error?: string } }).on?.error ?? nodeSpec.on?.error } }))) throw terminal;
     if (isRoutingFailure(err)) throw err;
     const error = err instanceof Error ? err : new Error(String(err));
     const meta = (runScopeOf(lgConfig)?.meta ?? ctx.baseCtx.meta) as RunMeta;
-    const hook = await ctx.hooks.run("node:error", { state, run: meta, payload: { nodeId: mapId, nodeType: "map", error } });
+    // Hooks cannot swallow a child's `fail`; only the declared route takes it.
+    const hook = terminal ? undefined : await ctx.hooks.run("node:error", { state, run: meta, payload: { nodeId: mapId, nodeType: "map", error } });
     const innerPolicy = itemId === mapId ? undefined : (config.node as { on?: { error?: string } }).on?.error;
-    const control = hook.control;
+    const control = hook?.control;
     const directed = control?.kind === "route" ? `route:${control.to}` : control?.kind === "continue" || control?.kind === "veto" ? "continue" : control?.kind === "fail" ? "fail" : undefined;
     const policy = directed ?? innerPolicy ?? nodeSpec.on?.error;
     ctx.events.emit("node.error", { nodeId: itemId, ...errorInfo(error,"NODE_ERROR"), ...(policy && policy !== "fail" && policy !== "ignore" ? { swallowed: true, policy } : {}) }, { nodeId: itemId, nodeType: itemId === mapId ? "map" : innerType });
     if (!policy || policy === "fail" || policy === "ignore" || (policy !== "continue" && !policy.startsWith("route:"))) throw err;
-    const issue = stampIssue({ code: "ERROR_SWALLOWED", severity: "warning", message: `map item/node "${itemId}" failed: ${error.message}`, impact: "Failed items have no collected value; admitted siblings finish before recovery." }, { nodeId: itemId, nodeType: innerType });
+    const info = errorInfo(error, "NODE_ERROR");
+    const issue = policy.startsWith("route:")
+      ? errorRoutedIssue(itemId, itemId === mapId ? "map" : innerType, info, policy.slice(6))
+      : stampIssue({ code: "ERROR_SWALLOWED", severity: "warning", message: `map item/node "${itemId}" failed: ${error.message}`, impact: "Failed items have no collected value; admitted siblings finish before recovery.", detail: { code: info.code, error: info.message } }, { nodeId: itemId, nodeType: innerType });
     ctx.events.emit("run.issue", issue, { nodeId: itemId, nodeType: innerType });
     try { appendRunIssue(runScopeOf(lgConfig)?.replayWorkspace ?? (!ctx.embedded ? runScopeOf(lgConfig)?.workspace : undefined) ?? ctx.graphWorkspace, runIssuesKey(meta), issue); } catch { /* the issue is also checkpointed */ }
     return { [ISSUES_CHANNEL]: [issue], ...(policy.startsWith("route:") ? { [ROUTING_CHANNEL]: { [mapId]: policy.slice(6) } } : {}) };
