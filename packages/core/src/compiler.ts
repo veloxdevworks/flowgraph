@@ -90,7 +90,7 @@ import { createPluginProvider, providerConfigDiagnostics, type ProviderAdapter, 
 import { hostSupportDiagnostics } from "./runtime/host-support.js";
 import { GRAPH_PROVIDERS, type GraphProviders } from "./providers/registry.js";
 import { ReplayStore, RUN_SCOPE_KEY, replayNodeKey, replayStoreFromInterrupts, runScopeOf, runSignalOf, type RunScope } from "./providers/replay-cache.js";
-import { collectMapResults, mapSyntheticIds, planMapDependencies, readyMapItems, runMapItem, type MapPlan, type MapTask } from "./nodes/map.js";
+import { collectMapResults, mapItemDeps, mapSyntheticIds, planMapDependencies, readyMapItems, runMapItem, type MapPlan, type MapTask } from "./nodes/map.js";
 import type { ToolWiring } from "./providers/tools.js";
 import { UsageLedger, usageLedgerOf, withUsageLedger, type RunUsage } from "./usage/ledger.js";
 import type { McpHub } from "./mcp/types.js";
@@ -3492,13 +3492,14 @@ function addCheckpointedMap(
         throw new Error(`map node "${mapId}": "over" did not evaluate to an array.`);
       }
       // Rejects cycles and unknown ids before any item starts.
-      const deps = config.dependsOn !== undefined ? planMapDependencies(mapId, config, collection, scope) : undefined;
+      const planned = config.dependsOn !== undefined ? planMapDependencies(mapId, config, collection, scope) : undefined;
+      const deps = planned?.deps;
       ctx.events.emit("node.start", { nodeId: mapId, type: "map" }, { nodeId: mapId, nodeType: "map" });
       ctx.events.emit("node.output", { map: { over: config.over, count: collection.length, concurrency: config.concurrency } }, { nodeId: mapId, nodeType: "map" });
       const memoGeneration = config.memoize ? mapMemoGeneration(state, mapId) : undefined;
       const round = randomUUID();
       const wave = deps ? readyMapItems(deps, new Set(), new Set()) : undefined;
-      const plan = deps ? { plan: { over: collection, deps, ...(memoGeneration !== undefined ? { memoGeneration } : {}) } satisfies MapPlan, sent: wave, wave } : {};
+      const plan = planned ? { plan: { over: collection, deps: planned.deps, keys: planned.keys, ...(memoGeneration !== undefined ? { memoGeneration } : {}) } satisfies MapPlan, sent: wave, wave } : {};
       const reset = { ...(!config.memoize ? clearMapMemo(state, mapId) : {}), [MAP_COLLECT_CHANNEL]: { [mapId]: { round, items: [], reset: true, ...plan } } };
       if (collection.length === 0) {
         const update = collectMapResults(config, [], mapId, scope);
@@ -3511,7 +3512,7 @@ function addCheckpointedMap(
           (index) =>
             new Send(workerId, {
               ...state,
-              [MAP_TASK_CHANNEL]: { mapId, index, item: collection[index], as: config.as, count: collection.length, round, ...(memoGeneration !== undefined ? { memoGeneration } : {}) } satisfies MapTask,
+              [MAP_TASK_CHANNEL]: { mapId, index, item: collection[index], as: config.as, count: collection.length, round, ...(memoGeneration !== undefined ? { memoGeneration } : {}), ...(planned ? { deps: {} } : {}) } satisfies MapTask,
             }),
         ),
       }) as unknown as Record<string, unknown>;
@@ -3621,13 +3622,14 @@ function addCheckpointedMap(
     waveId,
     async (state: Record<string, unknown>) => {
       const bag = (state[MAP_COLLECT_CHANNEL] as Record<string, unknown> | undefined)?.[mapId] as
-        | { round?: string; items?: Array<{ i: number }>; plan?: MapPlan; sent?: number[] }
+        | { round?: string; items?: Array<{ i: number; v?: unknown }>; plan?: MapPlan; sent?: number[] }
         | undefined;
       const plan = bag?.plan;
       if (!bag?.round || !plan) return new Command({ goto: joinId }) as unknown as Record<string, unknown>;
       const sent = new Set(bag.sent ?? []);
       // A swallowed item failure leaves no collected entry, so its dependents never become ready.
       const finished = new Set((bag.items ?? []).map((item) => item.i));
+      const results = new Map((bag.items ?? []).map((item) => [item.i, item.v] as const));
       const recovering = (state[ROUTING_CHANNEL] as Record<string, unknown> | undefined)?.[mapId] != null;
       const ready = recovering ? [] : readyMapItems(plan.deps, sent, finished);
       if (ready.length === 0) {
@@ -3644,7 +3646,7 @@ function addCheckpointedMap(
           (index) =>
             new Send(workerId, {
               ...state,
-              [MAP_TASK_CHANNEL]: { mapId, index, item: plan.over[index], as: config.as, count: plan.over.length, round: bag.round!, ...(plan.memoGeneration !== undefined ? { memoGeneration: plan.memoGeneration } : {}) } satisfies MapTask,
+              [MAP_TASK_CHANNEL]: { mapId, index, item: plan.over[index], as: config.as, count: plan.over.length, round: bag.round!, ...(plan.memoGeneration !== undefined ? { memoGeneration: plan.memoGeneration } : {}), deps: mapItemDeps(plan, index, results) } satisfies MapTask,
             }),
         ),
       }) as unknown as Record<string, unknown>;
