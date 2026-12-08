@@ -29,7 +29,7 @@ async function loadClaudeFactory() {
     const msg = err instanceof Error ? err.message : String(err);
     if (msg.includes("Cannot find") || msg.includes("ERR_MODULE_NOT_FOUND")) {
       throw new Error(
-        "Claude provider is not installed. Install it: pnpm add @flowgraph/provider-claude @anthropic-ai/claude-agent-sdk",
+        "Claude provider is not installed. Install it: pnpm add @flowgraph/provider-claude @anthropic-ai/claude-agent-sdk @anthropic-ai/sdk @modelcontextprotocol/sdk zod@^4",
         { cause: err },
       );
     }

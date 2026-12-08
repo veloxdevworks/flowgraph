@@ -517,19 +517,58 @@ const AgentImageSourceSchema = z.union([
   }),
 ]);
 
+/** Claude effort levels (SDK `effort`). */
+export const AgentEffortSchema = z.enum(["low", "medium", "high", "xhigh", "max"]);
+
+/** Claude thinking modes (SDK `thinking.type`). */
+export const AgentThinkingModeSchema = z.enum(["adaptive", "enabled", "disabled"]);
+
 /**
  * Per-node reasoning control. Each field maps onto one SDK option on the
  * pinned adapters; a provider that cannot honor a field fails validation and
  * the node, rather than ignoring it.
  */
-export const AgentThinkingSchema = z
-  .object({
-    /** Claude: SDK `maxThinkingTokens`. 0 turns extended thinking off. */
-    budgetTokens: z.number().int().min(0).optional(),
-    /** Cursor: model parameters (`model.params`), ids and values from `Cursor.models.list()`. */
-    modelParams: z.record(z.string().min(1), z.string().min(1)).optional(),
-  })
-  .strict();
+const AgentThinkingFieldsSchema = z.object({
+  /**
+   * Claude: thinking mode, SDK `thinking.type`. `adaptive` lets the model decide
+   * how much to think, `enabled` uses `budgetTokens`, `disabled` turns it off.
+   */
+  mode: AgentThinkingModeSchema.optional(),
+  /** Claude: fixed thinking budget (SDK `thinking: { type: "enabled", budgetTokens }`). 0 turns thinking off. */
+  budgetTokens: z.number().int().min(0).optional(),
+  /** Claude: effort level (SDK `effort`). Independent of `mode`. */
+  effort: AgentEffortSchema.optional(),
+  /** Cursor: model parameters (`model.params`), ids and values from `Cursor.models.list()`. */
+  modelParams: z.record(z.string().min(1), z.string().min(1)).optional(),
+});
+
+/** `mode` and `budgetTokens` have to agree: a budget only means something with `enabled`. */
+function checkThinkingMode(
+  value: { mode?: z.infer<typeof AgentThinkingModeSchema> | undefined; budgetTokens?: number | undefined },
+  ctx: z.RefinementCtx,
+): void {
+  if (value.mode === "enabled" && (value.budgetTokens === undefined || value.budgetTokens === 0)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["budgetTokens"],
+      message: "thinking.mode: enabled needs a budgetTokens above 0",
+    });
+  }
+  if ((value.mode === "adaptive" || value.mode === "disabled") && value.budgetTokens !== undefined) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["budgetTokens"],
+      message: `thinking.budgetTokens applies only to mode: enabled, not mode: ${value.mode}`,
+    });
+  }
+}
+
+export const AgentThinkingSchema = AgentThinkingFieldsSchema.strict().superRefine(checkThinkingMode);
+
+/** Provider-level `thinking` defaults for Claude: every Claude field, no Cursor ones. */
+export const ClaudeThinkingDefaultsSchema = AgentThinkingFieldsSchema.pick({ mode: true, budgetTokens: true, effort: true })
+  .strict()
+  .superRefine(checkThinkingMode);
 
 export const AgentWithSchema = BaseWithSchema.extend({
   streaming: z.boolean().optional(),
@@ -1401,7 +1440,7 @@ export const ClaudeProviderConfigSchema = z.object({
   cwd: z.string().optional(),
   apiKeyEnv: z.string().optional(),
   /** Default reasoning control for this provider's nodes; `with.thinking` overrides it. */
-  thinking: AgentThinkingSchema.pick({ budgetTokens: true }).strict().optional(),
+  thinking: ClaudeThinkingDefaultsSchema.optional(),
   options: AgentProviderOptionsSchema.optional(),
 });
 
@@ -1413,7 +1452,7 @@ export const CursorProviderConfigSchema = z.object({
   runtime: CursorRuntimeSchema.optional(),
   apiKeyEnv: z.string().optional(),
   /** Default reasoning control for this provider's nodes; `with.thinking` overrides it. */
-  thinking: AgentThinkingSchema.pick({ modelParams: true }).strict().optional(),
+  thinking: AgentThinkingFieldsSchema.pick({ modelParams: true }).strict().optional(),
   /** Follow-up turns spent repairing output that fails `with.schema` (0–2, default 2). */
   outputRepairs: z.number().int().min(0).max(2).optional(),
   options: AgentProviderOptionsSchema.optional(),

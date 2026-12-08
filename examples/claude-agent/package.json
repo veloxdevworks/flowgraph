@@ -12,7 +12,10 @@
     "@flowgraph/cli": "workspace:*",
     "@flowgraph/core": "workspace:*",
     "@flowgraph/provider-claude": "workspace:*",
-    "@anthropic-ai/claude-agent-sdk": "^0.1.29"
+    "@anthropic-ai/claude-agent-sdk": "^0.3.337",
+    "@anthropic-ai/sdk": "^1.18.0",
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "zod": "^4.0.0"
   },
   "devDependencies": {
     "vitest": "^4.1.9"

@@ -64,5 +64,9 @@ describe("with.thinking", () => {
     expect(diags(graph({ budgetTokens: 10 }, { p: { kind: "langchain", vendor: "openai", model: "gpt-4o" } }))).toHaveLength(1);
     expect(diags(graph({ budgetTokens: 10 }, { p: { kind: "claude" } }))).toEqual([]);
     expect(diags(graph({ modelParams: { a: "b" } }, { p: { kind: "cursor" } }))).toEqual([]);
+    expect(diags(graph({ mode: "adaptive", effort: "high" }, { p: { kind: "claude" } }))).toEqual([]);
+    expect(diags(graph({ effort: "high" }, { p: { kind: "cursor" } }))).toEqual([
+      expect.objectContaining({ severity: "error", path: "nodes.think.with.thinking.effort" }),
+    ]);
   });
 });

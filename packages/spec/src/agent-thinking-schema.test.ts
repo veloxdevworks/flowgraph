@@ -9,10 +9,24 @@ describe("with.thinking", () => {
   });
 
   it.each([
+    { effort: "high" },
+    { effort: "max", mode: "adaptive" },
+    { mode: "disabled" },
+    { mode: "enabled", budgetTokens: 2048 },
+  ])("accepts named Claude controls %j", (thinking) => {
+    expect(AgentWithSchema.safeParse({ prompt: "p", thinking }).success).toBe(true);
+  });
+
+  it.each([
     { budgetTokens: -1 },
     { budgetTokens: 1.5 },
     { modelParams: { thinking: 3 } },
-    { effort: "high" },
+    { effort: "extreme" },
+    { mode: "auto" },
+    { mode: "enabled" },
+    { mode: "adaptive", budgetTokens: 1000 },
+    { mode: "disabled", budgetTokens: 0 },
+    { maxThinkingTokens: 1000 },
   ])("rejects %j", (thinking) => {
     expect(AgentWithSchema.safeParse({ prompt: "p", thinking }).success).toBe(false);
   });
@@ -21,6 +35,8 @@ describe("with.thinking", () => {
 describe("Claude and Cursor provider options", () => {
   it("accept provider-level thinking defaults", () => {
     expect(ClaudeProviderConfigSchema.safeParse({ kind: "claude", thinking: { budgetTokens: 4000 } }).success).toBe(true);
+    expect(ClaudeProviderConfigSchema.safeParse({ kind: "claude", thinking: { mode: "adaptive", effort: "high" } }).success).toBe(true);
+    expect(ClaudeProviderConfigSchema.safeParse({ kind: "claude", thinking: { mode: "enabled" } }).success).toBe(false);
     expect(CursorProviderConfigSchema.safeParse({ kind: "cursor", thinking: { modelParams: { a: "b" } }, outputRepairs: 1 }).success).toBe(true);
   });
 
@@ -35,6 +51,7 @@ describe("Claude and Cursor provider options", () => {
   it("refuse a provider-level thinking field the adapter cannot honor", () => {
     expect(ClaudeProviderConfigSchema.safeParse({ kind: "claude", thinking: { modelParams: { a: "b" } } }).success).toBe(false);
     expect(CursorProviderConfigSchema.safeParse({ kind: "cursor", thinking: { budgetTokens: 10 } }).success).toBe(false);
+    expect(CursorProviderConfigSchema.safeParse({ kind: "cursor", thinking: { effort: "high" } }).success).toBe(false);
   });
 
   it("still accept options.models", () => {

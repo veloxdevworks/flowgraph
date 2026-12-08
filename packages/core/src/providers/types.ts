@@ -41,8 +41,12 @@ export interface ProviderCapabilities {
 
 /** Per-node reasoning control (`with.thinking`). */
 export interface AgentThinking {
-  /** Thinking-token budget; 0 turns thinking off (Claude `maxThinkingTokens`). */
+  /** Thinking mode (Claude `thinking.type`): the model decides, a fixed budget, or off. */
+  mode?: "adaptive" | "enabled" | "disabled" | undefined;
+  /** Fixed thinking-token budget; 0 turns thinking off (Claude `thinking.budgetTokens`). */
   budgetTokens?: number | undefined;
+  /** Named effort level (Claude `effort`). */
+  effort?: "low" | "medium" | "high" | "xhigh" | "max" | undefined;
   /** Vendor model parameters by id (Cursor `model.params`). */
   modelParams?: Record<string, string> | undefined;
 }

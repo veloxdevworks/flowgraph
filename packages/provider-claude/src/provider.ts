@@ -117,9 +117,41 @@ export interface ClaudeProviderOptions {
   /** Environment variable that holds the API key when `apiKey` is not given (default ANTHROPIC_API_KEY). */
   apiKeyEnv?: string;
   models?: string[];
-  /** Default reasoning control; a node's `with.thinking` overrides it. */
-  thinking?: Pick<AgentThinking, "budgetTokens">;
+  /**
+   * Default reasoning control; a node's `with.thinking` overrides it. A node
+   * that sets `mode` or `budgetTokens` replaces both defaults; `effort` is
+   * overridden on its own.
+   */
+  thinking?: ClaudeThinkingDefaults;
   deps?: ClaudeSdkDeps;
+}
+
+export type ClaudeThinkingDefaults = Pick<AgentThinking, "mode" | "budgetTokens" | "effort">;
+
+/** The SDK's `thinking` option (`ThinkingConfig`). */
+type ClaudeThinkingConfig =
+  | { type: "adaptive" }
+  | { type: "enabled"; budgetTokens: number }
+  | { type: "disabled" };
+
+/**
+ * The SDK `thinking` object for a node. The node's `mode`/`budgetTokens` win
+ * as a pair over the provider default, so a node budget never combines with a
+ * provider-level `mode: adaptive`. Undefined leaves the SDK/model default.
+ */
+function claudeThinkingConfig(
+  node: AgentThinking | undefined,
+  defaults: ClaudeThinkingDefaults | undefined,
+): ClaudeThinkingConfig | undefined {
+  const source =
+    node?.mode !== undefined || node?.budgetTokens !== undefined ? node : defaults;
+  const mode = source?.mode;
+  const budget = source?.budgetTokens;
+  if (mode === "adaptive") return { type: "adaptive" };
+  if (mode === "disabled") return { type: "disabled" };
+  if (budget === undefined) return undefined;
+  // `mode: enabled` (or no mode) with a budget; 0 keeps its old meaning, off.
+  return budget > 0 ? { type: "enabled", budgetTokens: budget } : { type: "disabled" };
 }
 
 function jsonSchemaToZod(schema?: Record<string, unknown>): Record<string, z.ZodTypeAny> {
@@ -140,7 +172,7 @@ function jsonSchemaToZod(schema?: Record<string, unknown>): Record<string, z.Zod
         field = z.array(z.unknown());
         break;
       case "object":
-        field = z.record(z.unknown());
+        field = z.record(z.string(), z.unknown());
         break;
       default:
         field = z.string();
@@ -149,7 +181,7 @@ function jsonSchemaToZod(schema?: Record<string, unknown>): Record<string, z.Zod
     shape[key] = field;
   }
   if (Object.keys(shape).length === 0) {
-    return { input: z.record(z.unknown()).optional() };
+    return { input: z.record(z.string(), z.unknown()).optional() };
   }
   return shape;
 }
@@ -167,6 +199,12 @@ function extractResultMessage(msg: unknown): {
 } | undefined {
   if (!isRecord(msg) || msg["type"] !== "result") return undefined;
   const subtype = msg["subtype"];
+  if (subtype === "success" && msg["is_error"] === true) {
+    // An API error (bad key, overload, ...) still ends with subtype "success";
+    // `result` then holds the error text, not an answer.
+    const text = typeof msg["result"] === "string" && msg["result"] ? msg["result"] : "Claude API error";
+    return { error: text, stopReason: "error" };
+  }
   if (subtype === "success") {
     const usageRaw = msg["usage"] as Record<string, number> | undefined;
     const usage: TokenUsage = {
@@ -294,7 +332,7 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
       streaming: true,
       builtinTools: [...CLAUDE_BUILTIN_TOOLS],
       mcp: true,
-      thinking: ["budgetTokens"],
+      thinking: ["mode", "budgetTokens", "effort"],
       ...(options.models ? { models: options.models } : {}),
     },
 
@@ -342,6 +380,12 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
         options.permissionMode ??
         (req.permission === "ask" ? "default" : "dontAsk");
 
+      // The SDK wants a real AbortController (it may abort it itself); link it to the run's signal.
+      const abortController = new AbortController();
+      const onAbort = () => abortController.abort(ctx.signal?.reason);
+      if (ctx.signal?.aborted) onAbort();
+      else ctx.signal?.addEventListener("abort", onAbort, { once: true });
+
       const queryOptions: Record<string, unknown> = {
         systemPrompt: req.system,
         maxTurns: req.maxSteps ?? 10,
@@ -349,7 +393,10 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
         permissionMode,
         mcpServers,
         allowedTools: [...allowedBuiltin, ...invokableNames],
-        abortController: ctx.signal ? { signal: ctx.signal } : undefined,
+        // The SDK loads ~/.claude and project settings (hooks, env, apiKeyHelper,
+        // CLAUDE.md) unless told not to. Keep the run isolated, as on SDK 0.1.x.
+        settingSources: [],
+        abortController,
       };
 
       const model = effectiveModel(req, options.model);
@@ -360,10 +407,14 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
       if (apiKey) {
         queryOptions["env"] = claudeChildEnv(apiKey);
       }
-      // SDK 0.1.x has maxThinkingTokens only; `effort` and `thinking` need a newer SDK.
-      const budgetTokens = req.thinking?.budgetTokens ?? options.thinking?.budgetTokens;
-      if (budgetTokens !== undefined) {
-        queryOptions["maxThinkingTokens"] = budgetTokens;
+      // `thinking` replaces the deprecated `maxThinkingTokens`, which is never sent.
+      const thinking = claudeThinkingConfig(req.thinking, options.thinking);
+      if (thinking) {
+        queryOptions["thinking"] = thinking;
+      }
+      const effort = req.thinking?.effort ?? options.thinking?.effort;
+      if (effort !== undefined) {
+        queryOptions["effort"] = effort;
       }
       if (req.schema) {
         queryOptions["outputFormat"] = { type: "json_schema", schema: req.schema };
@@ -401,44 +452,48 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
       let usage: TokenUsage | undefined;
       let stopReason: AgentResult["stopReason"] = "done";
 
-      for await (const message of deps.query({ prompt: await claudePrompt(req, ctx), options: queryOptions })) {
-        if (!isRecord(message)) continue;
-        const type = message["type"];
-        if (type === "assistant") {
-          ctx.emit("step", message);
-        } else if (type === "stream_event") {
-          const event = message["event"];
-          if (isRecord(event) && event["type"] === "content_block_delta") {
-            const delta = event["delta"];
-            if (isRecord(delta) && delta["type"] === "text_delta" && typeof delta["text"] === "string") {
-              ctx.emit("token", { text: delta["text"] });
+      try {
+        for await (const message of deps.query({ prompt: await claudePrompt(req, ctx), options: queryOptions })) {
+          if (!isRecord(message)) continue;
+          const type = message["type"];
+          if (type === "assistant") {
+            ctx.emit("step", message);
+          } else if (type === "stream_event") {
+            const event = message["event"];
+            if (isRecord(event) && event["type"] === "content_block_delta") {
+              const delta = event["delta"];
+              if (isRecord(delta) && delta["type"] === "text_delta" && typeof delta["text"] === "string") {
+                ctx.emit("token", { text: delta["text"] });
+              }
             }
-          }
-        } else if (type === "user" && isRecord(message["message"])) {
-          const content = (message["message"] as { content?: unknown }).content;
-          if (Array.isArray(content)) {
-            for (const block of content) {
-              if (isRecord(block) && block["type"] === "tool_result") {
-                const toolName = typeof block["tool_use_id"] === "string" ? block["tool_use_id"] : "tool";
-                const result = block["content"];
-                steps.push({ type: "tool_result", tool: toolName, result });
-                ctx.emit("tool.result", { tool: toolName, result });
+          } else if (type === "user" && isRecord(message["message"])) {
+            const content = (message["message"] as { content?: unknown }).content;
+            if (Array.isArray(content)) {
+              for (const block of content) {
+                if (isRecord(block) && block["type"] === "tool_result") {
+                  const toolName = typeof block["tool_use_id"] === "string" ? block["tool_use_id"] : "tool";
+                  const result = block["content"];
+                  steps.push({ type: "tool_result", tool: toolName, result });
+                  ctx.emit("tool.result", { tool: toolName, result });
+                }
               }
             }
           }
-        }
 
-        const parsed = extractResultMessage(message);
-        if (parsed) {
-          if (parsed.error) {
-            stopReason = "error";
-            throw new Error(parsed.error);
+          const parsed = extractResultMessage(message);
+          if (parsed) {
+            if (parsed.error) {
+              stopReason = "error";
+              throw new Error(parsed.error);
+            }
+            finalText = parsed.text;
+            structured = parsed.structured;
+            usage = parsed.usage;
+            stopReason = parsed.stopReason ?? "done";
           }
-          finalText = parsed.text;
-          structured = parsed.structured;
-          usage = parsed.usage;
-          stopReason = parsed.stopReason ?? "done";
         }
+      } finally {
+        ctx.signal?.removeEventListener("abort", onAbort);
       }
 
       let output: unknown;
