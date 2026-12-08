@@ -827,7 +827,7 @@ Reviewer nodes run in parallel. The child writes `result.answer`, `result.status
 
 ## 6b. `spawn` / `await` — background child runs
 
-A human gate pauses the whole thread: LangGraph stops at the end of the superstep, and no later node of any branch runs until the gate is answered. When one branch has long work that should keep going while a human looks at something else, start that work as a separate run with `spawn`, and take its result later with `await`.
+A human gate pauses the whole thread: LangGraph stops at the end of the superstep, and no later node of any branch runs until the gate is answered. When one branch has long work that should keep going while a human looks at something else, start that work as a separate run with `spawn`, and take its result later with `await`. This also applies to gates on parallel branches: gates that open in the same step can each be answered on its own, but the branch behind an answered gate waits until every gate in that step is answered, because the engine finishes a step as a whole. `flowgraph validate` warns `PARALLEL_GATES_WAIT` when one node fans out to two or more `hitl` or `workshop` gates. To let each branch continue as soon as its own gate is answered, put each gated branch in a subgraph, start it with `spawn`, and collect the results with `await`.
 
 ```yaml
 nodes:

@@ -571,6 +571,43 @@ export function unconditionalFanOutDiagnostics(spec: GraphSpec): Diagnostic[] {
   return diagnostics;
 }
 
+/**
+ * Gates that a fan-out opens in the same step wait for each other: the run's
+ * step ends only when every one is answered, so the branch behind an answered
+ * gate does not move on until the rest are answered too. `PARALLEL_GATES_WAIT`
+ * names them and points to `spawn` / `await` for branches that must not wait.
+ */
+export function parallelGateDiagnostics(spec: GraphSpec): Diagnostic[] {
+  const diagnostics: Diagnostic[] = [];
+  const byId = nodesById(spec);
+  const isGate = (id: string) => {
+    const type = byId.get(id)?.type;
+    return type === "hitl" || type === "workshop";
+  };
+  const targets = new Map<string, { gates: Set<string>; index: number }>();
+  for (const [index, edge] of (Array.isArray(spec.edges) ? spec.edges : []).entries()) {
+    if (!edge || Array.isArray(edge.from) || typeof edge.from !== "string") continue;
+    // Conditional branches are exclusive; an unconditional branch list fans out.
+    if ("branch" in edge && edge.branch && edge.branch.some((b) => b.when || b.default)) continue;
+    const entry = targets.get(edge.from) ?? { gates: new Set<string>(), index };
+    for (const to of edgeTargets(edge)) if (isGate(to)) entry.gates.add(to);
+    targets.set(edge.from, entry);
+  }
+  for (const [from, { gates, index }] of targets) {
+    if (gates.size < 2) continue;
+    const names = [...gates].map((g) => `"${g}"`).join(", ");
+    diagnostics.push({
+      severity: "warning",
+      code: "PARALLEL_GATES_WAIT",
+      path: `edges[${index}]`,
+      message:
+        `Gates ${names} open in the same step after "${from}". Each can be answered on its own, but no branch moves on until all of them are answered. ` +
+        `To let a branch continue as soon as its gate is answered, start it as a separate run with a spawn node and collect it later with await.`,
+    });
+  }
+  return diagnostics;
+}
+
 export function routerNoDefaultDiagnostics(spec: GraphSpec): Diagnostic[] {
   const diagnostics: Diagnostic[] = [];
   for (const node of spec.nodes) {
@@ -1655,6 +1692,7 @@ export function graphBodyLintDiagnostics(spec: GraphSpec, reg: NodeRegistry = re
     ...barrierEdgeDiagnostics(spec),
     ...unconditionalFanOutDiagnostics(spec),
     ...routerNoDefaultDiagnostics(spec),
+    ...parallelGateDiagnostics(spec),
     ...defaultModelDiagnostics(spec),
     ...subgraphRefDiagnostics(spec),
     ...mapItemBindingDiagnostics(spec),
@@ -2251,6 +2289,7 @@ export function graphLintDiagnostics(spec: GraphSpec, reg: NodeRegistry = regist
     ...barrierEdgeDiagnostics(spec),
     ...unconditionalFanOutDiagnostics(spec),
     ...routerNoDefaultDiagnostics(spec),
+    ...parallelGateDiagnostics(spec),
     ...subgraphRefDiagnostics(spec),
     ...subgraphOutputMappingDiagnostics(spec),
     ...mapItemBindingDiagnostics(spec),
