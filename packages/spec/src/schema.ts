@@ -590,6 +590,13 @@ export const AgentWithSchema = BaseWithSchema.extend({
     )
     .optional(),
   schema: ContractSchemaSchema.optional(),
+  outputRepairs: z
+    .number()
+    .int()
+    .min(0)
+    .max(5)
+    .optional()
+    .describe("When the reply fails with.schema, re-prompt with the validation errors up to this many times before failing the node (0-5, default 0). Each repair is another model call."),
   maxSteps: z.number().int().positive().optional(),
   maxTokens: z.number().int().positive().optional(),
   permission: z.union([z.literal("auto"), z.literal("ask"), z.literal("deny")]).optional(),
