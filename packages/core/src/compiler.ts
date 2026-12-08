@@ -70,7 +70,7 @@ import { warnFanInLastWrite } from "./runtime/fan-in-warning.js";
 import { sharedHistoryChannels } from "./context/shared.js";
 import { loadGraphImports } from "./runtime/load-imports.js";
 import { graphFile } from "./runtime/graph-files.js";
-import { barrierEdgeDiagnostics, nodeRouteTargets, nodeToolTargets, nodesById, topologyDiagnostics } from "./runtime/validate-graph.js";
+import { barrierEdgeDiagnostics, nodeRouteTargets, subgraphEntryProblem, nodeToolTargets, nodesById, topologyDiagnostics } from "./runtime/validate-graph.js";
 import { runWithPolicy, type RetryConfig as RetryConfigInput } from "./runtime/retry.js";
 
 /**
@@ -499,6 +499,37 @@ interface AssembledGraph {
   warnings: Diagnostic[];
   stateChannelKeys: string[];
   compileRegistry: NodeRegistry;
+}
+
+/**
+ * A subgraph node's `with.entry` must be one of the child's declared entries.
+ * Inline children are checked with the rest of the spec; a `uses` file is
+ * loaded here so compileGraph rejects a bad entry before any run, as lint does.
+ * A file that does not load is left to the run, which reports it.
+ */
+async function assertSubgraphFileEntries(spec: GraphSpec, graphDir: string, aliases: Record<string, string>): Promise<void> {
+  const sites: Array<{ uses: string; entry: string; path: string; id: string }> = [];
+  for (const node of Array.isArray(spec.nodes) ? spec.nodes : []) {
+    if (!node) continue;
+    const candidates: Array<{ body: Record<string, unknown>; path: string }> = [{ body: node as unknown as Record<string, unknown>, path: `nodes.${node.id}` }];
+    const inner = node.type === "map" ? (node.with as { node?: unknown } | undefined)?.node : undefined;
+    if (inner && typeof inner === "object") candidates.push({ body: inner as Record<string, unknown>, path: `nodes.${node.id}.with.node` });
+    for (const { body, path: at } of candidates) {
+      if (body["type"] !== "subgraph" || typeof body["uses"] !== "string" || !body["uses"] || body["spec"] !== undefined) continue;
+      const entry = (body["with"] as { entry?: unknown } | undefined)?.entry;
+      if (typeof entry === "string" && entry.trim()) sites.push({ uses: body["uses"], entry: entry.trim(), path: `${at}.with.entry`, id: node.id });
+    }
+  }
+  if (sites.length === 0) return;
+  const { loadGraph } = await import("./loader.js");
+  const problems: string[] = [];
+  for (const site of sites) {
+    const loaded = await loadGraph(aliases[site.uses] ?? site.uses, { cwd: graphDir }).catch(() => undefined);
+    if (!loaded?.spec) continue;
+    const problem = subgraphEntryProblem(site.entry, loaded.spec);
+    if (problem) problems.push(`SUBGRAPH_ENTRY_INVALID at ${site.path}: Node "${site.id}": ${problem}`);
+  }
+  if (problems.length) throw Object.assign(new Error(`Invalid graph: ${problems.join("; ")}`), { code: "SUBGRAPH_ENTRY_INVALID", retryable: false });
 }
 
 /**
@@ -1679,6 +1710,7 @@ async function assembleCompiledLangGraph(
   const skillAliases: Record<string, string> = { ...(opts.runConfig?.skills ?? {}), ...imported.skillAliases };
   const agentAliases: Record<string, string> = { ...(opts.runConfig?.agents ?? {}), ...imported.agentAliases };
   const subgraphAliases: Record<string, string> = { ...(opts.runConfig?.subgraphs ?? {}), ...imported.subgraphAliases };
+  if (!opts.nodePolicy?.blockSubgraphFiles) await assertSubgraphFileEntries(spec, graphDir, subgraphAliases);
 
   const compileProviderPlugins = new Map<string, ProviderPlugin>();
   const compileProviderPluginSources = new Map<string, string>(

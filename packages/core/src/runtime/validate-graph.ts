@@ -1659,6 +1659,7 @@ export function graphBodyLintDiagnostics(spec: GraphSpec, reg: NodeRegistry = re
     ...subgraphRefDiagnostics(spec),
     ...mapItemBindingDiagnostics(spec),
     ...sandboxDiagnostics(spec, reg),
+    ...untypedRequiredSchemaDiagnostics(spec),
   ];
 }
 
@@ -2116,6 +2117,47 @@ export function mapItemBindingDiagnostics(spec: GraphSpec): Diagnostic[] {
   return diagnostics;
 }
 
+const TYPING_KEYWORDS = ["type", "enum", "const", "$ref", "anyOf", "oneOf", "allOf", "not"] as const;
+
+/**
+ * A required field with no type in a node's `with.schema` accepts any value:
+ * a model can return a string where the graph expects a list and the schema
+ * check passes it. Warn once per field (`SCHEMA_REQUIRED_UNTYPED`).
+ */
+export function untypedRequiredSchemaDiagnostics(spec: GraphSpec): Diagnostic[] {
+  const diagnostics: Diagnostic[] = [];
+  const walk = (schema: unknown, at: string, nodeId: string, depth: number): void => {
+    if (!isRecord(schema) || depth > 32) return;
+    const properties = isRecord(schema["properties"]) ? schema["properties"] : {};
+    if (Array.isArray(schema["required"])) {
+      for (const name of schema["required"]) {
+        if (typeof name !== "string") continue;
+        const field = properties[name];
+        if (field === false) continue;
+        if (isRecord(field) && TYPING_KEYWORDS.some((k) => k in field)) continue;
+        diagnostics.push({
+          severity: "warning",
+          code: "SCHEMA_REQUIRED_UNTYPED",
+          path: `${at}.properties.${name}`,
+          message: `Node "${nodeId}": required field "${name}" has no type${field === undefined ? " (it is not listed under properties)" : ""}, so any value passes the schema check. Give it a type, such as type: array.`,
+        });
+      }
+    }
+    for (const [key, value] of Object.entries(properties)) walk(value, `${at}.properties.${key}`, nodeId, depth + 1);
+    if (isRecord(schema["items"])) walk(schema["items"], `${at}.items`, nodeId, depth + 1);
+    for (const key of ["anyOf", "oneOf", "allOf"] as const) {
+      const list = schema[key];
+      if (Array.isArray(list)) list.forEach((v, i) => walk(v, `${at}.${key}[${i}]`, nodeId, depth + 1));
+    }
+  };
+  for (const node of recordNodes(spec.nodes)) {
+    if (isRecord(node.with)) walk(node.with["schema"], `nodes.${node.id}.with.schema`, node.id, 0);
+    const body = node.type === "map" && isRecord(node.with) ? node.with["node"] : undefined;
+    if (isRecord(body) && isRecord(body["with"])) walk(body["with"]["schema"], `nodes.${node.id}.with.node.with.schema`, node.id, 0);
+  }
+  return diagnostics;
+}
+
 /** Graph `outputs`: unique keys, each naming a channel the graph has. */
 export function outputFieldDiagnostics(spec: GraphSpec): Diagnostic[] {
   const diagnostics: Diagnostic[] = [];
@@ -2217,5 +2259,6 @@ export function graphLintDiagnostics(spec: GraphSpec, reg: NodeRegistry = regist
     ...sandboxDiagnostics(spec, reg),
     ...memoryLintDiagnostics(spec),
     ...contextLintDiagnostics(spec),
+    ...untypedRequiredSchemaDiagnostics(spec),
   ];
 }

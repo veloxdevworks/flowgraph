@@ -256,7 +256,7 @@ export function isRelocatedFieldDef(def: object): boolean {
 }
 
 const NODE_INPUT_MOVED =
-  "with.input was removed; set the node's own input: instead. Any value is allowed there, templates render at every depth, and the node reads it as {{ input }}";
+  "with.input was removed; set the node's own input: instead (`flowgraph migrate <file> --write` moves it). Any value is allowed there, templates render at every depth, and the node reads it as {{ input }}";
 
 // ---------------------------------------------------------------------------
 // Channel data contracts
