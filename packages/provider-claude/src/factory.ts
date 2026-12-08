@@ -3,7 +3,7 @@
  */
 
 import { assertSecretDeclared, currentEnvironment, type ProviderAdapter } from "@flowgraph/core";
-import type { ClaudeProviderConfig } from "@flowgraph/spec";
+import { declaredSecretNames, type ClaudeProviderConfig, type SecretDeclarationEntry } from "@flowgraph/spec";
 import { createClaudeProvider, type ClaudePermissionMode, type ClaudeThinkingDefaults } from "./provider.js";
 
 const DEFAULT_API_KEY_ENV = "ANTHROPIC_API_KEY";
@@ -25,7 +25,7 @@ function pickThinkingDefaults(t: NonNullable<ClaudeProviderConfig["thinking"]>):
 export interface ClaudeProviderFromConfigOptions {
   cwd?: string;
   /** The graph's top-level `secrets:`. An explicit `apiKeyEnv` is read only when it is listed here. */
-  secrets?: readonly string[] | undefined;
+  secrets?: readonly SecretDeclarationEntry[] | undefined;
 }
 
 export async function createClaudeProviderFromConfig(
@@ -34,7 +34,7 @@ export async function createClaudeProviderFromConfig(
   options: ClaudeProviderFromConfigOptions = {},
 ): Promise<ProviderAdapter> {
   if (cfg.apiKeyEnv !== undefined) {
-    assertSecretDeclared(new Set(options.secrets ?? []), cfg.apiKeyEnv, `Provider "${name}" apiKeyEnv`);
+    assertSecretDeclared(new Set(declaredSecretNames(options.secrets)), cfg.apiKeyEnv, `Provider "${name}" apiKeyEnv`);
   }
   const apiKeyEnv = cfg.apiKeyEnv ?? DEFAULT_API_KEY_ENV;
   const apiKey = readEnvKey(apiKeyEnv);

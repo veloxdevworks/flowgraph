@@ -3,7 +3,7 @@
  * Only names the graph lists under its top-level `secrets:` are expanded.
  */
 
-import type { Diagnostic, GraphSpec } from "@flowgraph/spec";
+import { declaredSecretNames, type Diagnostic, type GraphSpec } from "@flowgraph/spec";
 import { currentEnvironment } from "../environment.js";
 import { undeclaredSecretMessage } from "./secret-scope.js";
 
@@ -46,7 +46,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function declaredSecrets(graph: Record<string, unknown>): Set<string> {
-  return new Set(Array.isArray(graph.secrets) ? graph.secrets.filter((s): s is string => typeof s === "string") : []);
+  return new Set(declaredSecretNames(Array.isArray(graph.secrets) ? graph.secrets : []));
 }
 
 function undeclared(path: string, name: string, match: string): Diagnostic {
