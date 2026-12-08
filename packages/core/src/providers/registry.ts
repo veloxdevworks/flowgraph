@@ -145,6 +145,8 @@ export const GRAPH_PROVIDERS: unique symbol = Symbol.for("flowgraph.graphProvide
 export interface GraphProviders {
   byName: ReadonlyMap<string, ProviderAdapter>;
   exclusive: boolean;
+  /** Dry run: this provider answers for every provider name. */
+  standIn?: ProviderAdapter;
 }
 
 function graphProvidersOf(ctx: object): GraphProviders | undefined {
@@ -154,6 +156,7 @@ function graphProvidersOf(ctx: object): GraphProviders | undefined {
 /** The provider a node in this run should use for `name`. */
 export function providerFor(ctx: object, name: string): ProviderAdapter | undefined {
   const scoped = graphProvidersOf(ctx);
+  if (scoped?.standIn) return scoped.standIn;
   const own = scoped?.byName.get(name);
   if (own) return own;
   return scoped?.exclusive ? undefined : providers.get(name);
@@ -162,6 +165,7 @@ export function providerFor(ctx: object, name: string): ProviderAdapter | undefi
 /** Provider names a node in this run can use. */
 export function providerNamesFor(ctx: object): string[] {
   const scoped = graphProvidersOf(ctx);
+  if (scoped?.standIn) return [scoped.standIn.name];
   const own = [...(scoped?.byName.keys() ?? [])];
   if (scoped?.exclusive) return own;
   return [...new Set([...own, ...providers.keys()])];

@@ -42,6 +42,18 @@ export {
 } from "./registry.js";
 
 export { mockProvider, createScriptedProvider } from "./mock.js";
+export { stubFromSchema, type SchemaStubOptions } from "./schema-stub.js";
+export {
+  DryRun,
+  DryRunFixtureError,
+  dryRunFrom,
+  loadDryRunFixture,
+  parseDryRunFixture,
+  type DryRunFixture,
+  type DryRunGateFixture,
+  type DryRunNodeFixture,
+  type DryRunOptions,
+} from "./dry-run.js";
 export {
   createCliProvider,
   detectLocalCli,

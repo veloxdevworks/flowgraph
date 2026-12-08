@@ -317,6 +317,12 @@ export {
   getTool,
   mockProvider,
   createScriptedProvider,
+  stubFromSchema,
+  DryRun,
+  DryRunFixtureError,
+  dryRunFrom,
+  loadDryRunFixture,
+  parseDryRunFixture,
   createCliProvider,
   detectLocalCli,
   defaultBinaryFor,
@@ -365,6 +371,11 @@ export type {
   GovernanceCtx,
   CliVendor,
   CliProviderOptions,
+  SchemaStubOptions,
+  DryRunFixture,
+  DryRunGateFixture,
+  DryRunNodeFixture,
+  DryRunOptions,
 } from "./providers/index.js";
 export type { BudgetState } from "./context.js";
 
