@@ -69,18 +69,13 @@ export function launchConfigFromDef(def: McpServerDefsForLaunch[string] | undefi
 }
 
 /**
- * Give a hub `launchConfig` from the resolved definitions it was built from,
+ * Give a hub (in place) `launchConfig` from the resolved definitions it was built from,
  * unless it already has one. Hosts call this so a CLI provider can pass the
  * graph's MCP servers to the agent CLI.
  */
 export function withLaunchConfigs(hub: McpHub, defs: McpServerDefsForLaunch): McpHub {
   if (hub.launchConfig) return hub;
-  const launchConfig = (server: string) => launchConfigFromDef(defs[server]);
-  return new Proxy(hub, {
-    get(target, prop, receiver) {
-      if (prop === "launchConfig") return launchConfig;
-      const value = Reflect.get(target, prop, receiver) as unknown;
-      return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
-    },
-  });
+  // Set on the hub itself, so its identity and method binding are unchanged.
+  hub.launchConfig = (server: string) => launchConfigFromDef(defs[server]);
+  return hub;
 }

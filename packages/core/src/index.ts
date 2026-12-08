@@ -342,6 +342,7 @@ export type { ModelSource } from "./providers/model-choice.js";
 export { agentOutputProblem, validateAgentOutput } from "./runtime/agent-output.js";
 export { loadImageAttachments, type LoadedImage } from "./providers/images.js";
 export { DEFAULT_IMAGE_TOKENS, unsupportedThinking, type AgentThinking } from "./providers/types.js";
+export { providerConfigDiagnostics, offlineProviderValidations, type ProviderValidation } from "./providers/diagnostics.js";
 export type {
   ProviderAdapter,
   ProviderPlugin,
