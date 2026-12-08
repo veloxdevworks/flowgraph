@@ -13,7 +13,42 @@ import type {
   TokenUsage,
   ToolSpec,
 } from "@flowgraph/core";
-import { effectiveModel, loadImageAttachments } from "@flowgraph/core";
+import { currentEnvironment, effectiveModel, loadImageAttachments } from "@flowgraph/core";
+
+const DEFAULT_API_KEY_ENV = "ANTHROPIC_API_KEY";
+
+/**
+ * Credentials Claude Code ranks above ANTHROPIC_API_KEY or uses in its place.
+ * When the adapter has an explicit key they are left out of the child's
+ * environment, so the configured key is the one that is used.
+ */
+const OVERRIDING_AUTH_ENV = ["ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"] as const;
+
+/**
+ * The key this adapter should hand to Claude Code: `apiKey` if given, else the
+ * value of a custom `apiKeyEnv`. Undefined means "leave Claude Code's own
+ * credential lookup alone" (the default ANTHROPIC_API_KEY, or none).
+ */
+function resolveApiKey(options: Pick<ClaudeProviderOptions, "apiKey" | "apiKeyEnv">): string | undefined {
+  const direct = options.apiKey?.trim();
+  if (direct) return direct;
+  const envName = options.apiKeyEnv;
+  if (!envName || envName === DEFAULT_API_KEY_ENV) return undefined;
+  const fromEnv = currentEnvironment()[envName]?.trim();
+  return fromEnv || undefined;
+}
+
+/**
+ * The SDK has no `apiKey` option: Claude Code reads ANTHROPIC_API_KEY from the
+ * environment it is spawned with (`options.env`, default `process.env`). Pass
+ * the key that way, on top of the environment the SDK would use anyway.
+ */
+function claudeChildEnv(apiKey: string, base: NodeJS.ProcessEnv = process.env): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = { ...base };
+  for (const name of OVERRIDING_AUTH_ENV) delete env[name];
+  env[DEFAULT_API_KEY_ENV] = apiKey;
+  return env;
+}
 
 export const CLAUDE_BUILTIN_TOOLS = [
   "Read",
@@ -277,8 +312,8 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
         }
       }
       // A key passed in directly needs no environment variable; otherwise check the configured name.
-      const apiKeyEnv = options.apiKeyEnv ?? "ANTHROPIC_API_KEY";
-      if (!options.apiKey?.trim() && !process.env[apiKeyEnv]?.trim()) {
+      const apiKeyEnv = options.apiKeyEnv ?? DEFAULT_API_KEY_ENV;
+      if (!options.apiKey?.trim() && !currentEnvironment()[apiKeyEnv]?.trim()) {
         diags.push({
           severity: "warning",
           message: `Missing ${apiKeyEnv}. Set it before running Claude provider nodes.`,
@@ -321,8 +356,9 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
       if (model) {
         queryOptions["model"] = model;
       }
-      if (options.apiKey) {
-        queryOptions["apiKey"] = options.apiKey;
+      const apiKey = resolveApiKey(options);
+      if (apiKey) {
+        queryOptions["env"] = claudeChildEnv(apiKey);
       }
       // SDK 0.1.x has maxThinkingTokens only; `effort` and `thinking` need a newer SDK.
       const budgetTokens = req.thinking?.budgetTokens ?? options.thinking?.budgetTokens;

@@ -234,6 +234,8 @@ providers:
 
 Auth: `ANTHROPIC_API_KEY` (env/secret, or `apiKeyEnv` override). Requirements documented for preflight (Node ≥ 18; bundled binary).
 
+The Agent SDK has no `apiKey` option: Claude Code reads its key from the environment it is started with. When the adapter has a key (from `apiKeyEnv`, the default `ANTHROPIC_API_KEY` read by the factory, or `apiKey` passed to `createClaudeProvider`), it starts Claude Code with the host environment plus `ANTHROPIC_API_KEY` set to that key, and without `ANTHROPIC_AUTH_TOKEN` or `CLAUDE_CODE_OAUTH_TOKEN`, which Claude Code would otherwise prefer or fall back to. The host's own `process.env` is not changed. A programmatic `createClaudeProvider({ apiKeyEnv })` reads that variable at run time. With no key at all, the SDK's own environment handling is left alone.
+
 **Thinking.** `with.thinking.budgetTokens` (or the provider-level `thinking.budgetTokens` default) becomes the SDK's `maxThinkingTokens`; `0` turns extended thinking off. Unset leaves the SDK default. The pinned SDK (0.1.x) has no `effort` level or `thinking` object; those need an SDK upgrade, so they are not accepted yet. Some newer models treat a thinking budget as on or off rather than as a cap. `modelParams` is a Cursor field and fails validation here.
 
 ```yaml
