@@ -181,6 +181,13 @@ export interface ToolFunctionDef {
   description?: string;
   schema?: Record<string, unknown>;
   handler: (args: unknown, ctx: NodeRunContext) => Promise<unknown> | unknown;
+  /**
+   * How the tool relates to a node's sandbox profile. `checked`: the handler
+   * checks what it reads, writes, runs or contacts against the profile.
+   * `none`: it touches no files, programs or hosts. Unset: under a profile
+   * the tool is refused, because nothing says it stays inside.
+   */
+  sandbox?: "checked" | "none";
 }
 
 const toolFunctions = new Map<string, ToolFunctionDef>();

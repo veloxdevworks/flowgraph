@@ -204,8 +204,9 @@ Wraps `@anthropic-ai/claude-agent-sdk` (`query({ prompt, options })`). Maps:
 - `tools.skill/node` → in-process SDK MCP tools (`createSdkMcpServer` / `tool`) that call back into flowgraph.
 - `tools.mcp` → MCP server config.
 - `schema` → structured output via a final tool/`output` contract.
-- `permission` → SDK permission mode / `canUseTool` callback (→ flowgraph HITL). Unattended runs default to `dontAsk` (no TTY prompts); `permission: ask` keeps `default` so HITL can fire. Set `providers.claude.permissionMode` to override.
+- `permission` → SDK permission mode / `canUseTool` callback (→ flowgraph HITL). Builtins listed in `allowedTools` are approved by Claude Code before `canUseTool` is reached, so `permission: ask` and `agent:beforeToolCall` hooks do not currently gate them; custom tools are gated in flowgraph either way. Unattended runs default to `dontAsk` (no TTY prompts); `permission: ask` keeps `default` so HITL can fire. Set `providers.claude.permissionMode` to override.
 - Streams SDK messages → `agent.step` / `agent.tool.call` / `agent.token` events.
+- `sandbox` (node) → a `PreToolUse` hook that checks every native tool call against the node's [sandbox profile](./11-local-tools.md#3-sandbox-profiles-per-node) and denies what it does not allow. Hooks run before Claude Code's allow rules, so builtins listed in `allowedTools` are checked too, and a native tool the checker does not know is denied. As a second layer, Claude Code's own sandbox is turned on for Bash (`sandbox.enabled`, no `allowUnsandboxedCommands`, `network.allowedDomains` from the profile's hosts unless it allows `*`), and readable roots outside the working directory are passed as `additionalDirectories`. The hook is the enforcement; the SDK sandbox depends on the platform (it needs bubblewrap on Linux).
 - `with.images` → one streamed user message whose content is the prompt text followed by base64 `image` blocks. The bytes are read from the checksummed workspace snapshots at the call and never stored in history or replay. A prompt without images is still sent as a plain string. History is sent as a text transcript, so images from earlier turns are refused (see [03 — Node types](./03-node-types.md)).
 
 ```yaml
@@ -316,6 +317,8 @@ providers:
 ```
 
 **`options`.** Only `options.models` is read; other keys fail validation and are never forwarded to the SDK.
+
+**Sandbox profiles.** A node with a [sandbox profile](./11-local-tools.md#3-sandbox-profiles-per-node) cannot run on Cursor. Its native tools (shell, file edits, search) never reach flowgraph, and the pinned SDK's `sandboxOptions` is on/off only, so it cannot hold them to the profile's roots, commands or hosts. `validate()` reports an error and the node is refused with `SANDBOX_UNSUPPORTED`. Use `provider: claude` or a LangChain provider.
 
 **Governance note:** Custom tools (skills/nodes/functions) route through flowgraph `checkToolCall`/`reportToolResult`. Native Cursor builtin tools do not support per-call `canUseTool`; `validate()` warns when combining `tools.builtin` with `permission: ask` or `agent:beforeToolCall` hooks — use `provider: claude` or `@flowgraph/tools-fs` for fine-grained file-tool gating.
 

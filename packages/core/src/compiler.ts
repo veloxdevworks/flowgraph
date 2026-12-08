@@ -106,6 +106,7 @@ import { captureSubgraphHostContext, SUBGRAPH_HOST_CONTEXT } from "./runtime/sub
 import { exclusiveRouting, isEdgeGuardError, isNoMatchError, isRouterGuardError, isRoutingFailure, normalTargets, recoveryTargets, ROUTING_CHANNEL, selectBranchTarget, type GuardScope } from "./runtime/routing-policy.js";
 
 import { isGateTimeout } from "./runtime/gate-deadline.js";
+import { GRAPH_SANDBOXES, NODE_SANDBOX, assertSandboxSupported, nodeSandboxStack, sandboxesOf, type ResolvedSandbox } from "./sandbox/profile.js";
 import { finishInterruptDeadline, preserveInterruptDeadline, seedInterruptDeadlines, interruptFingerprint } from "./runtime/interrupt-lifecycle.js";
 import { MemoryRuntime, MEMORY_RUNTIME, createEphemeralMemoryRuntime, LOCAL_MEMORY_IDENTITY, type RuntimeMemoryConfig } from "./memory/runtime.js";
 import { MemoryError, type MemoryBackend, type MemoryIdentity } from "./memory/types.js";
@@ -1805,6 +1806,10 @@ async function assembleCompiledLangGraph(
   });
   if (memoryRuntime) (baseCtx as Record<symbol, unknown>)[MEMORY_RUNTIME] = memoryRuntime;
   if (opts.nodePolicy) (baseCtx as Record<symbol, unknown>)[NODE_POLICY] = opts.nodePolicy;
+  (baseCtx as Record<symbol, unknown>)[GRAPH_SANDBOXES] = {
+    named: (spec as { sandboxes?: GraphSandboxes["named"] }).sandboxes,
+    isHostFree: (type: string) => compileRegistry.isUntrustedSafe(type),
+  } satisfies GraphSandboxes;
   if (allCompileProviders.size > 0 || opts.nodePolicy) {
     const graphProviders: GraphProviders = {
       byName: allCompileProviders,
@@ -2157,6 +2162,9 @@ async function assembleCompiledLangGraph(
         });
       },
     } as typeof ctx & { _input: Record<string, unknown> };
+    // The tool node runs under the calling agent's profiles and its own.
+    const targetSpec = spec.nodes.find((n) => n.id === id) as Record<string, unknown> | undefined;
+    if (targetSpec) attachNodeSandbox(childCtx, ctx, targetSpec, ctx.workspace);
     const res = await target.run(state, childCtx);
     const update = resultToUpdate(res);
     const outputs = update[OUTPUTS_CHANNEL];
@@ -2986,6 +2994,35 @@ export async function maybeTerminateServices(
   await reg.runEndHooks({ spec, threadId, state, policy });
 }
 
+// A subgraph's (and a spawned child run's) nodes inherit the calling node's profiles.
+registry.registerSubgraphContextSymbol(NODE_SANDBOX);
+
+/** What a graph's base context carries for sandbox profiles (see sandbox/profile.ts). */
+interface GraphSandboxes {
+  named: Record<string, import("@flowgraph/spec").SandboxProfile> | undefined;
+  isHostFree: (type: string) => boolean;
+}
+
+/**
+ * Give a node context its sandbox stack: what it inherited (a subgraph's
+ * profiles, or the calling agent's for a node run as a tool) plus the node's
+ * own `sandbox`. Refuses a node type that cannot honor a profile.
+ */
+function attachNodeSandbox(
+  ctx: object,
+  inheritedFrom: object,
+  nodeSpec: Record<string, unknown>,
+  workspace: string,
+): ResolvedSandbox[] {
+  const graph = (inheritedFrom as Record<symbol, unknown>)[GRAPH_SANDBOXES] as GraphSandboxes | undefined;
+  const nodeId = String(nodeSpec["id"]);
+  const stack = nodeSandboxStack(sandboxesOf(inheritedFrom), nodeSpec["sandbox"], graph?.named, workspace, nodeId);
+  assertSandboxSupported(stack, String(nodeSpec["type"]), nodeId, graph?.isHostFree ?? ((t) => registry.isUntrustedSafe(t)));
+  if (stack.length > 0) (ctx as Record<symbol, unknown>)[NODE_SANDBOX] = stack;
+  else delete (ctx as Record<symbol, unknown>)[NODE_SANDBOX];
+  return stack;
+}
+
 function buildNodeCtx(
   nodeSpec: Record<string, unknown>,
   state: Record<string, unknown>,
@@ -3103,6 +3140,7 @@ function buildNodeCtx(
       return stamped;
     },
   };
+  attachNodeSandbox(ctx, base, nodeSpec, resolvedWorkspace);
   if (lgConfig !== undefined) ctx._lgConfig = lgConfig;
   const signal = runSignalOf(lgConfig, base.signal);
   if (signal !== undefined) ctx.signal = signal;
@@ -3422,6 +3460,9 @@ function addCheckpointedMap(
     }
     const memo = createMapMemo(state, task, config.memoize);
     const itemId = `${mapId}[${task.index}]`;
+    // Items run under the map node's own sandbox profile as well as what it inherited.
+    const itemBase: Partial<RunContext> = { ...ctx.baseCtx };
+    attachNodeSandbox(itemBase, ctx.baseCtx, nodeSpec as unknown as Record<string, unknown>, ctx.graphWorkspace);
     const itemScope = { nodeId: itemId, nodeType: innerType, parentSpanId: mapId };
     const itemLgConfig = namespacedRunnableConfig(lgConfig, itemId);
 
@@ -3436,7 +3477,7 @@ function addCheckpointedMap(
               __parentSpanId: mapId,
             },
             state,
-            ctx.baseCtx,
+            itemBase,
             ctx.events,
             ctx.graphWorkspace,
             attempt,

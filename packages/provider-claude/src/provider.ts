@@ -2,6 +2,7 @@
  * Claude Agent SDK provider adapter for flowgraph.
  */
 
+import { isAbsolute, relative } from "node:path";
 import { z } from "zod";
 import type {
   ProviderAdapter,
@@ -13,7 +14,7 @@ import type {
   TokenUsage,
   ToolSpec,
 } from "@flowgraph/core";
-import { currentEnvironment, effectiveModel, loadImageAttachments } from "@flowgraph/core";
+import { assertSandboxHost, assertSandboxPath, currentEnvironment, effectiveModel, loadImageAttachments, sandboxesOf, type ResolvedSandbox } from "@flowgraph/core";
 
 const DEFAULT_API_KEY_ENV = "ANTHROPIC_API_KEY";
 
@@ -267,6 +268,44 @@ async function claudePrompt(
   })();
 }
 
+function allows(check: () => void): boolean {
+  try {
+    check();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * SDK options that back a node's sandbox profiles with Claude Code's own
+ * sandbox: Bash runs sandboxed with no unsandboxed escape, network limited to
+ * the profile's hosts, and roots outside `cwd` added as directories. This is a
+ * second layer only. The PreToolUse hook (see run) is what enforces the
+ * profile, before Claude's own allow rules can approve a call.
+ */
+export function claudeSandboxBacking(stack: readonly ResolvedSandbox[], cwd: string | undefined): Record<string, unknown> {
+  if (stack.length === 0) return {};
+  const last = stack.at(-1)!;
+  const base = cwd ?? process.cwd();
+  const roots = last.read.filter((root) => allows(() => assertSandboxPath(stack, root, "read", base, "root")));
+  const additionalDirectories = roots.filter((root) => {
+    const rel = relative(base, root);
+    return rel.startsWith("..") || isAbsolute(rel);
+  });
+  const anyHost = stack.every((p) => p.network.includes("*"));
+  const hosts = last.network.filter((h) => allows(() => assertSandboxHost(stack, h.replace(/^\*\./, "sub."), "host")));
+  return {
+    ...(additionalDirectories.length ? { additionalDirectories } : {}),
+    sandbox: {
+      enabled: true,
+      autoAllowBashIfSandboxed: false,
+      allowUnsandboxedCommands: false,
+      ...(anyHost ? {} : { network: { allowedDomains: hosts } }),
+    },
+  };
+}
+
 async function loadDefaultDeps(): Promise<ClaudeSdkDeps> {
   const sdk = await import("@anthropic-ai/claude-agent-sdk");
   return {
@@ -314,6 +353,14 @@ function buildInvokableTools(
   return { mcpServers, allowedBuiltin };
 }
 
+/** The node's sandbox check for a native tool; fails closed when the context has none. */
+function sandboxCheck(ctx: ProviderRunContext, toolName: string, input: unknown): void {
+  if (!ctx.checkSandbox) {
+    throw new Error("This flowgraph build cannot check the node's sandbox profile, so the tool call is refused.");
+  }
+  ctx.checkSandbox(toolName, input, { refuseUnknown: true });
+}
+
 export function createClaudeProvider(options: ClaudeProviderOptions = {}): ProviderAdapter {
   const name = options.name ?? "claude";
   let depsPromise: Promise<ClaudeSdkDeps> | undefined;
@@ -333,6 +380,8 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
       builtinTools: [...CLAUDE_BUILTIN_TOOLS],
       mcp: true,
       thinking: ["mode", "budgetTokens", "effort"],
+      // Native tools are checked in a PreToolUse hook; flowgraph tools check themselves.
+      sandboxProfiles: true,
       ...(options.models ? { models: options.models } : {}),
     },
 
@@ -418,6 +467,37 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
       }
       if (req.schema) {
         queryOptions["outputFormat"] = { type: "json_schema", schema: req.schema };
+      }
+
+      // A node's sandbox profile is enforced in a PreToolUse hook: hooks run
+      // before Claude's allow rules, so a builtin listed in allowedTools (which
+      // never reaches canUseTool) is still checked. Claude's own sandbox backs it.
+      if (sandboxesOf(ctx.node).length > 0) {
+        Object.assign(queryOptions, claudeSandboxBacking(sandboxesOf(ctx.node), queryOptions["cwd"] as string | undefined));
+        queryOptions["hooks"] = {
+          PreToolUse: [
+            {
+              hooks: [
+                async (input: unknown) => {
+                  const call = (input ?? {}) as { tool_name?: unknown; tool_input?: unknown };
+                  const toolName = typeof call.tool_name === "string" ? call.tool_name : "";
+                  try {
+                    sandboxCheck(ctx, toolName, call.tool_input);
+                    return { continue: true };
+                  } catch (err) {
+                    return {
+                      hookSpecificOutput: {
+                        hookEventName: "PreToolUse" as const,
+                        permissionDecision: "deny" as const,
+                        permissionDecisionReason: err instanceof Error ? err.message : String(err),
+                      },
+                    };
+                  }
+                },
+              ],
+            },
+          ],
+        };
       }
 
       if (req.permission !== "deny") {

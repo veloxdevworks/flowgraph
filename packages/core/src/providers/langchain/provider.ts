@@ -208,6 +208,8 @@ export function createLangChainProvider(
   return redactProviderErrors({
     name,
     capabilities: {
+      // Every tool goes through ctx.invokeTool; LangChain has no native tools.
+      sandboxProfiles: true,
       imageInput: true,
       toolCalling: typeof model.bindTools === "function",
       contextMessages: true,

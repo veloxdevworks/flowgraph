@@ -7,7 +7,7 @@ import { effectiveModel } from "./model-choice.js";
 
 /** The parts of a provider adapter that config diagnostics read. */
 export type ProviderValidation = Pick<ProviderAdapter, "name" | "validate"> & {
-  capabilities: Pick<ProviderAdapter["capabilities"], "models" | "thinking">;
+  capabilities: Pick<ProviderAdapter["capabilities"], "models" | "thinking" | "sandboxProfiles">;
 };
 
 function providerNameOf(spec: GraphSpec, node: NodeSpec): string | undefined {
@@ -36,13 +36,13 @@ export function offlineProviderValidations(spec: GraphSpec): ProviderValidation[
   for (const [name, cfg] of Object.entries(spec.providers ?? {})) {
     // The SDK adapters live in their own packages; offline, only the
     // with.thinking fields they map are known (see their capabilities).
-    if (cfg?.kind === "claude") out.set(name, { name, capabilities: { thinking: ["mode", "budgetTokens", "effort"] } });
+    if (cfg?.kind === "claude") out.set(name, { name, capabilities: { thinking: ["mode", "budgetTokens", "effort"], sandboxProfiles: true } });
     if (cfg?.kind === "cursor") out.set(name, { name, capabilities: { thinking: ["modelParams"] } });
     if (cfg?.kind !== "langchain") continue;
     out.set(name, {
       name,
       // The configured model is a default, not a list of known models (see factory.ts).
-      capabilities: {},
+      capabilities: { sandboxProfiles: true },
       validate: langchainConfigDiagnostics,
     });
   }
@@ -119,7 +119,11 @@ export function providerConfigDiagnostics(
           : { model: typeof node.model === "string" ? node.model : undefined, modelSource: "node" },
         providerModel,
       );
-      const validateNode = { id: node.id, ...(typeof requested === "string" ? { model: requested } : {}) };
+      const validateNode = {
+        id: node.id,
+        ...(typeof requested === "string" ? { model: requested } : {}),
+        ...((node as { sandbox?: unknown }).sandbox !== undefined ? { sandbox: true } : {}),
+      };
       for (const diag of adapter.validate(node.with ?? {}, validateNode)) {
         out.push({
           severity: diag.severity,
@@ -137,6 +141,15 @@ export function providerConfigDiagnostics(
           path: `nodes.${node.id}.with.tools`,
         });
       }
+    }
+
+    if (adapter && (node as { sandbox?: unknown }).sandbox !== undefined && !adapter.capabilities.sandboxProfiles) {
+      out.push({
+        severity: "error",
+        code: "SANDBOX_UNSUPPORTED",
+        message: `Node "${node.id}" has a sandbox profile, but provider "${name}" runs tools of its own that the profile cannot check; the node would be refused at run time`,
+        path: `nodes.${node.id}.sandbox`,
+      });
     }
 
     const thinking = (node.with as { thinking?: AgentThinking } | undefined)?.thinking;

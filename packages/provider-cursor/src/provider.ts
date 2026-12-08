@@ -239,7 +239,7 @@ export function createCursorProvider(options: CursorProviderOptions = {}): Provi
       ...(options.models ? { models: options.models } : {}),
     },
 
-    validate(config: unknown, node?: { id: string; model?: string | undefined }) {
+    validate(config: unknown, node?: { id: string; model?: string | undefined; sandbox?: boolean | undefined }) {
       const diags: Array<{ severity: "error" | "warning"; message: string }> = [];
       const cfg = config as {
         tools?: Array<Record<string, unknown>>;
@@ -257,6 +257,15 @@ export function createCursorProvider(options: CursorProviderOptions = {}): Provi
           message:
             "Cursor provider cannot gate native builtin tools per-call (no canUseTool callback). " +
             "Use function tools (@flowgraph/tools-fs) or switch to provider: claude for per-call HITL on Read/Edit/Bash.",
+        });
+      }
+
+      if (node?.sandbox) {
+        diags.push({
+          severity: "error",
+          message:
+            `Node "${node.id}" has a sandbox profile, but Cursor's native tools (shell, file edits, search) cannot be checked against it: ` +
+            "the pinned Cursor SDK can only switch its own sandbox on or off. The node is refused at run time; use provider: claude or langchain.",
         });
       }
 

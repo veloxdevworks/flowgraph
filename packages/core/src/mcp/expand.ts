@@ -7,6 +7,7 @@ import type { NodeRunContext } from "../context.js";
 import type { ToolSpec } from "../providers/types.js";
 import type { NormalizedTools, ToolExecutor } from "../providers/tools.js";
 import { assertMcpToolSuccess } from "./tool-result.js";
+import { SandboxDeniedError, sandboxesOf } from "../sandbox/profile.js";
 
 export type McpToolRef = { mcp: string; tools?: string[] | undefined };
 
@@ -54,9 +55,15 @@ export async function expandMcpTools(
       if (t.description) spec.description = t.description;
       if (t.schema) spec.schema = t.schema;
       specs.push(spec);
-      executors.set(name, async (args: unknown, _ctx: NodeRunContext) =>
-        assertMcpToolSuccess(await hub.callTool(server, t.name, args), server, t.name),
-      );
+      executors.set(name, async (args: unknown, ctx: NodeRunContext) => {
+        const stack = sandboxesOf(ctx);
+        if (stack.length > 0) {
+          throw new SandboxDeniedError(
+            `tool "${name}": MCP server "${server}" runs outside the engine, so its tools cannot run under ${stack.at(-1)!.label}`,
+          );
+        }
+        return assertMcpToolSuccess(await hub.callTool(server, t.name, args), server, t.name);
+      });
     }
   }
 

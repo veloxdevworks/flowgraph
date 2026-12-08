@@ -10,6 +10,7 @@ import {
   setCookieRedactions,
 } from "../runtime/secret-redaction.js";
 import { guardedFetch, type OutboundHttpPolicy } from "../outbound-http.js";
+import { assertSandboxUrl, type ResolvedSandbox } from "../sandbox/profile.js";
 
 /** Mask sensitive header values, including names in `runtime.secrets.redact.headers`, before emitting them in events. */
 export function redactHeaders(headers: Record<string, string> | undefined): Record<string, string> {
@@ -96,7 +97,37 @@ export type PerformHttpRequestOptions = {
   signal?: AbortSignal | null;
   /** Host limits on where the request may connect (untrusted graphs). */
   outbound?: OutboundHttpPolicy | undefined;
+  /** The node's sandbox profiles: the URL host, and every redirect's, must be in their network lists. */
+  sandboxes?: readonly ResolvedSandbox[] | undefined;
 };
+
+const MAX_SANDBOX_REDIRECTS = 10;
+
+/** fetch that checks the first URL and every redirect target against the node's sandbox profiles. */
+async function sandboxedFetch(url: string, init: RequestInit, sandboxes: readonly ResolvedSandbox[]): Promise<Response> {
+  let current = url;
+  let currentInit = init;
+  for (let hop = 0; ; hop++) {
+    assertSandboxUrl(sandboxes, current, "http request");
+    const response = await fetch(current, { ...currentInit, redirect: "manual" });
+    const location = response.headers.get("location");
+    if (response.status < 300 || response.status >= 400 || !location) return response;
+    if (hop >= MAX_SANDBOX_REDIRECTS) throw new Error(`http request: more than ${MAX_SANDBOX_REDIRECTS} redirects`);
+    const next = new URL(location, current);
+    // Like fetch, credentials do not follow a redirect to another origin.
+    if (next.origin !== new URL(current).origin) {
+      const headers = new Headers(currentInit.headers);
+      for (const h of ["authorization", "cookie", "proxy-authorization"]) headers.delete(h);
+      currentInit = { ...currentInit, headers };
+    }
+    current = next.toString();
+    // 303, and 301/302 after POST, continue as GET without a body, as fetch does.
+    if (response.status === 303 || ((response.status === 301 || response.status === 302) && currentInit.method === "POST")) {
+      const { body: _body, ...rest } = currentInit;
+      currentInit = { ...rest, method: "GET" };
+    }
+  }
+}
 
 export type PerformHttpRequestResult = {
   status: number;
@@ -151,8 +182,16 @@ export async function performHttpRequest(
   };
 
   const response = opts.outbound
-    ? await guardedFetch(fullUrl, { method, headers: requestHeaders, body, signal: opts.signal ?? null }, opts.outbound)
-    : await fetch(fullUrl, requestInit);
+    ? await guardedFetch(fullUrl, {
+        method,
+        headers: requestHeaders,
+        body,
+        signal: opts.signal ?? null,
+        ...(opts.sandboxes?.length ? { onHop: (hop: URL) => assertSandboxUrl(opts.sandboxes!, hop.toString(), "http request") } : {}),
+      }, opts.outbound)
+    : opts.sandboxes?.length
+      ? await sandboxedFetch(fullUrl, requestInit, opts.sandboxes)
+      : await fetch(fullUrl, requestInit);
 
   if (opts.expectStatus !== "any") {
     const allowedStatuses = opts.expectStatus ?? [200, 201, 202, 204];

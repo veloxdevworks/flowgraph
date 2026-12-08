@@ -1,8 +1,14 @@
+import * as path from "node:path";
 import { z } from "zod";
 import {
   assertNodeTypeAllowed,
+  assertSandboxArgv,
+  assertSandboxShellLine,
+  assertSandboxUrl,
   nodePolicyOf,
   registerTool,
+  sandboxesOf,
+  SandboxDeniedError,
   type NodeRunContext,
 } from "@flowgraph/core";
 import { ServiceReadySchema } from "./schema.js";
@@ -131,9 +137,24 @@ const startProperties = {
   },
 } as const;
 
+/** Under a sandbox profile, the command, its working directory and its ready URL must be allowed. */
+function assertServiceInSandbox(ctx: NodeRunContext, spec: ServiceStartSpec, tool: string): void {
+  const stack = sandboxesOf(ctx);
+  if (stack.length === 0) return;
+  const where = `tool "${tool}"`;
+  if (spec.env && Object.keys(spec.env).length > 0) {
+    throw new SandboxDeniedError(`${where}: env can make an allowed program run other code (LD_PRELOAD, NODE_OPTIONS…), so it is refused under a sandbox profile`);
+  }
+  const cwd = path.resolve(ctx.workspace, spec.cwd ?? ".");
+  if (spec.args !== undefined) assertSandboxArgv(stack, [spec.command, ...spec.args], cwd, where);
+  else assertSandboxShellLine(stack, spec.command, cwd, where);
+  if (spec.ready && "url" in spec.ready) assertSandboxUrl(stack, spec.ready.url, where);
+}
+
 export function registerServiceLifecycleTools(): void {
   registerTool({
     name: "start_service",
+    sandbox: "checked",
     description:
       "Start a long-running background service (e.g. vite, API, DB) tracked for this run/thread. " +
       "Idempotent: starting an already-running name is a no-op. " +
@@ -154,12 +175,17 @@ export function registerServiceLifecycleTools(): void {
         throw new Error('start_service requires a "command" string argument.');
       }
       const spec = buildSpec(args, ctx);
+      assertServiceInSandbox(ctx, spec, "start_service");
       return startService(threadIdOf(ctx), spec);
     },
   });
 
   registerTool({
     name: "stop_service",
+    // Stopping reads, writes and runs nothing the profile governs. Services are
+    // keyed by thread, so any node in the run can stop one another node
+    // started; ownership is a separate control from the sandbox profile.
+    sandbox: "none",
     description:
       "Stop a named background service in this run/thread. " +
       "Returns status stopped or not_found.",
@@ -191,6 +217,7 @@ export function registerServiceLifecycleTools(): void {
 
   registerTool({
     name: "restart_service",
+    sandbox: "checked",
     description:
       "Stop (if running) then start a named background service in this run/thread. " +
       "Same arguments as start_service. Auto-stopped at run end unless keepAlive is true.",
@@ -209,6 +236,7 @@ export function registerServiceLifecycleTools(): void {
         throw new Error('restart_service requires a "command" string argument.');
       }
       const spec = buildSpec(args, ctx);
+      assertServiceInSandbox(ctx, spec, "restart_service");
       return restartService(threadIdOf(ctx), spec);
     },
   });

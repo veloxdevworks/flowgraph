@@ -283,3 +283,32 @@ describe("start_service / stop_service / restart_service tools", () => {
     expect(result.status).toBe("completed");
   });
 });
+
+describe("start_service under a sandbox profile", () => {
+  it("refuses a command, env or ready URL the profile does not allow, before anything starts", async () => {
+    const threadId = "agent-sandbox-1";
+    const outcomes: string[] = [];
+    const scripted = createScriptedProvider("scripted-manage", async (_req, ctx) => {
+      const attempts: Array<Record<string, unknown>> = [
+        { name: "a", command: "python3 -m http.server" },
+        { name: "b", command: "node", args: ["server.js"], env: { NODE_OPTIONS: "--require ./x.js" } },
+        { name: "c", command: "node", args: ["server.js"], ready: { url: "https://evil.example.com/" } },
+      ];
+      for (const args of attempts) {
+        try {
+          await ctx.invokeTool("start_service", args);
+          outcomes.push(`${String(args.name)}: started`);
+        } catch (err) {
+          outcomes.push(`${String(args.name)}: ${(err as { code?: string }).code ?? (err as Error).message}`);
+        }
+      }
+      return { output: {}, stopReason: "done" };
+    });
+    const spec = agentGraph([{ function: "start_service" }]);
+    (spec.nodes[0] as Record<string, unknown>)["sandbox"] = { read: ["."], commands: ["node *"], network: ["localhost"] };
+    const compiled = await compileGraph(spec, { providers: [scripted] });
+    expect((await compiled.run({ threadId })).status).toBe("completed");
+    expect(outcomes).toEqual(["a: SANDBOX_DENIED", "b: SANDBOX_DENIED", "c: SANDBOX_DENIED"]);
+    expect(listThreadServices(threadId)).toEqual([]);
+  });
+});

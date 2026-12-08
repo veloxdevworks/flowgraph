@@ -16,6 +16,7 @@ triggers: [ ... ]           # optional — host-interpreted auto-start condition
 imports: [ ... ]            # optional — reusable subgraphs/skills/node packages
 config: { ... }             # optional — graph-level config/defaults
 secrets: [ ... ]            # optional — host environment variables the graph may read
+sandboxes: { ... }          # optional — named sandbox profiles nodes refer to with sandbox: <name>
 state: { ... }              # optional — channel (state) definitions
 inputs: [ ... ]             # optional — typed run parameters with defaults (collected before start)
 outputs: [ ... ]            # optional — values a subgraph file returns to its caller
@@ -239,6 +240,7 @@ nodes:
     retry: { maxAttempts: 3, backoff: exponential }   # optional; overrides runtime.retry
     timeout: 120s                 # optional; overrides runtime.timeoutDefault
     when: "{{ state.issue != null }}"                  # optional; guard (skip if false)
+    sandbox: reviewer             # optional; a sandboxes name or an inline profile (see below)
     on:                           # optional; per-node hook bindings (see docs/06)
       error: continue             # continue | fail | route:<nodeId>
 ```
@@ -278,6 +280,30 @@ nodes:
 - Two directly connected nodes with the same labels and `target` produce the warning `PLACEMENT_ADJACENT_HOPS`: each is its own round trip through the coordinator, so group them in a subgraph.
 
 A node whose labels the local host satisfies runs in-process as usual. Otherwise the engine dispatches it to a matching worker from the host's topology, or fails before the run starts with `PLACEMENT_UNSATISFIED`. How placed nodes are resolved, named, reconnected and reported is in [07 — Runtime §6a](./07-runtime-and-execution.md#6a-node-placement); the design is [ADR-0020](./adr/0020-node-placement.md). `runsOn.wait` is rejected: queueing for a matching worker is not available. Gates inside a placed subgraph are not forwarded (`PLACEMENT_GATE_NOT_FORWARDED` warns), and artifacts are not staged.
+
+### `sandbox` (what a node may reach)
+
+`sandbox` limits which folders a node may read and write, which commands it may run and which network hosts it may contact. Write the profile inline, or name one declared under the top-level `sandboxes`:
+
+```yaml
+sandboxes:
+  reviewer:
+    read: [.]                    # relative to the node's workspace, or absolute
+    write: [review]              # writable roots are readable too
+    commands: [git diff *, git log *]
+    network: []                  # omitted or empty: no hosts
+
+nodes:
+  - id: review
+    type: agent
+    sandbox: reviewer
+  - id: test
+    type: shell
+    sandbox: { read: [.], write: [coverage], commands: ["pnpm test *"] }
+    with: { command: pnpm, args: [test] }
+```
+
+Anything a profile does not list is refused with `SANDBOX_DENIED`. A `subgraph` or `map` node's profile also applies to every node inside it. What each node type checks, and what a profile cannot see, is in [11 — Local tools §3](./11-local-tools.md#3-sandbox-profiles-per-node).
 
 ## 6. `edges`
 

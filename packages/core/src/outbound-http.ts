@@ -218,6 +218,8 @@ export interface GuardedFetchInit {
   headers?: Record<string, string>;
   body?: string | undefined;
   signal?: AbortSignal | null;
+  /** Called with every URL (the first and each redirect) before it is requested; throw to refuse. */
+  onHop?: ((url: URL) => void) | undefined;
 }
 
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
@@ -273,6 +275,7 @@ async function guardedFetchOnce(
   for (const [k, v] of Object.entries(init.headers ?? {})) headers[k.toLowerCase()] = v;
 
   for (let hop = 0; ; hop++) {
+    init.onHop?.(url);
     if (policy.publicOnly) checkTarget(url, policy, hop);
     const res = await requestOnce(url, { method, headers, body, signal: init.signal ?? null }, policy.publicOnly ? guardedLookup(url, policy, hop, resolve) : undefined);
     const location = res.headers.location;

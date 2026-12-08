@@ -13,6 +13,7 @@ const statusSchema = z.object({
 export function registerListServiceTools(): void {
   registerTool({
     name: "list_services",
+    sandbox: "none",
     description:
       "List background services started by `service` nodes in this run/thread. " +
       "Returns name, status, pid, port, url, and startedAt for each tracked service.",
@@ -29,6 +30,7 @@ export function registerListServiceTools(): void {
 
   registerTool({
     name: "service_status",
+    sandbox: "none",
     description:
       "Look up the status of a single named background service in this run/thread. " +
       "Returns status running|stopped|not_found plus pid/port/url when available.",

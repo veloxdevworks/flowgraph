@@ -87,6 +87,8 @@ export function createDeepAgentsProvider(options: DeepAgentsProviderOptions): Pr
     name,
     capabilities: {
       ...fallback.capabilities,
+      // Every tool goes through ctx.invokeTool; Deep Agents' own filesystem is not used.
+      sandboxProfiles: true,
       builtinTools: ["Read", "Edit", "Write", "Bash", "Glob"],
     },
     ...(fallback.validate ? { validate: fallback.validate.bind(fallback) } : {}),

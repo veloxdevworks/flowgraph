@@ -18,6 +18,8 @@ export {
   ReducerSchema,
   NodeSpecSchema,
   RunsOnSchema,
+  SandboxProfileSchema,
+  NodeSandboxSchema,
   RunsOnObjectSchema,
   PlacementLabelSchema,
   PLACEMENT_LABEL_PATTERN,
@@ -118,6 +120,7 @@ export type { HookEventName } from "./hooks.js";
 
 export type {
   RunsOn,
+  SandboxProfile,
   NormalizedRunsOn,
   GraphSpec,
   NodeSpec,

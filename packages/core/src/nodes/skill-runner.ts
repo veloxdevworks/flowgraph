@@ -18,6 +18,7 @@ import { DEFAULT_INHERITED_ENV, pickHostEnv } from "../runtime/child-env.js";
 import { assertSecretDeclared, declaredSecretsOf } from "../runtime/secret-scope.js";
 import { assertSecretAllowed, nodePolicyOf } from "../node-policy.js";
 import type { NodeRunContext } from "../context.js";
+import { assertSandboxArgv, SandboxDeniedError, sandboxesOf } from "../sandbox/profile.js";
 
 export const DEFAULT_SKILL_MAX_BUFFER = 10 * 1024 * 1024;
 
@@ -81,6 +82,17 @@ export async function runSkill(
   ctx.emit("skill.start", { skill: skill.frontMatter.name, inputs: Object.keys(input) });
 
   const execute = async (skillCtx: NodeRunContext): Promise<unknown> => {
+    const sandboxes = sandboxesOf(skillCtx);
+    if (sandboxes.length > 0) {
+      const where = `skill "${skill.frontMatter.name}"`;
+      if (skill.frontMatter.kindOf === "command" && skill.frontMatter.command) {
+        assertSandboxArgv(sandboxes, skill.frontMatter.command, skillCtx.workspace, where);
+      } else {
+        throw new SandboxDeniedError(
+          `${where}: an executable skill runs its handler inside this process, which ${sandboxes.at(-1)!.label} cannot confine; use a command skill`,
+        );
+      }
+    }
     if (skill.frontMatter.kindOf === "executable" && skill.handlerPath) {
       const mod = (await import(skill.handlerPath)) as { default?: unknown; handler?: unknown };
       const handler = (mod.default ?? mod.handler) as

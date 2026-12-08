@@ -4,6 +4,7 @@
  * Makes outbound HTTP requests. Renders {{ }} in URL/headers/body.
  */
 
+import { sandboxesOf } from "../sandbox/profile.js";
 import { z } from "zod";
 import { HttpWithSchema } from "@flowgraph/spec";
 import { renderDeep } from "@flowgraph/expr";
@@ -66,6 +67,7 @@ export const httpNode = defineNode<Config>({
             ...(config.expect?.status ? { expectStatus: config.expect.status } : {}),
             signal: ctx.signal ?? null,
             outbound: nodePolicyOf(ctx)?.outboundHttp,
+            sandboxes: sandboxesOf(ctx),
           });
 
           if (config.once) {

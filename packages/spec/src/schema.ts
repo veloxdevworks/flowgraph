@@ -1206,6 +1206,58 @@ export function normalizeRunsOn(value: RunsOn): NormalizedRunsOn {
 }
 
 // ---------------------------------------------------------------------------
+// Sandbox profiles — what a node's tools, commands and scripts may reach
+// ---------------------------------------------------------------------------
+
+/** A filesystem root: relative to the node's workspace, or absolute. Plain data, no templates. */
+const SandboxRootSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .refine((v) => !v.includes("{{"), "sandbox roots are plain paths; templates are not allowed")
+  .refine((v) => !v.startsWith("~"), "sandbox roots cannot start with ~; use an absolute path or one relative to the workspace")
+  .refine((v) => !v.includes("\0"), "invalid path");
+
+/**
+ * A command pattern: words separated by spaces. `*` inside a word matches any
+ * characters in that word; a last word of `*` matches any remaining arguments
+ * (none included). `*` alone allows every command. Not a regex and not a shell.
+ */
+const SandboxCommandSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .refine((v) => !v.includes("{{"), "command patterns are plain text; templates are not allowed");
+
+/** A network host: `api.github.com`, `*.npmjs.org` (subdomains only), or `*` for any host. */
+const SandboxHostSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .regex(/^(\*|(\*\.)?[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*)$/, "a host is a name such as api.github.com, *.example.com or *");
+
+/**
+ * What a node may reach. Anything a list does not name is refused; an omitted
+ * list allows nothing of that kind. Writable roots are readable too.
+ */
+export const SandboxProfileSchema = z
+  .object({
+    read: z.array(SandboxRootSchema).optional().describe("Readable roots (relative to the node workspace, or absolute)"),
+    write: z.array(SandboxRootSchema).optional().describe("Writable roots; also readable"),
+    commands: z.array(SandboxCommandSchema).optional().describe("Command patterns a node may run, e.g. \"git status\", \"pnpm test *\""),
+    network: z.array(SandboxHostSchema).optional().describe("Network hosts, e.g. api.github.com, *.npmjs.org, or *"),
+  })
+  .strict();
+
+export type SandboxProfile = z.infer<typeof SandboxProfileSchema>;
+
+/** Node `sandbox`: the name of a graph `sandboxes` entry, or an inline profile. */
+export const NodeSandboxSchema = z.union([
+  z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]*$/, "a sandbox profile name starts with a letter"),
+  SandboxProfileSchema,
+]);
+
+// ---------------------------------------------------------------------------
 // Node spec (generic — `with` is typed per-type after resolution)
 // ---------------------------------------------------------------------------
 
@@ -1269,6 +1321,9 @@ export const NodeSpecSchema = z.object({
   timeout: DurationSchema.optional(),
   runsOn: RunsOnSchema.optional().describe(
     "Run this node on a machine that has all these labels (ADR-0020). Not allowed on hitl, workshop or wait.",
+  ),
+  sandbox: NodeSandboxSchema.optional().describe(
+    "What this node's tools, commands and scripts may reach: a graph sandboxes name or an inline profile",
   ),
   when: z.string().optional().describe("Guard expression — skip node if false"),
   on: z
@@ -1894,6 +1949,10 @@ export const GraphSpecObjectSchema = z.object({
   edges: z.array(EdgeSpecSchema),
   /** Host environment variables this graph may read (see SecretsSchema). */
   secrets: SecretsSchema.optional(),
+  /** Named sandbox profiles that nodes in this graph refer to with `sandbox: <name>`. */
+  sandboxes: z
+    .record(z.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]*$/, "a sandbox profile name starts with a letter"), SandboxProfileSchema)
+    .optional(),
   runtime: RuntimeSchema.optional(),
 });
 

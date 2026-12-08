@@ -117,4 +117,37 @@ describe("@flowgraph/provider-cursor", () => {
     const local = created?.["local"] as { trust?: boolean } | undefined;
     expect(local?.trust).toBe(true);
   });
+
+  it("refuses a node with a sandbox profile, since Cursor's native tools cannot be checked", async () => {
+    let created = false;
+    const provider = createCursorProvider({
+      apiKey: "test-key",
+      agentFactory: async (options) => {
+        created = true;
+        return fakeAgentFactory([])(options);
+      },
+    });
+    const spec = baseSpec({ prompt: "go", output: { to: "answer" } });
+    (spec.nodes[0] as Record<string, unknown>)["sandbox"] = { read: ["."], commands: ["git status"] };
+    await expect(compileGraph(spec, { providers: [provider] })).rejects.toThrow(/sandbox profile/);
+    expect(created).toBe(false);
+
+    const problem = provider.validate!({}, { id: "agent", sandbox: true }).find((d) => d.message.includes("sandbox profile"));
+    expect(problem?.severity).toBe("error");
+  });
+
+  it("leaves Cursor's sandbox alone without a profile", async () => {
+    let created: Record<string, unknown> | undefined;
+    const factory = fakeAgentFactory([]);
+    const provider = createCursorProvider({
+      apiKey: "test-key",
+      agentFactory: async (options) => {
+        created = options;
+        return factory(options);
+      },
+    });
+    const compiled = await compileGraph(baseSpec({ prompt: "go", output: { to: "answer" } }), { providers: [provider] });
+    await compiled.run({ input: {} });
+    expect((created?.["local"] as Record<string, unknown>)["sandboxOptions"]).toBeUndefined();
+  });
 });

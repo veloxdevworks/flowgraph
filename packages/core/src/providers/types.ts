@@ -37,6 +37,13 @@ export interface ProviderCapabilities {
    * any other field fails with `PROVIDER_THINKING_UNSUPPORTED` before the call.
    */
   thinking?: Array<keyof AgentThinking>;
+  /**
+   * The adapter checks every tool call against a node's sandbox profile:
+   * all tools go through `invokeTool` / `checkToolCall`, or native tools are
+   * checked before they run (Claude's PreToolUse hook). Without it, an agent
+   * node with a sandbox profile is refused (SANDBOX_UNSUPPORTED).
+   */
+  sandboxProfiles?: boolean;
 }
 
 /** Per-node reasoning control (`with.thinking`). */
@@ -138,6 +145,13 @@ export interface ProviderRunContext {
    * Returns possibly-mutated args; throws on deny/veto.
    */
   checkToolCall(name: string, args: unknown): Promise<unknown>;
+  /**
+   * The node's sandbox profile check alone, for an adapter that sees a
+   * native tool call before its own permission rules (Claude's PreToolUse
+   * hook). Throws SANDBOX_DENIED; no-op without a profile. `checkToolCall`
+   * runs the same check.
+   */
+  checkSandbox?(name: string, args: unknown, opts?: { refuseUnknown?: boolean }): void;
   /** Hook-aware result mutation after a tool call completes. */
   reportToolResult(name: string, args: unknown, result: unknown): Promise<unknown>;
   emit(type: AgentEvent["type"], data: unknown): void;
@@ -163,6 +177,8 @@ export interface ProviderRunContext {
 export interface ProviderValidateNode {
   id: string;
   model?: string | undefined;
+  /** The node declares a sandbox profile. */
+  sandbox?: boolean | undefined;
 }
 
 export interface ProviderAdapter {

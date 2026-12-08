@@ -42,6 +42,25 @@ export {
 export { compileGraph, resolveGraphWorkspace, ResumeAttemptsExhaustedError, assertResumeValue } from "./compiler.js";
 export { readThreadWorkspace } from "./runtime/thread-workspace.js";
 export {
+  NODE_SANDBOX,
+  SANDBOX_ENFORCING_TYPES,
+  SandboxDeniedError,
+  assertSandboxArgv,
+  assertSandboxHost,
+  assertSandboxPath,
+  assertSandboxShellLine,
+  assertSandboxToolCall,
+  assertSandboxUrl,
+  commandMatches,
+  resolveSandboxProfile,
+  sandboxAllowsAnyHost,
+  sandboxesOf,
+  type ResolvedSandbox,
+  type SandboxAccess,
+  type SandboxToolCheck,
+} from "./sandbox/profile.js";
+export { parseShellLine, ShellLineRefused, type SimpleCommand } from "./sandbox/shell-words.js";
+export {
   NODE_POLICY,
   NodePolicyError,
   assertNodeTypeAllowed,
@@ -310,6 +329,7 @@ export {
   skillInputsSchema,
   mergeTools,
   checkToolCall,
+  checkSandboxToolCall,
   reportToolResult,
   requireToolApproval,
 } from "./providers/index.js";
