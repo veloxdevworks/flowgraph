@@ -2,7 +2,7 @@ import { renderDeep } from "@flowgraph/expr";
 import { stdin, stdout } from "node:process";
 import type { McpServerDefs } from "@flowgraph/mcp";
 import type { GraphSpec } from "@flowgraph/spec";
-import { assertSecretDeclared, type CompileOptions, type McpHub } from "@flowgraph/core";
+import { assertSecretDeclared, withLaunchConfigs, type CompileOptions, type McpHub, type McpServerDefsForLaunch } from "@flowgraph/core";
 import { lazyOptionalImport } from "./optional-deps.js";
 
 const loadMcp = lazyOptionalImport<typeof import("@flowgraph/mcp")>(
@@ -150,7 +150,8 @@ export async function mcpHubOption(
   };
   if (extra.interactiveOAuth !== undefined) hubOpts.interactiveOAuth = extra.interactiveOAuth;
   if (extra.onOAuthRedirect) hubOpts.onOAuthRedirect = extra.onOAuthRedirect;
-  return { mcp: mcp.createMcpHub(defs, hubOpts) };
+  // A `kind: cli` provider hands these servers to the agent CLI (claude --mcp-config).
+  return { mcp: withLaunchConfigs(mcp.createMcpHub(defs, hubOpts), defs as McpServerDefsForLaunch) };
 }
 
 /** Close an MCP hub if present (safe no-op). */

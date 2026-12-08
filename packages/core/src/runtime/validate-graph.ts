@@ -1094,7 +1094,12 @@ export function sandboxDiagnostics(spec: GraphSpec, reg: NodeRegistry = registry
       out.push({ severity: "error", code: "SANDBOX_NAMED_PLACED", path: `${path}.sandbox`, message: `Node "${node.id}" runs elsewhere (runsOn), so its sandbox must be written inline rather than named` });
     }
     const tools = (node.with as { tools?: unknown } | undefined)?.tools;
-    if (Array.isArray(tools) && tools.some((t) => isRecord(t) && "mcp" in t)) {
+    // A best-effort local CLI runs the node without the profile (lint says so
+    // through SANDBOX_NOT_ENFORCED); its MCP servers are the CLI's own.
+    const providerName = typeof node.provider === "string" ? node.provider : spec.config?.defaults?.provider;
+    const providerCfg = typeof providerName === "string" ? (spec.providers?.[providerName] as { kind?: string; strict?: boolean } | undefined) : undefined;
+    const bestEffortCli = providerCfg?.kind === "cli" && providerCfg.strict !== true;
+    if (!bestEffortCli && Array.isArray(tools) && tools.some((t) => isRecord(t) && "mcp" in t)) {
       out.push({ severity: "error", code: "SANDBOX_MCP_UNSUPPORTED", path: `${path}.sandbox`, message: `Node "${node.id}": MCP servers run outside the engine, so MCP tools cannot run under a sandbox profile` });
     }
   };

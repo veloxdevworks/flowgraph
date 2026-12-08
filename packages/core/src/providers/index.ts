@@ -49,6 +49,9 @@ export {
   cliVendorForProviderKind,
   apiKeyEnvForProviderKind,
   hasApiKey,
+  cliProviderCapabilities,
+  cliFallbackOptions,
+  CLAUDE_CLI_BUILTIN_TOOLS,
   type CliVendor,
   type CliProviderOptions,
 } from "./cli.js";
