@@ -8,6 +8,13 @@ export {
 } from "./loader.js";
 export type { ValidateSpecOptions } from "./loader.js";
 export { hostSupportDiagnostics, type HostSupportOptions } from "./runtime/host-support.js";
+export {
+  mcpHostDiagnostics,
+  resolveMcpConnectors,
+  unresolvedMcpConnectors,
+  type McpConnectorDefs,
+  type McpHostOptions,
+} from "./runtime/mcp-host.js";
 export { loadGraphImports, readGraphImportAliases, withUnresolvedImports } from "./runtime/load-imports.js";
 export type { LoadGraphImportsOptions, LoadGraphImportsResult, GraphImportAliases } from "./runtime/load-imports.js";
 export {
@@ -47,13 +54,16 @@ export {
   SandboxDeniedError,
   assertSandboxArgv,
   assertSandboxHost,
+  assertSandboxMcp,
   assertSandboxPath,
   assertSandboxShellLine,
   assertSandboxToolCall,
   assertSandboxUrl,
   commandMatches,
+  mcpGrantMatches,
   resolveSandboxProfile,
   sandboxAllowsAnyHost,
+  sandboxAllowsMcp,
   sandboxesOf,
   type ResolvedSandbox,
   type SandboxAccess,

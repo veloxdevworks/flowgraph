@@ -23,6 +23,46 @@ mcpServers:
       clientName: flowgraph
 ```
 
+## Host connectors and which definition wins
+
+A host can add MCP servers of its own to every run. Flowgraph Desktop does this with the servers set up in **Settings → Connectors**; the CLI has none. A graph uses them in one of two ways:
+
+```yaml
+mcpServers:
+  atlassian: { connector: atlassian }   # use Desktop's "atlassian" connector, explicitly
+  jira: { connector: atlassian }        # the same connector, under the name "jira"
+
+nodes:
+  - id: research
+    type: agent
+    with:
+      prompt: …
+      tools: [{ mcp: atlassian }]       # or a connector name the graph does not mention at all
+```
+
+- **`{ connector: name }`** names a connector instead of defining a server. Its key is the name nodes use. A host that has no connector of that name refuses it at lint with `MCP_CONNECTOR_UNKNOWN` (the CLI always does), so define the server in the graph when it must run outside Desktop.
+- **A server the graph defines wins over a connector of the same name.** The run uses the graph's `transport`, `url`, `headers` and so on, and the connector is ignored. Desktop's lint warns with `MCP_SERVER_SHADOWS_CONNECTOR`; replace the entry with `{ connector: name }`, or remove it, to use the connector.
+- **A connector the graph does not mention** is still available under its own name, so `tools: [{ mcp: atlassian }]` works in Desktop with no `mcpServers` entry. Writing `{ connector: … }` makes the dependency visible to readers and to other hosts.
+- **An MCP reference that names neither** a graph server nor a connector (`tools: [{ mcp: x }]` or an `mcp` node's `server`) is an error at lint, `MCP_SERVER_UNKNOWN`, rather than a failure mid-run. The CLI reports it in `flowgraph validate` and before `flowgraph run`.
+
+Hosts embedding the engine report these with `mcpHostDiagnostics(spec, { connectors, hostName })` and replace `{ connector }` entries with their own definitions with `resolveMcpConnectors(spec, defs)` before building the MCP hub. Run the diagnostics on the graph a run starts from: a `uses` subgraph file shares its caller's servers.
+
+## MCP under a sandbox profile
+
+A node with a `sandbox` profile may call only the MCP servers and tools the profile lists under `mcp`:
+
+```yaml
+sandboxes:
+  research:
+    read: [.]
+    mcp:
+      - atlassian:get*          # read-only Jira / Confluence tools
+      - atlassian:search*
+      - browser                 # every tool of the browser server
+```
+
+See [11 — Local tools §3](./11-local-tools.md#mcp-servers-under-a-profile) for how grants match and what a grant does not cover.
+
 ## Consumption modes
 
 | Mode | YAML | Use case |
@@ -116,6 +156,9 @@ Declare `MY_API_TOKEN` under `secrets:` and set it in `.env` (loaded automatical
 | "No checkpoint found" on resume | Enable `runtime.checkpoint.backend: sqlite` with a persistent path |
 | Empty tool list | Verify server is running (stdio) or tokens are valid (HTTP/OAuth) |
 | Tool call blocked | Check `permission: ask`, `runtime.hooks`, or `--on-interrupt fail` |
+| `SANDBOX_DENIED` on an MCP tool | Add the server, or `server:tool`, to the node's sandbox `mcp` list |
+| `MCP_SERVER_UNKNOWN` | Declare the server under `mcpServers`, or (Desktop) add a connector with that name |
+| Desktop ignores a working connector | The graph defines a server with the same name (`MCP_SERVER_SHADOWS_CONNECTOR`); use `{ connector: name }` |
 
 ## Examples
 

@@ -1140,7 +1140,34 @@ export const McpAuthSchema = z.object({
   tokenStoreKey: z.string().optional(),
 });
 
+/**
+ * `{ connector: <name> }`: use the MCP connector the host provides under that
+ * name (for example one set up in Flowgraph Desktop's Connectors) instead of
+ * defining the server in the graph. The entry's own key is the name nodes use,
+ * so `jira: { connector: atlassian }` exposes the `atlassian` connector as `jira`.
+ * Hosts with no connectors (the CLI) refuse it at lint.
+ */
+export const McpConnectorRefSchema = z
+  .object({
+    connector: z.string().trim().min(1).describe("Name of a connector the host provides"),
+  })
+  .strict();
+
+export type McpConnectorRef = z.infer<typeof McpConnectorRefSchema>;
+
+/** True for an `mcpServers` entry that names a host connector rather than defining a server. */
+export function isMcpConnectorRef(value: unknown): value is McpConnectorRef {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    typeof (value as { connector?: unknown }).connector === "string" &&
+    !("transport" in value)
+  );
+}
+
 export const McpServerSchema = z.union([
+  McpConnectorRefSchema,
   z.object({
     transport: z.literal("stdio"),
     command: z.string(),
@@ -1237,6 +1264,18 @@ const SandboxHostSchema = z
   .regex(/^(\*|(\*\.)?[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*)$/, "a host is a name such as api.github.com, *.example.com or *");
 
 /**
+ * An MCP grant: `server` (every tool and resource of that server) or
+ * `server:tool`, where `*` in the tool part matches any characters
+ * (`atlassian:get*`). The server is a `mcpServers` name. A grant trusts the
+ * server: it runs outside the engine, so the profile's roots, commands and
+ * hosts do not apply to what it does.
+ */
+const SandboxMcpGrantSchema = z
+  .string()
+  .trim()
+  .regex(/^[^:*\s]+(:[^\s]+)?$/, "an MCP grant is a server name, or server:tool (a * in the tool part matches any characters)");
+
+/**
  * What a node may reach. Anything a list does not name is refused; an omitted
  * list allows nothing of that kind. Writable roots are readable too.
  */
@@ -1246,6 +1285,10 @@ export const SandboxProfileSchema = z
     write: z.array(SandboxRootSchema).optional().describe("Writable roots; also readable"),
     commands: z.array(SandboxCommandSchema).optional().describe("Command patterns a node may run, e.g. \"git status\", \"pnpm test *\""),
     network: z.array(SandboxHostSchema).optional().describe("Network hosts, e.g. api.github.com, *.npmjs.org, or *"),
+    mcp: z
+      .array(SandboxMcpGrantSchema)
+      .optional()
+      .describe("MCP servers or tools the node may call, e.g. atlassian, atlassian:getJiraIssue, atlassian:search*"),
   })
   .strict();
 

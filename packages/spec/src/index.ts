@@ -73,6 +73,8 @@ export {
   WaitWithSchema,
   McpWithSchema,
   McpServerSchema,
+  McpConnectorRefSchema,
+  isMcpConnectorRef,
   McpAuthSchema,
   ConfigSchema,
   LangChainVendorSchema,
@@ -121,6 +123,7 @@ export type { HookEventName } from "./hooks.js";
 export type {
   RunsOn,
   SandboxProfile,
+  McpConnectorRef,
   NormalizedRunsOn,
   GraphSpec,
   NodeSpec,

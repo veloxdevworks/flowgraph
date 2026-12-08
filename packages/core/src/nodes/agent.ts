@@ -146,7 +146,7 @@ export const agentNode = defineNode<Config>({
           ({ specs, executors } = mergeTools({ specs, executors }, expanded));
         }
         if (mcpRefs.length > 0) {
-          const expanded = await expandMcpTools(mcpRefs, requireMcpHub(ctx));
+          const expanded = await expandMcpTools(mcpRefs, requireMcpHub(ctx), sandboxesOf(ctx));
           ({ specs, executors } = mergeTools({ specs, executors }, expanded));
         }
 

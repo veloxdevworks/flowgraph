@@ -3,7 +3,7 @@ import { Command } from "commander";
 import pc from "picocolors";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { graphEdges, loadGraph, readThreadWorkspace, resolveGraphWorkspace, validateSpec, memoryHostDiagnostics, hostSupportDiagnostics, compileGraph, consoleSink, loadGraphImports, readGraphImportAliases, withUnresolvedImports, preflightGraphSkills, preflightGraphAgents, preflightGraphRequires, closeWebhookServers, PlacementUnsatisfiedError, decodeCliInput, resolveGraphInput, isInputValidationError, type RunOptions, type ResumeOptions, type InterruptInfo, type RunResult } from "@flowgraph/core";
+import { graphEdges, loadGraph, readThreadWorkspace, resolveGraphWorkspace, validateSpec, memoryHostDiagnostics, hostSupportDiagnostics, mcpHostDiagnostics, compileGraph, consoleSink, loadGraphImports, readGraphImportAliases, withUnresolvedImports, preflightGraphSkills, preflightGraphAgents, preflightGraphRequires, closeWebhookServers, PlacementUnsatisfiedError, decodeCliInput, resolveGraphInput, isInputValidationError, type RunOptions, type ResumeOptions, type InterruptInfo, type RunResult } from "@flowgraph/core";
 import { isError, generateJsonSchema, type Diagnostic } from "@flowgraph/spec";
 import { buildRecoveryCommand } from "./recovery-command.js";
 import { buildMediaCommand } from "./media-command.js";
@@ -188,6 +188,7 @@ program
         ...validateSpec(spec),
         ...memoryHostDiagnostics(spec, { memoryBackends: CLI_MEMORY_BACKENDS, hostName: "flowgraph CLI" }),
         ...hostSupportDiagnostics(spec, { hostName: "flowgraph CLI" }),
+        ...mcpHostDiagnostics(spec, { hostName: "flowgraph CLI" }),
       ]));
 
       if (opts.preflight) {
@@ -279,6 +280,7 @@ program
       ...validateSpec(spec, { registry: imported.registry }),
       ...memoryHostDiagnostics(spec, { memoryBackends: CLI_MEMORY_BACKENDS, hostName: "flowgraph CLI" }),
       ...hostSupportDiagnostics(spec, { hostName: "flowgraph CLI" }),
+      ...mcpHostDiagnostics(spec, { hostName: "flowgraph CLI" }),
     ];
     const fatalDiags = uniqueDiagnostics([...loadDiags, ...lintDiags]).filter(isError);
     if (fatalDiags.length > 0) {

@@ -283,7 +283,7 @@ A node whose labels the local host satisfies runs in-process as usual. Otherwise
 
 ### `sandbox` (what a node may reach)
 
-`sandbox` limits which folders a node may read and write, which commands it may run and which network hosts it may contact. Write the profile inline, or name one declared under the top-level `sandboxes`:
+`sandbox` limits which folders a node may read and write, which commands it may run, which network hosts it may contact and which MCP servers or tools it may call. Write the profile inline, or name one declared under the top-level `sandboxes`:
 
 ```yaml
 sandboxes:
@@ -292,6 +292,7 @@ sandboxes:
     write: [review]              # writable roots are readable too
     commands: [git diff *, git log *]
     network: []                  # omitted or empty: no hosts
+    mcp: [atlassian:get*]        # MCP servers or server:tool grants; omitted: none
 
 nodes:
   - id: review
