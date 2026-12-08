@@ -38,6 +38,7 @@ export {
   type ScopedMemory,
   type MemoryPolicy,
   type MemoryOpSource,
+  type MemoryWriteNotice,
   type MemoryReadOptions,
   type MemorySearchOptions,
   type MemoryWriteOptions,

@@ -112,6 +112,33 @@ async function run(spec: GraphSpec, backend: MemoryBackend, threadId = `t-${Math
   return c.run({ threadId, onInterrupt: "fail", ...(input ? { input } : {}) });
 }
 
+describe("memory.write events", () => {
+  it("reports each committed write with scope, key, op and version, never the value", async () => {
+    const c = await compileGraph(fnGraph("g", "mtBump"), { checkpointer: "memory", memory: { backend: createInMemoryMemoryBackend(), identity } });
+    const writes: unknown[] = [];
+    c.events.subscribe((e) => {
+      if (e.type === "memory.write") writes.push({ data: e.data, nodeId: e.scope?.nodeId });
+    });
+    await c.run({ threadId: "w1", onInterrupt: "fail" });
+    await c.run({ threadId: "w2", onInterrupt: "fail" });
+    expect(writes).toEqual([
+      { data: { nodeId: "n", op: "increment", scope: "graph", key: "n", version: 1, deduped: false }, nodeId: "n" },
+      { data: { nodeId: "n", op: "increment", scope: "graph", key: "n", version: 2, deduped: false }, nodeId: "n" },
+    ]);
+  });
+
+  it("does not report a refused write", async () => {
+    const c = await compileGraph(fnGraph("g", "mtSecret"), { checkpointer: "memory", memory: { backend: createInMemoryMemoryBackend(), identity } });
+    const types: string[] = [];
+    c.events.subscribe((e) => {
+      types.push(e.type);
+    });
+    const r = await c.run({ threadId: "w3", onInterrupt: "fail" });
+    expect(r.state["out"]).toBe("MEMORY_SECRET_DETECTED");
+    expect(types).not.toContain("memory.write");
+  });
+});
+
 describe("ctx.memory exposure", () => {
   it("runtime.memory exposes ctx.memory and the run's scope", async () => {
     const r = await run(fnGraph("g", "mtExpose"), createInMemoryMemoryBackend());

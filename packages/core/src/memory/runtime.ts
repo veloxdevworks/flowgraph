@@ -245,7 +245,7 @@ export class MemoryRuntime {
   memoryForConfig(
     lgConfig: { configurable?: Record<string, unknown> } | undefined,
     nodeId: string,
-    meta?: { runId?: string | undefined; threadId?: string | undefined },
+    meta?: { runId?: string | undefined; threadId?: string | undefined; onWrite?: MemoryOpSource["onWrite"] },
     legacy?: { checkpointNs?: string | undefined; nodeId: string; cursor?: LegacyWriteCursor | undefined },
     tool?: { name: string; argsHash: string },
   ): ScopedMemory | undefined {
@@ -257,6 +257,7 @@ export class MemoryRuntime {
       taskId: typeof conf["__pregel_task_id"] === "string" ? conf["__pregel_task_id"] : undefined,
       nodeId: MemoryRuntime.nodeIdForScope(scope?.path, nodeId, tool),
       runId: meta?.runId,
+      onWrite: meta?.onWrite,
       legacyCheckpointNs: legacy ? legacy.checkpointNs : undefined,
       legacyNodeId: legacy?.nodeId ?? nodeId,
       legacyCursor: legacy?.cursor,

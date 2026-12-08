@@ -3149,7 +3149,11 @@ function buildNodeCtx(
   if (memoryRuntime?.exposeMemory) {
     const conf = (lgConfig?.configurable ?? {}) as Record<string, unknown>;
     const threadId = typeof conf["thread_id"] === "string" ? conf["thread_id"] : meta?.threadId;
-    const memory = memoryRuntime.memoryForConfig(lgConfig, nodeId, { runId: meta?.runId, threadId });
+    const memory = memoryRuntime.memoryForConfig(lgConfig, nodeId, {
+      runId: meta?.runId,
+      threadId,
+      onWrite: (w) => ctx.emit("memory.write", { nodeId, ...w }),
+    });
     if (memory) ctx.memory = memory;
   }
   return ctx;

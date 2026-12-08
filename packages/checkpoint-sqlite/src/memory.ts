@@ -16,6 +16,7 @@ import {
   type GraphNameRecord,
   type GraphNameRegistry,
   type MemoryRow,
+  type MemoryScopeName,
   type MemorySimilarQuery,
   type MemoryTable,
   type MemoryThreadBinding,
@@ -514,5 +515,95 @@ export function createSqliteThreadOwnerRegistry(db: SqliteDatabase): ThreadOwner
       const r = select.get(threadId) as Raw | undefined;
       return r ? rec(r) : undefined;
     },
+  };
+}
+
+// ── host browsing (Desktop's Memory screen, admin tools) ────────────────────
+
+/** The scope a stored row belongs to, derived from which tuple columns are set. */
+export function memoryRowScope(row: Pick<MemoryRow, "project" | "graph" | "usr" | "subjectType">): MemoryScopeName {
+  if (row.subjectType) return "subject";
+  if (row.usr) return "user";
+  if (row.graph) return "graph";
+  if (row.project) return "project";
+  return "org";
+}
+
+export interface BrowseMemoryOptions {
+  /** Only rows of this org. */
+  org?: string | undefined;
+  /** Only rows of these scopes. */
+  scopes?: readonly MemoryScopeName[] | undefined;
+  project?: string | undefined;
+  graph?: string | undefined;
+  /** Key prefix. */
+  prefix?: string | undefined;
+  /** Default 100, max 500. */
+  limit?: number | undefined;
+  offset?: number | undefined;
+  /** Include rows past their expiry that the sweep has not removed yet. Default false. */
+  includeExpired?: boolean | undefined;
+  now?: number | undefined;
+}
+
+export interface BrowsedMemoryItem extends MemoryRow {
+  scope: MemoryScopeName;
+}
+
+/**
+ * Every stored item matching the filter, newest first, across scopes and
+ * threads. For hosts that show memory to the people who own it; it is not
+ * part of the run-time API, which stays bound to one run's scope.
+ */
+export function browseMemoryItems(
+  db: SqliteDatabase,
+  opts: BrowseMemoryOptions = {},
+): { items: BrowsedMemoryItem[]; total: number } {
+  const conds: string[] = [];
+  const params: unknown[] = [];
+  if (opts.org !== undefined) {
+    conds.push("org = ?");
+    params.push(opts.org);
+  }
+  if (opts.project !== undefined) {
+    conds.push("project = ?");
+    params.push(opts.project);
+  }
+  if (opts.graph !== undefined) {
+    conds.push("graph = ?");
+    params.push(opts.graph);
+  }
+  if (opts.prefix) {
+    conds.push("substr(key, 1, length(?)) = ?");
+    params.push(opts.prefix, opts.prefix);
+  }
+  if (!opts.includeExpired) {
+    conds.push("(expires_at IS NULL OR expires_at > ?)");
+    params.push(opts.now ?? Date.now());
+  }
+  if (opts.scopes && opts.scopes.length > 0) {
+    const scopeSql: Record<MemoryScopeName, string> = {
+      subject: "subject_type <> ''",
+      user: "(subject_type = '' AND usr <> '')",
+      graph: "(subject_type = '' AND usr = '' AND graph <> '')",
+      project: "(subject_type = '' AND graph = '' AND project <> '')",
+      org: "(subject_type = '' AND project = '')",
+    };
+    conds.push(`(${opts.scopes.map((s) => scopeSql[s]).join(" OR ")})`);
+  }
+  const where = conds.length > 0 ? `WHERE ${conds.join(" AND ")}` : "";
+  const limit = Math.max(1, Math.min(opts.limit ?? 100, 500));
+  const offset = Math.max(0, opts.offset ?? 0);
+  const d = db;
+  const total = (d.prepare(`SELECT COUNT(*) AS n FROM fg_memory_items ${where}`).get(...params) as { n: number }).n;
+  const rows = d
+    .prepare(`SELECT * FROM fg_memory_items ${where} ORDER BY updated_at DESC, id DESC LIMIT ? OFFSET ?`)
+    .all(...params, limit, offset) as RawRow[];
+  return {
+    items: rows.map((r) => {
+      const row = fromRaw(r);
+      return { ...row, scope: memoryRowScope(row) };
+    }),
+    total,
   };
 }

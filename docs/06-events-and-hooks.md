@@ -58,6 +58,7 @@ agent.step                         // each agent loop iteration
 agent.tool.call    agent.tool.result
 agent.token        // streaming token/chunk (when streaming enabled)
 agent.usage        // token/cost accounting
+memory.recall      memory.write      // memory read into a prompt / a committed long-term write (no value)
 skill.preflight          skill.start     skill.end          skill.error
 checkpoint.write         checkpoint.load
 interrupt.raised         interrupt.resumed                  // HITL / webhook / wait

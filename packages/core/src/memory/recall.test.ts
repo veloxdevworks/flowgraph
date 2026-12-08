@@ -325,8 +325,18 @@ describe("remember tool", () => {
       }),
       { providers: [provider], memory: { backend, identity } },
     );
+    const writes: Array<Record<string, unknown>> = [];
+    c.events.subscribe((e) => {
+      if (e.type === "memory.write") writes.push(e.data as Record<string, unknown>);
+    });
     const r = await c.run({ input: { incident: "inc-7", service: "db" } });
     expect(r.status).toBe("completed");
+    // Only committed writes are reported, without their values.
+    expect(writes).toEqual([
+      { nodeId: "fix", tool: "remember", op: "put", scope: "subject", key: "learned/fix", version: 1, deduped: false },
+      { nodeId: "fix", tool: "remember", op: "put", scope: "user", key: "learned/pref0", version: 1, deduped: false },
+      { nodeId: "fix", tool: "remember", op: "put", scope: "user", key: "learned/pref1", version: 1, deduped: false },
+    ]);
     const remember = calls[0]!.tools.find((t) => t.name === "remember")!;
     expect((remember.schema as { properties: { scope: { enum: string[] } } }).properties.scope.enum).toEqual(["subject", "user"]);
     expect(results[0]).toMatchObject({ ok: true, scope: "subject", key: "learned/fix", version: 1 });

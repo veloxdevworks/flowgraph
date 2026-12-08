@@ -283,6 +283,7 @@ export const agentNode = defineNode<Config>({
               {
                 runId: ctx.meta?.runId,
                 threadId: ctx.meta?.threadId,
+                onWrite: (w) => ctx.emit("memory.write", { nodeId: ctx.nodeId, tool: name, ...w }),
               },
               legacyScope,
               { name, argsHash: toolArgsHash(callArgs) },

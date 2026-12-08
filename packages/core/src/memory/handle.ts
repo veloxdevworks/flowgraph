@@ -157,6 +157,22 @@ export interface MemoryOpSource {
    * call's cursor. Each call's own handle starts at zero; this cursor does not.
    */
   legacyCursor?: LegacyWriteCursor | undefined;
+  /**
+   * Called after each write commits (not when it throws). Hosts turn this
+   * into a `memory.write` event; it carries no value.
+   */
+  onWrite?: ((write: MemoryWriteNotice) => void) | undefined;
+}
+
+/** What a committed write reports to {@link MemoryOpSource.onWrite}. */
+export interface MemoryWriteNotice {
+  op: MemoryWriteKind;
+  scope: MemoryScopeName;
+  key: string;
+  /** Version after the write; 0 after a delete of a missing key. */
+  version: number;
+  /** True when this was a replay of an already-applied write (nothing changed). */
+  deduped: boolean;
 }
 
 /** Legacy numbering an enclosing tool call hands to a nested agent. */
@@ -415,6 +431,13 @@ export function createScopedMemory(
     if (assigned.commitIdem) {
       occurrences.set(`idem\0${assigned.commitIdem.key}`, (occurrences.get(`idem\0${assigned.commitIdem.key}`) ?? 0) + 1);
       idemBound.set(assigned.commitIdem.key, assigned.commitIdem.fingerprint);
+    }
+    if (source.onWrite) {
+      try {
+        source.onWrite({ op: kind, scope: s, key, version: r.version, deduped: r.deduped });
+      } catch {
+        // A listener must not fail a write that already committed.
+      }
     }
     return { version: r.version, value: r.value, deduped: r.deduped };
   };
