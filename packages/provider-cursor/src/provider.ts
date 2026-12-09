@@ -27,9 +27,29 @@ export interface CursorAgentHandle {
   [Symbol.asyncDispose](): Promise<void>;
 }
 
+/** Per-turn token counts as the SDK reports them (`TokenUsage` in @cursor/sdk). */
+export interface CursorTokenUsage {
+  inputTokens: number;
+  outputTokens: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  totalTokens: number;
+  reasoningTokens?: number;
+}
+
+/** The parts of the SDK's `RunResult` the adapter reads. */
+export interface CursorRunResult {
+  status: string;
+  result?: string;
+  id?: string;
+  /** Cumulative usage for the run (SDK 1.5+); absent when nothing reported usage. */
+  usage?: CursorTokenUsage;
+  durationMs?: number;
+}
+
 export interface CursorRunHandle {
   stream(): AsyncIterable<unknown>;
-  wait(): Promise<{ status: string; result?: string; id?: string }>;
+  wait(): Promise<CursorRunResult>;
   /** Stop the run (SDK `Run.cancel`); called when the node is aborted. */
   cancel?(): Promise<void>;
 }
@@ -170,6 +190,166 @@ function buildCustomTools(
   }
 
   return customTools;
+}
+
+/** What one Cursor run's stream has told the adapter so far. */
+interface CursorStreamState {
+  text: string;
+  /** Tool calls already reported as `tool.call`, by `call_id` / `tool_use` id. */
+  called: Set<string>;
+  /** Tool calls already reported as `tool.result`. */
+  finished: Set<string>;
+  /** Sum of this run's `usage` messages, if any arrived. */
+  usage: CursorTokenUsage | undefined;
+}
+
+function newStreamState(): CursorStreamState {
+  return { text: "", called: new Set(), finished: new Set(), usage: undefined };
+}
+
+function validUsage(u: unknown): CursorTokenUsage | undefined {
+  if (!isRecord(u)) return undefined;
+  const n = (k: string) => (typeof u[k] === "number" && Number.isFinite(u[k]) ? (u[k] as number) : undefined);
+  const input = n("inputTokens");
+  const output = n("outputTokens");
+  if (input === undefined || output === undefined) return undefined;
+  const cacheRead = n("cacheReadTokens");
+  const cacheWrite = n("cacheWriteTokens");
+  const reasoning = n("reasoningTokens");
+  return {
+    inputTokens: input,
+    outputTokens: output,
+    totalTokens: n("totalTokens") ?? input + output,
+    ...(cacheRead !== undefined ? { cacheReadTokens: cacheRead } : {}),
+    ...(cacheWrite !== undefined ? { cacheWriteTokens: cacheWrite } : {}),
+    ...(reasoning !== undefined ? { reasoningTokens: reasoning } : {}),
+  };
+}
+
+function addTokenUsage(a: CursorTokenUsage | undefined, b: CursorTokenUsage): CursorTokenUsage {
+  if (!a) return { ...b };
+  const sum = (x?: number, y?: number) => (x === undefined && y === undefined ? undefined : (x ?? 0) + (y ?? 0));
+  const out: CursorTokenUsage = {
+    inputTokens: a.inputTokens + b.inputTokens,
+    outputTokens: a.outputTokens + b.outputTokens,
+    totalTokens: a.totalTokens + b.totalTokens,
+  };
+  const cacheRead = sum(a.cacheReadTokens, b.cacheReadTokens);
+  const cacheWrite = sum(a.cacheWriteTokens, b.cacheWriteTokens);
+  const reasoning = sum(a.reasoningTokens, b.reasoningTokens);
+  if (cacheRead !== undefined) out.cacheReadTokens = cacheRead;
+  if (cacheWrite !== undefined) out.cacheWriteTokens = cacheWrite;
+  if (reasoning !== undefined) out.reasoningTokens = reasoning;
+  return out;
+}
+
+/** True when a streamed tool name is one of flowgraph's own tools (they report themselves). */
+function isCustomTool(name: string, custom: ReadonlySet<string>): boolean {
+  if (custom.has(name)) return true;
+  for (const c of custom) if (name.endsWith(`__${c}`) || name.endsWith(`-${c}`)) return true;
+  return false;
+}
+
+/**
+ * Handle one message of `run.stream()` (`SDKMessage` in @cursor/sdk 1.5).
+ * Text goes to tokens; Cursor's own tool calls become `tool.call` /
+ * `tool.result`; thinking, task, summary and status become `step` events; and
+ * a type this adapter does not know is passed on as a step, never dropped.
+ */
+export function handleCursorMessage(
+  event: unknown,
+  state: CursorStreamState,
+  io: { ctx: Pick<ProviderRunContext, "emit">; steps: AgentStep[]; customNames: ReadonlySet<string> },
+): void {
+  if (!isRecord(event)) return;
+  const { ctx, steps, customNames } = io;
+  const type = event["type"];
+  switch (type) {
+    case "assistant": {
+      ctx.emit("step", event);
+      const msg = event["message"];
+      if (!isRecord(msg) || !Array.isArray(msg["content"])) return;
+      for (const block of msg["content"]) {
+        if (!isRecord(block)) continue;
+        if (block["type"] === "text" && typeof block["text"] === "string") {
+          state.text += block["text"];
+          ctx.emit("token", { text: block["text"] });
+        } else if (block["type"] === "tool_use") {
+          const id = typeof block["id"] === "string" ? block["id"] : undefined;
+          const name = typeof block["name"] === "string" ? block["name"] : "tool";
+          if (id && state.called.has(id)) continue;
+          if (id) state.called.add(id);
+          if (isCustomTool(name, customNames)) continue;
+          steps.push({ type: "tool_call", tool: name, args: block["input"] });
+          ctx.emit("tool.call", { tool: name, args: block["input"], callId: id });
+        }
+      }
+      return;
+    }
+    case "tool_call": {
+      const id = typeof event["call_id"] === "string" ? event["call_id"] : undefined;
+      const name = typeof event["name"] === "string" ? event["name"] : "tool";
+      const status = event["status"];
+      const truncated = isRecord(event["truncated"]) ? event["truncated"] : undefined;
+      const custom = isCustomTool(name, customNames);
+      if (id === undefined || !state.called.has(id)) {
+        if (id) state.called.add(id);
+        if (!custom) {
+          steps.push({ type: "tool_call", tool: name, args: event["args"] });
+          ctx.emit("tool.call", {
+            tool: name,
+            args: event["args"],
+            callId: id,
+            ...(truncated?.["args"] ? { truncated: { args: true } } : {}),
+          });
+        }
+      }
+      if (status === "completed" || status === "error") {
+        if (id && state.finished.has(id)) return;
+        if (id) state.finished.add(id);
+        if (custom) return;
+        const isError = status === "error";
+        steps.push({ type: "tool_result", tool: name, result: event["result"] });
+        ctx.emit("tool.result", {
+          tool: name,
+          result: event["result"],
+          callId: id,
+          ...(isError ? { isError: true } : {}),
+          ...(truncated?.["result"] ? { truncated: { result: true } } : {}),
+        });
+      }
+      return;
+    }
+    case "thinking": {
+      const text = typeof event["text"] === "string" ? event["text"] : "";
+      const durationMs = typeof event["thinking_duration_ms"] === "number" ? event["thinking_duration_ms"] : undefined;
+      steps.push({ type: "thought", text });
+      ctx.emit("step", { type: "thinking", text, ...(durationMs !== undefined ? { durationMs } : {}) });
+      return;
+    }
+    case "usage": {
+      const u = validUsage(event["usage"]);
+      if (u) state.usage = addTokenUsage(state.usage, u);
+      return;
+    }
+    case "status":
+    case "task":
+    case "summary": {
+      const { agent_id: _a, run_id: _r, ...rest } = event;
+      void _a; void _r;
+      ctx.emit("step", rest);
+      return;
+    }
+    case "system":
+    case "user":
+    case "request":
+      // Run metadata, the echoed prompt and the request id: nothing to report.
+      return;
+    default: {
+      // A message type newer than this adapter: keep it as a marker.
+      ctx.emit("step", { type: typeof type === "string" ? type : "unknown", cursor: event });
+    }
+  }
 }
 
 async function defaultAgentFactory(options: Record<string, unknown>): Promise<CursorAgentHandle> {
@@ -353,38 +533,22 @@ export function createCursorProvider(options: CursorProviderOptions = {}): Provi
       let stopReason: AgentResult["stopReason"] = "done";
       const send = Object.keys(sendOptions).length ? sendOptions : undefined;
 
-      /** One Cursor run on this agent: stream its events, return the final text. */
-      const runTurn = async (agent: CursorAgentHandle, message: string | CursorUserMessage): Promise<string> => {
-        let text = "";
+      const usage: TokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+      const customNames = new Set(Object.keys(customTools));
+
+      /** One Cursor run on this agent: stream its messages, return the final text and the turn's usage. */
+      const runTurn = async (
+        agent: CursorAgentHandle,
+        message: string | CursorUserMessage,
+      ): Promise<{ text: string; usage: CursorTokenUsage | undefined }> => {
         ctx.signal?.throwIfAborted();
         const run = await agent.send(message, send);
         const cancel = () => { void run.cancel?.(); };
         ctx.signal?.addEventListener("abort", cancel, { once: true });
+        const state = newStreamState();
         try {
           for await (const event of run.stream()) {
-            if (!isRecord(event)) continue;
-            const type = event["type"];
-            if (type === "assistant") {
-              ctx.emit("step", event);
-              const msg = event["message"];
-              if (isRecord(msg) && Array.isArray(msg["content"])) {
-                for (const block of msg["content"]) {
-                  if (isRecord(block) && block["type"] === "text" && typeof block["text"] === "string") {
-                    text += block["text"];
-                    ctx.emit("token", { text: block["text"] });
-                  }
-                  if (isRecord(block) && block["type"] === "tool_call") {
-                    const toolName = typeof block["name"] === "string" ? block["name"] : "tool";
-                    steps.push({ type: "tool_call", tool: toolName, args: block["input"] });
-                    ctx.emit("tool.call", { tool: toolName, args: block["input"] });
-                  }
-                }
-              }
-            } else if (type === "tool_result") {
-              const toolName = typeof event["name"] === "string" ? event["name"] : "tool";
-              steps.push({ type: "tool_result", tool: toolName, result: event["result"] });
-              ctx.emit("tool.result", { tool: toolName, result: event["result"] });
-            }
+            handleCursorMessage(event, state, { ctx, steps, customNames });
           }
           const result = await run.wait();
           ctx.signal?.throwIfAborted();
@@ -392,24 +556,35 @@ export function createCursorProvider(options: CursorProviderOptions = {}): Provi
             stopReason = "error";
             throw new Error(`Cursor agent run failed (${result.id ?? "unknown"})`);
           }
-          return result.result ? result.result : text;
+          // The run's cumulative usage wins; the per-turn stream messages are the fallback.
+          const turnUsage = validUsage(result.usage) ?? state.usage;
+          return { text: result.result ? result.result : state.text, usage: turnUsage };
         } finally {
           ctx.signal?.removeEventListener("abort", cancel);
         }
       };
 
-      const usage: TokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
-      const addUsage = (sent: string, received: string, imageTokens = 0) => {
-        // The Cursor SDK reports no token counts; estimate from characters,
-        // plus each image's token estimate.
-        const input = Math.ceil(sent.length / 4) + imageTokens;
-        const out = Math.ceil(received.length / 4);
+      const addUsage = (sent: string, received: string, reported: CursorTokenUsage | undefined, imageTokens = 0) => {
+        let input: number;
+        let out: number;
+        let total: number;
+        if (reported) {
+          input = reported.inputTokens;
+          out = reported.outputTokens;
+          total = reported.totalTokens || input + out;
+        } else {
+          // No usage reported (older SDK or runtime): estimate from characters,
+          // plus each image's token estimate.
+          input = Math.ceil(sent.length / 4) + imageTokens;
+          out = Math.ceil(received.length / 4);
+          total = input + out;
+        }
         usage.inputTokens! += input;
         usage.outputTokens! += out;
-        usage.totalTokens! += input + out;
+        usage.totalTokens! += total;
         // Report each billed turn as it ends, so a later failing turn does
         // not lose it; the node sums these events.
-        ctx.emit("usage", { inputTokens: input, outputTokens: out, totalTokens: input + out });
+        ctx.emit("usage", { inputTokens: input, outputTokens: out, totalTokens: total });
       };
 
       let output: unknown;
@@ -421,12 +596,13 @@ export function createCursorProvider(options: CursorProviderOptions = {}): Provi
         const first: string | CursorUserMessage = images.length
           ? { text: req.prompt, images: images.map(({ data, mimeType }) => ({ data, mimeType })) }
           : req.prompt;
-        let finalText = await runTurn(agent, first);
+        let turn = await runTurn(agent, first);
+        let finalText = turn.text;
         const imageTokens = (req.images ?? []).reduce(
           (sum, image) => sum + (typeof image.meta?.["imageTokens"] === "number" ? image.meta["imageTokens"] : DEFAULT_IMAGE_TOKENS),
           0,
         );
-        addUsage(req.prompt, finalText, imageTokens);
+        addUsage(req.prompt, finalText, turn.usage, imageTokens);
 
         if (req.schema) {
           // Cursor has no native structured output. Parse the reply, check it
@@ -438,8 +614,9 @@ export function createCursorProvider(options: CursorProviderOptions = {}): Provi
           for (let attempt = 1; problem && attempt <= repairs; attempt++) {
             ctx.emit("step", { type: "output.repair", attempt, maxAttempts: repairs, errors: problem });
             const message = repairPrompt(problem, req.schema);
-            finalText = await runTurn(agent, message);
-            addUsage(message, finalText);
+            turn = await runTurn(agent, message);
+            finalText = turn.text;
+            addUsage(message, finalText, turn.usage);
             output = tryParseJson(finalText) ?? { text: finalText };
             problem = agentOutputProblem(output, req.schema, label);
           }
