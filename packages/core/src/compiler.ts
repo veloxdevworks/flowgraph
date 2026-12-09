@@ -35,7 +35,7 @@ import type { NodeResult } from "./registry.js";
 import { createMapMemo, mapMemoGeneration, clearMapMemo } from "./runtime/map-memo.js";
 import { buildStateAnnotation, channelReducerAndDefault, reduceMapCollect, REPLAY_WORKSPACE_CHANNEL, WORKSPACE_CHANNEL, WORKSPACE_NODES_CHANNEL, ONCE_CHANNEL, MAP_COLLECT_CHANNEL, MAP_TASK_CHANNEL, SERVICES_CHANNEL, WORKTREES_CHANNEL, ISSUES_CHANNEL, RESERVED_STATE_CHANNELS, RUN_MEMORY_CHANNEL } from "./runtime/state-annotation.js";
 import { createRunMemory, nodeMemory, RUN_MEMORY, type RunMemoryOp, type RunMemoryState } from "./memory/run-memory.js";
-import { canonicalWorkspace, savedWorkspace, workspaceDeclarations, assertWorkspaceDeclarations, workspaceError } from "./runtime/thread-workspace.js";
+import { canonicalWorkspace, savedWorkspace, workspaceDeclarations, assertWorkspaceDeclarations, inlinedSubgraphPaths, workspaceError } from "./runtime/thread-workspace.js";
 import { FlowgraphMemorySaver } from "./checkpoint/memory-saver.js";
 import {
   checkpointPrunedError,
@@ -607,6 +607,7 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
   }
   const publicNodeId = (id: string): string => authoredMapNames.get(id) ?? id;
   const declarations = await workspaceDeclarations(graphSpec, assembled.graphDir, !opts.nodePolicy?.blockSubgraphFiles);
+  const inlinedSubgraphs = inlinedSubgraphPaths(graphSpec);
   const explicitWorkspace = opts.workspace !== undefined
     ? path.resolve(opts.cwd ?? process.cwd(), opts.workspace)
     : graphSpec.runtime?.workspace?.trim() ? resolveGraphWorkspace(graphSpec, assembled.graphDir) : undefined;
@@ -627,7 +628,7 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
     if (tuple && !pinned && !replay && explicit === undefined) {
       throw workspaceError("THREAD_WORKSPACE_REQUIRED", "This older checkpoint has no saved execution workspace. Recompile with workspace set to the known original folder (or restore its explicit runtime.workspace) before continuing; the current working directory is not safe evidence.");
     }
-    assertWorkspaceDeclarations(values, declarations);
+    assertWorkspaceDeclarations(values, declarations, inlinedSubgraphs);
     return {
       root: pinned ?? explicit ?? replay ?? initialWorkspace,
       replay,
