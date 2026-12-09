@@ -14,6 +14,7 @@
  * nested run scope.
  */
 
+import { graphFile } from "../runtime/graph-files.js";
 import * as path from "node:path";
 import { z } from "zod";
 import {
@@ -243,7 +244,8 @@ export async function loadChildSpec(
       );
     }
     spec = loaded.spec;
-    cwd = path.dirname(path.resolve(cwd, ref));
+    // A flow reference (`../research@4`) loads a file somewhere else: use its folder.
+    cwd = path.dirname(graphFile(loaded.spec) ?? path.resolve(cwd, ref));
   }
   if (entry !== undefined) {
     const problem = subgraphEntryProblem(entry, spec);

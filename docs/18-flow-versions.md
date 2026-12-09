@@ -46,8 +46,12 @@ Each `versions/v<N>/version.yaml` repeats its entry and adds `file`, the graph f
 Saving a draft copies the flow folder into `versions/v<N>/`: the saved draft keeps its file name, the other drafts,
 `versions/`, `flow.yaml`, `.flowgraph/`, `.git/` and `node_modules/` are left out. Relative references inside the
 folder (`./agents/…`, `./scripts/…`, `./subgraphs/…`) therefore resolve to the copies, and a version never changes
-after it is saved. References that leave the flow folder (`../shared/…`) are not copied; saving reports them as a
-warning because they resolve differently from `versions/v<N>/`. Keep shared files inside the flow folder.
+after it is saved.
+
+References that leave the flow folder are not copied. Saving rewrites them in the copy so they still point at the
+same place from `versions/v<N>/` (`../shared/child.graph.yaml` becomes `../../../shared/child.graph.yaml`), and lists
+each rewrite under `refs` in `version.yaml`. A reference to a file that does not exist is left as written, with a
+warning. Starting a draft from that version puts the original text back.
 
 The first saved version becomes `current`. Promoting another version is an explicit step.
 
@@ -73,6 +77,44 @@ flowgraph validate release-notes@draft/terse
 Unknown versions, drafts and selectors fail with `FLOW_VERSION_MISSING`, `FLOW_DRAFT_MISSING` and `FLOW_REF_INVALID`
 (exit `2`). An invalid manifest is `FLOW_MANIFEST_INVALID`.
 
+## Flows that use other flows
+
+A subgraph's `uses:` (and the other file keys) may name another flow the same way:
+
+```yaml
+nodes:
+  - id: research
+    type: subgraph
+    uses: ../research        # follows research's current version
+  - id: summarize
+    type: subgraph
+    uses: ../summarize@2     # always version 2
+```
+
+In a draft, a bare flow reference follows the child's `current` version, so promoting the child changes what the
+parent's draft runs. Saving the parent **pins** every bare child flow reference to the child's current version
+(`../research` becomes `../../../research@4` in the copy, with a `Pinned ../research to v4.` note), so a saved parent
+version keeps running the children it was saved with. An explicit `@<n>` is kept. A saved version cannot depend on a
+draft: saving a parent that uses `../research@draft/x` fails with `FLOW_GRAPH_INVALID`, and so does pinning a child
+that has no saved version yet. Nothing is written when saving fails.
+
+A child reference that cannot be resolved is a load error with the flow error code (`FLOW_VERSION_MISSING`,
+`FLOW_DRAFT_MISSING`, `FLOW_NOT_FOUND`, `FLOW_EMPTY`).
+
+## CLI
+
+| Command | Does |
+|---------|------|
+| `flowgraph flow init <graph> [--name] [--draft main] [--no-save] [--note]` | Make the graph's folder a flow and save v1 (unless `--no-save`). |
+| `flowgraph flow save [flow] [--draft <name>] [--note] [--current]` | Freeze a draft as the next version; `--current` also promotes it. |
+| `flowgraph flow list [flow] [--json]` | Drafts and versions; `●` marks the current version. |
+| `flowgraph flow promote <flow> <version>` | Make a version current. |
+| `flowgraph flow draft <flow> <name> [--from 3\|draft/<name>] [--note]` | Start a draft from the current version, another version or a draft. |
+| `flowgraph flow diff <a> <b>` | Line diff of two references' graph files, e.g. `notes@2 notes@draft/main`. |
+
+`[flow]` defaults to the current directory. The group is `flow`, not `version`, so it does not collide with
+`flowgraph --version`.
+
 ## Run pinning
 
 Every run records a **fingerprint** of the graph it starts on: the graph with its local subgraph files, `with.agent`
@@ -94,7 +136,7 @@ Version references make pinning simple for the CLI as well: `flowgraph run relea
 | Function | Does |
 |----------|------|
 | `createFlow(graphPath, { name?, draft? })` | Turn an existing graph into a flow in place (its folder becomes the flow folder, the file draft `main`). `FLOW_EXISTS` when the folder already has a flow. |
-| `saveFlowVersion(flowDir, { draft?, note? })` | Freeze a draft as the next version. Returns the version, the new manifest, the version's graph path and warnings. |
+| `saveFlowVersion(flowDir, { draft?, note? })` | Freeze a draft as the next version, re-pointing outside references and pinning child flows. Returns the version, the new manifest, the version's graph path and notes (`warnings`). |
 | `createFlowDraft(flowDir, { name, from?, note? })` | Start a draft from a version (`{ kind: "version", id }`) or a draft (`{ kind: "draft", name }`). |
 | `setCurrentFlowVersion(flowDir, id)` | Promote a version. |
 | `resolveFlowRef(ref, { cwd })` / `resolveGraphRef(ref, { cwd })` | Resolve a reference; `resolveGraphRef` passes plain graph paths through. |

@@ -12,7 +12,7 @@ import {
   saveFlowVersion,
   setCurrentFlowVersion,
   splitFlowRef,
-} from "./flows.js";
+} from "./index.js";
 
 const graph = (say: string, extra = "") => `apiVersion: flowgraph/v1
 kind: Graph
@@ -128,18 +128,71 @@ describe("versioned flows", () => {
     expect(await resolveGraphRef(`${flowDir}@2`)).toBe(path.join(flowDir, "versions", "v2", "terse.graph.yaml"));
   });
 
-  it("warns about references that leave the flow folder", async () => {
+  it("re-points references that leave the flow folder and restores them in a new draft", async () => {
     await fs.mkdir(path.join(root, "shared"));
-    await fs.writeFile(
-      path.join(root, "shared", "child.graph.yaml"),
-      "apiVersion: flowgraph/v1\nkind: Graph\nmetadata: { name: child }\nnodes:\n  - { id: a, type: script, with: { code: 'export default () => 1' } }\nedges:\n  - { from: START, to: a }\n  - { from: a, to: END }\n",
-    );
+    await fs.writeFile(path.join(root, "shared", "child.graph.yaml"), CHILD);
     await fs.writeFile(
       path.join(flowDir, "notes.graph.yaml"),
       graph("one", "  - id: call\n    type: subgraph\n    uses: ../shared/child.graph.yaml\n"),
     );
     await createFlow(path.join(flowDir, "notes.graph.yaml"));
     const saved = await saveFlowVersion(flowDir);
-    expect(saved.warnings.join(" ")).toContain("../shared/child.graph.yaml");
+    expect(saved.warnings).toEqual([]);
+    expect(saved.version.refs).toEqual([
+      { original: "../shared/child.graph.yaml", saved: "../../../shared/child.graph.yaml" },
+    ]);
+    const copy = await fs.readFile(saved.graphPath, "utf8");
+    expect(copy).toContain("uses: ../../../shared/child.graph.yaml");
+    expect(copy).toContain("# one");
+    const meta = await fs.readFile(path.join(flowDir, "versions", "v1", "version.yaml"), "utf8");
+    expect(meta).toContain("../../../shared/child.graph.yaml");
+
+    const { graphPath } = await createFlowDraft(flowDir, { name: "again", from: { kind: "version", id: 1 } });
+    expect(await fs.readFile(graphPath, "utf8")).toContain("uses: ../shared/child.graph.yaml");
+  });
+
+  it("pins a child flow to its current version and refuses a child draft", async () => {
+    const childDir = path.join(root, "child");
+    await fs.mkdir(childDir);
+    await fs.writeFile(path.join(childDir, "child.graph.yaml"), CHILD);
+    await createFlow(path.join(childDir, "child.graph.yaml"));
+    await saveFlowVersion(childDir);
+    await saveFlowVersion(childDir);
+    await setCurrentFlowVersion(childDir, 2);
+
+    await fs.writeFile(
+      path.join(flowDir, "notes.graph.yaml"),
+      graph("one", "  - id: float\n    type: subgraph\n    uses: ../child\n  - id: fixed\n    type: subgraph\n    uses: ../child@1\n"),
+    );
+    await createFlow(path.join(flowDir, "notes.graph.yaml"));
+    const saved = await saveFlowVersion(flowDir);
+    const copy = await fs.readFile(saved.graphPath, "utf8");
+    expect(copy).toContain("uses: ../../../child@2");
+    expect(copy).toContain("uses: ../../../child@1");
+    expect(saved.warnings.join(" ")).toContain("Pinned ../child to v2");
+
+    await fs.writeFile(
+      path.join(flowDir, "notes.graph.yaml"),
+      graph("two", "  - id: float\n    type: subgraph\n    uses: ../child@draft/main\n"),
+    );
+    await expect(saveFlowVersion(flowDir)).rejects.toMatchObject({ code: "FLOW_GRAPH_INVALID" });
+    const manifest = await readFlowManifest(flowDir);
+    expect(manifest.versions.map((v) => v.id)).toEqual([1]);
+    expect((await fs.readdir(path.join(flowDir, "versions"))).sort()).toEqual(["v1"]);
+  });
+});
+
+const CHILD =
+  "apiVersion: flowgraph/v1\nkind: Graph\nmetadata: { name: child }\nnodes:\n  - { id: a, type: script, with: { code: 'export default () => 1' } }\nedges:\n  - { from: START, to: a }\n  - { from: a, to: END }\n";
+
+describe("graphs named flow.yaml", () => {
+  it("are not mistaken for a flow manifest", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "fg-flowyaml-"));
+    await fs.writeFile(path.join(dir, "flow.yaml"), CHILD);
+    expect(await resolveFlowRef(path.join(dir, "flow.yaml"))).toBeUndefined();
+    expect(await resolveFlowRef(dir)).toBeUndefined();
+    await fs.writeFile(path.join(dir, "other.graph.yaml"), CHILD);
+    await expect(createFlow(path.join(dir, "other.graph.yaml"))).rejects.toThrow(/rename that graph/);
+    await fs.rm(dir, { recursive: true, force: true });
   });
 });

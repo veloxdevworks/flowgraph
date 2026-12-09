@@ -16,6 +16,7 @@ Binary name: `flowgraph`. Distributed as `@flowgraph/cli`, runnable via `npx flo
 | `flowgraph schema` | **shipped** | Emit Graph JSON Schema for editor autocomplete |
 | `flowgraph migrate <graph>` | **shipped** | Migrate a spec toward `flowgraph/v1` |
 | `flowgraph resume <graph>` | **shipped** | Resume an interrupted run by threadId |
+| `flowgraph flow …` | **shipped** | Versioned flows: `init`, `save`, `list`, `promote`, `draft`, `diff` ([18](./18-flow-versions.md#cli)) |
 | `flowgraph skills …` | **partial** | `doctor`, `list`, `resolve` shipped; `show`, `new` planned |
 | `flowgraph mcp …` | **shipped** | `tools`, `auth login|status|logout` |
 | `flowgraph tui [graph]` | **shipped** | Interactive TUI (requires `@flowgraph/tui`) |

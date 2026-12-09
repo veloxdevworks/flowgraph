@@ -3,30 +3,27 @@ export {
   FLOW_VERSIONS_DIR,
   FLOW_VERSION_FILE,
   FlowError,
-  createFlow,
-  createFlowDraft,
   defaultFlowTarget,
   draftPath,
   findFlowDir,
   flowOfGraphFile,
   flowTargetLabel,
   readFlowManifest,
-  referencesOutside,
   resolveFlowRef,
   resolveGraphRef,
-  saveFlowVersion,
-  setCurrentFlowVersion,
   splitFlowRef,
   targetGraphPath,
   versionDir,
   versionGraphPath,
   versionRecord,
   writeFlowManifest,
+} from "./refs.js";
+export type { FlowErrorCode, FlowTarget, FlowVersionRecord, ResolvedFlowRef } from "./refs.js";
+export {
+  createFlow,
+  createFlowDraft,
+  referencesOutside,
+  saveFlowVersion,
+  setCurrentFlowVersion,
 } from "./flows.js";
-export type {
-  FlowErrorCode,
-  FlowTarget,
-  FlowVersionRecord,
-  ResolvedFlowRef,
-  SaveFlowVersionResult,
-} from "./flows.js";
+export type { RelocatedRef, SaveFlowVersionResult } from "./flows.js";

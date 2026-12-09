@@ -11,6 +11,7 @@ import {buildReplayCommand} from "./replay-command.js";
 import { buildUsageCommand } from "./usage-command.js";
 import { buildThreadCommand } from "./thread-command.js";
 import { buildSkillsCommand } from "./skills-command.js";
+import { buildFlowCommand } from "./flow-command.js";
 import { continuationMailbox, awaitAutomaticContinuations } from "./run-continuations.js";
 import { abortOnSignals } from "./run-signal.js";
 import { checkpointerOption, CLI_MEMORY_BACKENDS, formatInterruptReason, promptResolver, serializePendingInterrupts } from "./interrupts.js";
@@ -137,6 +138,7 @@ const program = new Command()
   .version("0.1.0");
 
 program.addCommand(buildSkillsCommand());
+program.addCommand(buildFlowCommand());
 program.addCommand(buildThreadCommand());
 program.addCommand(buildUsageCommand());
 program.addCommand(buildRecoveryCommand());

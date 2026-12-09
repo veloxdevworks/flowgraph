@@ -8,268 +8,33 @@
  * folder keep working from the copy.
  */
 
-import { cp, mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import * as path from "node:path";
-import { parse as parseYaml, stringify as stringifyYaml } from "yaml";
-import {
-  FlowManifestSchema,
-  type FlowDraft,
-  type FlowManifest,
-  type FlowVersionEntry,
-  type GraphSpec,
-} from "@flowgraph/spec";
+import { isScalar, parseDocument, parse as parseYaml, stringify as stringifyYaml, visit, type Pair, type Scalar } from "yaml";
+import { FlowManifestSchema, type FlowDraft, type FlowManifest, type GraphSpec } from "@flowgraph/spec";
 import { loadGraph } from "../loader.js";
 import { fingerprintGraphSource } from "../runtime/graph-source.js";
+import {
+  COPY_SKIP,
+  FLOW_MANIFEST_FILE,
+  FLOW_VERSION_FILE,
+  FlowError,
+  NESTED_SKIP,
+  defaultFlowTarget,
+  draftPath,
+  findFlowDir,
+  splitFlowRef,
+  isDir,
+  isFile,
+  readFlowManifest,
+  targetGraphPath,
+  versionDir,
+  versionRecord,
+  writeFlowManifest,
+  type FlowTarget,
+  type FlowVersionRecord,
+} from "./refs.js";
 
-export const FLOW_MANIFEST_FILE = "flow.yaml";
-export const FLOW_VERSIONS_DIR = "versions";
-export const FLOW_VERSION_FILE = "version.yaml";
-
-export type FlowErrorCode =
-  | "FLOW_NOT_FOUND"
-  | "FLOW_MANIFEST_INVALID"
-  | "FLOW_VERSION_MISSING"
-  | "FLOW_DRAFT_MISSING"
-  | "FLOW_EMPTY"
-  | "FLOW_EXISTS"
-  | "FLOW_DRAFT_EXISTS"
-  | "FLOW_REF_INVALID"
-  | "FLOW_GRAPH_INVALID";
-
-export class FlowError extends Error {
-  readonly code: FlowErrorCode;
-  constructor(code: FlowErrorCode, message: string) {
-    super(`${code}: ${message}`);
-    this.name = "FlowError";
-    this.code = code;
-  }
-}
-
-export type FlowTarget = { kind: "version"; id: number } | { kind: "draft"; name: string };
-
-export interface ResolvedFlowRef {
-  flowDir: string;
-  manifest: FlowManifest;
-  target: FlowTarget;
-  /** Absolute path of the graph file the reference points at. */
-  graphPath: string;
-}
-
-/** Version entries carry the draft file name they were saved from; the copy keeps it. */
-export interface FlowVersionRecord extends FlowVersionEntry {
-  /** Graph file inside `versions/v<id>/`, relative to that folder. */
-  file: string;
-}
-
-/** Top-level entries of a flow folder that a version copy leaves out. */
-const COPY_SKIP = new Set([FLOW_VERSIONS_DIR, ".flowgraph", ".git", "node_modules", FLOW_MANIFEST_FILE]);
-/** Left out at any depth. */
-const NESTED_SKIP = new Set([".flowgraph", ".git", "node_modules"]);
-
-async function isFile(p: string): Promise<boolean> {
-  try {
-    return (await stat(p)).isFile();
-  } catch {
-    return false;
-  }
-}
-
-async function isDir(p: string): Promise<boolean> {
-  try {
-    return (await stat(p)).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
-export function versionDir(flowDir: string, id: number): string {
-  return path.join(flowDir, FLOW_VERSIONS_DIR, `v${id}`);
-}
-
-/** Read and validate `flow.yaml`. */
-export async function readFlowManifest(flowDir: string): Promise<FlowManifest> {
-  const file = path.join(flowDir, FLOW_MANIFEST_FILE);
-  let text: string;
-  try {
-    text = await readFile(file, "utf8");
-  } catch {
-    throw new FlowError("FLOW_NOT_FOUND", `no ${FLOW_MANIFEST_FILE} in ${flowDir}`);
-  }
-  let raw: unknown;
-  try {
-    raw = parseYaml(text);
-  } catch (err) {
-    throw new FlowError("FLOW_MANIFEST_INVALID", `${file}: ${err instanceof Error ? err.message : String(err)}`);
-  }
-  const parsed = FlowManifestSchema.safeParse(raw);
-  if (!parsed.success) {
-    const issues = parsed.error.issues.map((i) => `${i.path.join(".") || "(root)"}: ${i.message}`).join("; ");
-    throw new FlowError("FLOW_MANIFEST_INVALID", `${file}: ${issues}`);
-  }
-  return parsed.data;
-}
-
-export async function writeFlowManifest(flowDir: string, manifest: FlowManifest): Promise<void> {
-  const checked = FlowManifestSchema.parse(manifest);
-  const ordered = {
-    apiVersion: checked.apiVersion,
-    kind: checked.kind,
-    name: checked.name,
-    ...(checked.description ? { description: checked.description } : {}),
-    ...(checked.current !== undefined ? { current: checked.current } : {}),
-    drafts: checked.drafts,
-    versions: checked.versions,
-  };
-  const file = path.join(flowDir, FLOW_MANIFEST_FILE);
-  const tmp = `${file}.${process.pid}.tmp`;
-  await writeFile(tmp, stringifyYaml(ordered, { lineWidth: 0 }));
-  await rename(tmp, file);
-}
-
-/** The folder of a flow named by `p`: the folder itself or its `flow.yaml`. */
-export async function findFlowDir(p: string): Promise<string | undefined> {
-  if (path.basename(p) === FLOW_MANIFEST_FILE && (await isFile(p))) return path.dirname(p);
-  if ((await isDir(p)) && (await isFile(path.join(p, FLOW_MANIFEST_FILE)))) return p;
-  return undefined;
-}
-
-/**
- * Split `<path>@<selector>`. The `@` must come after the last path separator, so
- * a scoped package or a folder name with `@` earlier in the path is left alone.
- */
-export function splitFlowRef(ref: string): { base: string; selector?: string } {
-  const known = /^(.+)@(v?\d+|current|draft\/[a-z][a-z0-9-]*)$/.exec(ref);
-  if (known) return { base: known[1]!, selector: known[2]! };
-  const at = ref.lastIndexOf("@");
-  const sep = Math.max(ref.lastIndexOf("/"), ref.lastIndexOf("\\"));
-  if (at <= 0 || at < sep) return { base: ref };
-  return { base: ref.slice(0, at), selector: ref.slice(at + 1) };
-}
-
-function parseSelector(selector: string): FlowTarget | "current" {
-  const s = selector.trim();
-  if (s === "" || s === "current") return "current";
-  const num = /^v?(\d+)$/.exec(s);
-  if (num) return { kind: "version", id: Number(num[1]) };
-  const draft = /^draft\/([a-z][a-z0-9-]*)$/.exec(s);
-  if (draft) return { kind: "draft", name: draft[1]! };
-  throw new FlowError(
-    "FLOW_REF_INVALID",
-    `unknown version selector "@${selector}" (use @<number>, @current or @draft/<name>)`,
-  );
-}
-
-export function versionRecord(manifest: FlowManifest, id: number): FlowVersionEntry | undefined {
-  return manifest.versions.find((v) => v.id === id);
-}
-
-/** Graph file of a saved version (read from its version.yaml, falling back to graph.yaml). */
-export async function versionGraphPath(flowDir: string, id: number): Promise<string> {
-  const dir = versionDir(flowDir, id);
-  try {
-    const meta = parseYaml(await readFile(path.join(dir, FLOW_VERSION_FILE), "utf8")) as { file?: unknown };
-    if (typeof meta?.file === "string" && meta.file && !meta.file.includes("..")) return path.join(dir, meta.file);
-  } catch {
-    // fall through
-  }
-  return path.join(dir, "graph.yaml");
-}
-
-export function draftPath(flowDir: string, draft: FlowDraft): string {
-  return path.join(flowDir, draft.file);
-}
-
-/** Where a flow target lives. Throws when it does not exist. */
-export async function targetGraphPath(flowDir: string, manifest: FlowManifest, target: FlowTarget): Promise<string> {
-  if (target.kind === "version") {
-    if (!versionRecord(manifest, target.id)) {
-      throw new FlowError("FLOW_VERSION_MISSING", `flow "${manifest.name}" has no version ${target.id}`);
-    }
-    return versionGraphPath(flowDir, target.id);
-  }
-  const draft = manifest.drafts.find((d) => d.name === target.name);
-  if (!draft) throw new FlowError("FLOW_DRAFT_MISSING", `flow "${manifest.name}" has no draft "${target.name}"`);
-  return draftPath(flowDir, draft);
-}
-
-/** The default target: the current version, else the first draft. */
-export function defaultFlowTarget(manifest: FlowManifest): FlowTarget {
-  if (manifest.current !== undefined) return { kind: "version", id: manifest.current };
-  const first = manifest.drafts[0];
-  if (first) return { kind: "draft", name: first.name };
-  throw new FlowError("FLOW_EMPTY", `flow "${manifest.name}" has no current version and no drafts`);
-}
-
-/**
- * Resolve a flow reference: a flow folder or its `flow.yaml`, optionally followed by
- * `@<number>`, `@current` or `@draft/<name>`. Returns undefined when `ref` does not
- * name a flow (an ordinary graph file), so callers can fall back to it.
- */
-export async function resolveFlowRef(ref: string, opts: { cwd?: string } = {}): Promise<ResolvedFlowRef | undefined> {
-  const cwd = opts.cwd ?? process.cwd();
-  const { base, selector } = splitFlowRef(ref);
-  const flowDir = await findFlowDir(path.resolve(cwd, base));
-  if (!flowDir) {
-    if (selector !== undefined && !(await isFile(path.resolve(cwd, ref)))) {
-      throw new FlowError("FLOW_NOT_FOUND", `"${base}" is not a flow folder (no ${FLOW_MANIFEST_FILE})`);
-    }
-    return undefined;
-  }
-  const manifest = await readFlowManifest(flowDir);
-  const parsed = selector === undefined ? "current" : parseSelector(selector);
-  const target = parsed === "current" ? defaultFlowTarget(manifest) : parsed;
-  return { flowDir, manifest, target, graphPath: await targetGraphPath(flowDir, manifest, target) };
-}
-
-/** A graph path for any reference: flow references resolve to their file, others pass through. */
-export async function resolveGraphRef(ref: string, opts: { cwd?: string } = {}): Promise<string> {
-  const resolved = await resolveFlowRef(ref, opts);
-  return resolved ? resolved.graphPath : ref;
-}
-
-/** Which flow, and which draft or version, a graph file belongs to. */
-export async function flowOfGraphFile(
-  graphPath: string,
-): Promise<{ flowDir: string; manifest: FlowManifest; target: FlowTarget } | undefined> {
-  const abs = path.resolve(graphPath);
-  // A version file: <flow>/versions/v<N>/<file>
-  const parts = abs.split(path.sep);
-  for (let i = parts.length - 2; i >= 1; i--) {
-    if (parts[i - 1] === FLOW_VERSIONS_DIR && /^v\d+$/.test(parts[i]!)) {
-      const flowDir = parts.slice(0, i - 1).join(path.sep) || path.sep;
-      if (!(await isFile(path.join(flowDir, FLOW_MANIFEST_FILE)))) break;
-      try {
-        const manifest = await readFlowManifest(flowDir);
-        const id = Number(parts[i]!.slice(1));
-        if (versionRecord(manifest, id)) return { flowDir, manifest, target: { kind: "version", id } };
-      } catch {
-        return undefined;
-      }
-      break;
-    }
-  }
-  // A draft: walk up to the nearest flow.yaml and match its draft files.
-  let dir = path.dirname(abs);
-  for (;;) {
-    if (await isFile(path.join(dir, FLOW_MANIFEST_FILE))) {
-      try {
-        const manifest = await readFlowManifest(dir);
-        const draft = manifest.drafts.find((d) => path.resolve(dir, d.file) === abs);
-        return draft ? { flowDir: dir, manifest, target: { kind: "draft", name: draft.name } } : undefined;
-      } catch {
-        return undefined;
-      }
-    }
-    const parent = path.dirname(dir);
-    if (parent === dir) return undefined;
-    dir = parent;
-  }
-}
-
-/** Human label for a target: `v3` or `draft main`. */
-export function flowTargetLabel(target: FlowTarget): string {
-  return target.kind === "version" ? `v${target.id}` : `draft ${target.name}`;
-}
 
 /**
  * Make a versioned flow from an existing graph file. The graph's folder becomes the
@@ -278,14 +43,20 @@ export function flowTargetLabel(target: FlowTarget): string {
  */
 export async function createFlow(
   graphPath: string,
-  opts: { name?: string; draft?: string; description?: string } = {},
+  opts: { name?: string | undefined; draft?: string | undefined; description?: string | undefined } = {},
 ): Promise<{ flowDir: string; manifest: FlowManifest }> {
   const abs = path.resolve(graphPath);
   const flowDir = path.dirname(abs);
   if (await isFile(path.join(flowDir, FLOW_MANIFEST_FILE))) {
+    if (await findFlowDir(flowDir)) {
+      throw new FlowError(
+        "FLOW_EXISTS",
+        `${flowDir} already holds a flow; move this graph into its own folder to version it separately`,
+      );
+    }
     throw new FlowError(
       "FLOW_EXISTS",
-      `${flowDir} already holds a flow; move this graph into its own folder to version it separately`,
+      `${flowDir} has a graph named ${FLOW_MANIFEST_FILE}, the name a flow's manifest needs; rename that graph (e.g. main.graph.yaml) first`,
     );
   }
   const loaded = await loadGraph(abs);
@@ -341,6 +112,105 @@ export function referencesOutside(spec: GraphSpec, graphDir: string, root: strin
   return [...out];
 }
 
+/** A reference a saved version rewrote: `original` in the draft, `saved` in the copy. */
+export type RelocatedRef = { original: string; saved: string };
+
+/** Keys whose string values may be file or flow references. */
+const RELOCATE_KEYS = new Set(["uses", "subgraph", "agent", "skill", "nodes", "reducers", "providers", "file"]);
+
+function relativeRef(fromDir: string, abs: string): string {
+  const rel = path.relative(fromDir, abs).split(path.sep).join("/");
+  return rel.startsWith(".") ? rel : `./${rel}`;
+}
+
+async function exists(p: string): Promise<boolean> {
+  return (await isFile(p)) || (await isDir(p));
+}
+
+/**
+ * Rewrite a draft's references for its copy in `versions/v<N>/`. References inside the
+ * flow folder stay as they are (the folder is mirrored). References that leave it are
+ * re-pointed from the copy's location, and a reference to another versioned flow is
+ * pinned to that flow's current version (`../research` → `../../../research@4`), so a
+ * saved version always runs the children it was saved with. A reference to another
+ * flow's draft is refused: a version cannot depend on a draft.
+ */
+async function relocateRefs(
+  text: string,
+  opts: { fromDir: string; toDir: string; flowRoot: string },
+): Promise<{ text: string; refs: RelocatedRef[]; notes: string[] }> {
+  const doc = parseDocument(text);
+  const pairs: Pair<Scalar, Scalar>[] = [];
+  visit(doc, {
+    Pair(_key, pair) {
+      if (
+        isScalar(pair.key) &&
+        RELOCATE_KEYS.has(String(pair.key.value)) &&
+        isScalar(pair.value) &&
+        typeof pair.value.value === "string"
+      ) {
+        pairs.push(pair as Pair<Scalar, Scalar>);
+      }
+    },
+  });
+  const refs: RelocatedRef[] = [];
+  const notes: string[] = [];
+  for (const pair of pairs) {
+    const value = String(pair.value!.value);
+    if (!value.startsWith(".")) continue;
+    const { base, selector } = splitFlowRef(value);
+    const abs = path.resolve(opts.fromDir, base);
+    const inside = path.relative(opts.flowRoot, abs);
+    if (!inside.startsWith("..") && !path.isAbsolute(inside)) continue;
+    let saved: string;
+    const otherFlow = await findFlowDir(abs);
+    if (otherFlow) {
+      if (selector?.startsWith("draft/")) {
+        throw new FlowError("FLOW_GRAPH_INVALID", `a saved version cannot depend on a draft: "${value}". Pin a version (@<n>) instead.`);
+      }
+      let id = selector && /^v?\d+$/.test(selector) ? Number(selector.replace(/^v/, "")) : undefined;
+      if (id === undefined) {
+        id = (await readFlowManifest(otherFlow)).current;
+        if (id === undefined) {
+          throw new FlowError("FLOW_GRAPH_INVALID", `"${value}" names a flow with no current version to pin; save a version of it first.`);
+        }
+        notes.push(`Pinned ${value} to v${id}.`);
+      }
+      saved = `${relativeRef(opts.toDir, abs)}@${id}`;
+    } else if (await exists(abs)) {
+      saved = relativeRef(opts.toDir, abs) + (selector ? `@${selector}` : "");
+    } else {
+      notes.push(`${value} does not exist; left as written.`);
+      continue;
+    }
+    if (saved !== value) {
+      pair.value!.value = saved;
+      refs.push({ original: value, saved });
+    }
+  }
+  return { text: refs.length ? doc.toString({ lineWidth: 0 }) : text, refs, notes };
+}
+
+/** Put a version's rewritten references back the way the draft had them. */
+function restoreRefs(text: string, refs: RelocatedRef[]): string {
+  if (!refs.length) return text;
+  const bySaved = new Map(refs.map((r) => [r.saved, r.original]));
+  const doc = parseDocument(text);
+  let changed = false;
+  visit(doc, {
+    Pair(_key, pair) {
+      if (isScalar(pair.key) && RELOCATE_KEYS.has(String(pair.key.value)) && isScalar(pair.value)) {
+        const original = bySaved.get(String(pair.value.value));
+        if (original !== undefined) {
+          pair.value.value = original;
+          changed = true;
+        }
+      }
+    },
+  });
+  return changed ? doc.toString({ lineWidth: 0 }) : text;
+}
+
 export interface SaveFlowVersionResult {
   version: FlowVersionRecord;
   manifest: FlowManifest;
@@ -357,7 +227,7 @@ export interface SaveFlowVersionResult {
  */
 export async function saveFlowVersion(
   flowDir: string,
-  opts: { draft?: string; note?: string; now?: Date } = {},
+  opts: { draft?: string | undefined; note?: string | undefined; now?: Date | undefined } = {},
 ): Promise<SaveFlowVersionResult> {
   const manifest = await readFlowManifest(flowDir);
   const draft = opts.draft
@@ -398,6 +268,19 @@ export async function saveFlowVersion(
     });
   }
   const graphDir = path.dirname(source);
+  const copied = path.join(tmp, draft.file);
+  let relocated: Awaited<ReturnType<typeof relocateRefs>>;
+  try {
+    relocated = await relocateRefs(await readFile(copied, "utf8"), {
+      fromDir: graphDir,
+      toDir: path.dirname(path.join(dest, draft.file)),
+      flowRoot: flowDir,
+    });
+  } catch (err) {
+    await rm(tmp, { recursive: true, force: true });
+    throw err;
+  }
+  if (relocated.refs.length) await writeFile(copied, relocated.text);
   const fp = await fingerprintGraphSource(loaded.spec, { graphDir });
   const now = (opts.now ?? new Date()).toISOString();
   const record: FlowVersionRecord = {
@@ -408,11 +291,12 @@ export async function saveFlowVersion(
     draft: draft.name,
     hash: fp.hash,
     file: draft.file,
+    ...(relocated.refs.length ? { refs: relocated.refs } : {}),
   };
   await writeFile(path.join(tmp, FLOW_VERSION_FILE), stringifyYaml(record, { lineWidth: 0 }));
   await rename(tmp, dest);
 
-  const { file: _file, ...entry } = record;
+  const { file: _file, refs: _refs, ...entry } = record;
   const next: FlowManifest = {
     ...manifest,
     current: manifest.current ?? id,
@@ -421,12 +305,7 @@ export async function saveFlowVersion(
   };
   await writeFlowManifest(flowDir, next);
 
-  const outside = referencesOutside(loaded.spec, graphDir, flowDir);
-  const warnings = outside.length
-    ? [
-        `These references leave the flow folder, so v${id} does not include them and they resolve differently from the copy: ${outside.join(", ")}. Keep shared files inside the flow folder.`,
-      ]
-    : [];
+  const warnings = relocated.notes;
   return { version: record, manifest: next, graphPath: path.join(dest, draft.file), warnings };
 }
 
@@ -437,7 +316,7 @@ export async function saveFlowVersion(
  */
 export async function createFlowDraft(
   flowDir: string,
-  opts: { name: string; from?: FlowTarget; note?: string; file?: string },
+  opts: { name: string; from?: FlowTarget | undefined; note?: string | undefined; file?: string | undefined },
 ): Promise<{ draft: FlowDraft; manifest: FlowManifest; graphPath: string }> {
   const manifest = await readFlowManifest(flowDir);
   if (manifest.drafts.some((d) => d.name === opts.name)) {
@@ -462,9 +341,24 @@ export async function createFlowDraft(
   const next = { ...manifest, drafts: [...manifest.drafts, draft] };
   // Validate before touching the disk.
   FlowManifestSchema.parse(next);
-  await writeFile(dest, await readFile(sourcePath, "utf8"), { flag: "wx" });
+  let text = await readFile(sourcePath, "utf8");
+  if (from.kind === "version") text = restoreRefs(text, await versionRefs(flowDir, from.id));
+  await writeFile(dest, text, { flag: "wx" });
   await writeFlowManifest(flowDir, next);
   return { draft, manifest: next, graphPath: dest };
+}
+
+async function versionRefs(flowDir: string, id: number): Promise<RelocatedRef[]> {
+  try {
+    const meta = parseYaml(await readFile(path.join(versionDir(flowDir, id), FLOW_VERSION_FILE), "utf8")) as {
+      refs?: unknown;
+    };
+    return Array.isArray(meta?.refs)
+      ? (meta.refs as RelocatedRef[]).filter((r) => typeof r?.original === "string" && typeof r?.saved === "string")
+      : [];
+  } catch {
+    return [];
+  }
 }
 
 /** Make a version the one triggers, the CLI and callers run by default. */
