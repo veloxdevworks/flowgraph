@@ -97,6 +97,7 @@ function writeOpOf(v: unknown, id: MemoryIdentity): MemoryWriteOp {
     ...(num(v["max"]) !== undefined ? { max: num(v["max"]) } : {}),
     ...(num(v["ifVersion"]) !== undefined ? { ifVersion: num(v["ifVersion"]) } : {}),
     ...(num(v["ttlMs"]) !== undefined ? { ttlMs: num(v["ttlMs"]) } : {}),
+    ...(v["clearTtl"] === true ? { clearTtl: true } : {}),
     ...(num(v["subjectTtlMs"]) !== undefined ? { subjectTtlMs: num(v["subjectTtlMs"]) } : {}),
     // Op ids are per org, so one org's replay record never answers another's write.
     ...(opId !== undefined ? { opId: `${id.org}\u0001${opId}` } : {}),

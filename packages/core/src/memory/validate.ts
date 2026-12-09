@@ -93,11 +93,11 @@ export function memoryLintDiagnostics(spec: GraphSpec): Diagnostic[] {
         path: `nodes.${id}.with.scope`,
       });
     }
-    if (scopes.includes("agent")) {
+    if (scopes.includes("agent") && typeof w["agent"] !== "string") {
       out.push({
         severity: "error",
         code: "MEMORY_SCOPE_UNAVAILABLE",
-        message: `memory node "${id}" uses scope agent; only an agent node with an agent definition (with.agent) has agent memory`,
+        message: `memory node "${id}" uses scope agent; only an agent node with an agent definition (with.agent), or a memory node naming one (with.agent), has agent memory`,
         path: `nodes.${id}.with.scope`,
       });
     }

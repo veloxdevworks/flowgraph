@@ -23,6 +23,7 @@ import {
   type MemoryScopeName,
 } from "./types.js";
 import type { ScopedMemory } from "./handle.js";
+import { isConsolidated } from "./consolidate.js";
 
 export interface RecallBlockConfig {
   id: string;
@@ -318,6 +319,7 @@ export async function recallMemory(
           });
           for (const g of groups) {
             for (const r of g.items) {
+              if (isConsolidated(r)) continue;
               candidates.push({ block: i, rank: SIMILAR_RANK, label: `${g.subject.type} ${g.subject.key}`, key: r.key, value: r.value, updatedAt: r.updatedAt, pinned: isPinnedRow(r) });
             }
           }
@@ -334,6 +336,8 @@ export async function recallMemory(
             dedupe: b.dedupe,
           });
           for (const r of recs) {
+            // Replaced by a consolidation summary; swept after the grace period.
+            if (isConsolidated(r)) continue;
             candidates.push({ block: i, rank: MEMORY_READ_PRECEDENCE.indexOf(r.scope), label: r.scope, key: r.key, value: r.value, updatedAt: r.updatedAt, pinned: isPinnedRow(r) });
           }
         }

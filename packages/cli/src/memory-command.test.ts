@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { createInMemoryMemoryBackend, defaultMemoryPolicy, tupleForScope } from "@flowgraph/core";
-import { migrateUserMemory } from "./memory-command.js";
+import { consolidateMemory, createInMemoryMemoryBackend, createScopedMemory, defaultMemoryPolicy, tupleForScope } from "@flowgraph/core";
+import { migrateUserMemory, unconsolidateMemory } from "./memory-command.js";
 
 describe("flowgraph memory migrate-user", () => {
   const identity = { org: "acme", project: "acme/web", user: "dev@acme.test" };
@@ -37,5 +37,21 @@ describe("flowgraph memory migrate-user", () => {
 
   it("needs a user identity", async () => {
     await expect(migrateUserMemory(createInMemoryMemoryBackend(), { org: "a", project: "p" }, "g", limits)).rejects.toThrow(/No user identity/);
+  });
+});
+
+describe("flowgraph memory unconsolidate", () => {
+  it("puts a flow's consolidated items back and removes the summary", async () => {
+    const be = createInMemoryMemoryBackend();
+    const identity = { org: "acme", project: "acme/web" };
+    const flow = createScopedMemory(be, { ...identity, graph: "triage", user: "" }, defaultMemoryPolicy(), {});
+    await flow.put("graph", "lesson/a", "a");
+    await flow.put("graph", "lesson/b", "b");
+    await consolidateMemory(flow, { scope: "graph", prefix: "lesson/", summaryKey: "summary", summary: "ab" });
+    const r = await unconsolidateMemory(be, identity, "triage", "summary");
+    expect(r).toEqual({ key: "summary", scope: "graph", restored: ["lesson/a", "lesson/b"], summaryRemoved: true });
+    const t = tupleForScope({ ...identity, graph: "triage", user: "" }, "graph");
+    expect((await be.get(t, "lesson/a"))?.expiresAt).toBeNull();
+    expect(await be.get(t, "summary")).toBeNull();
   });
 });

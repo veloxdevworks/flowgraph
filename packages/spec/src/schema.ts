@@ -785,7 +785,7 @@ export const FunctionWithSchema = BaseWithSchema.extend({
 });
 
 // memory node — read/write run memory and scoped long-term memory (long-term scopes need runtime.memory)
-export const MemoryOpSchema = z.enum(["get", "search", "put", "patch", "increment", "append", "delete", "promote"]);
+export const MemoryOpSchema = z.enum(["get", "search", "put", "patch", "increment", "append", "delete", "promote", "consolidate"]);
 
 export const MemoryWithSchema = BaseWithSchema.extend({
   op: MemoryOpSchema,
@@ -817,6 +817,16 @@ export const MemoryWithSchema = BaseWithSchema.extend({
   limit: z.number().int().positive().max(200).optional(),
   /** get: fail the node when the key is absent. */
   required: z.boolean().optional(),
+  /** consolidate: how long the merged originals stay restorable before they are swept (default 7d). */
+  grace: DurationSchema.optional(),
+  /** consolidate: the items the summary covers (a search result or keys); only these are marked. Templates are rendered. */
+  from: z.unknown().optional(),
+  /** consolidate: allow org scope (every flow in the org reads it). */
+  allowOrg: z.boolean().optional(),
+  /** search / consolidate: another flow in this project whose graph-scope memory to use (maintenance graphs). */
+  flow: z.string().optional(),
+  /** search / consolidate: an agent definition's name whose agent-scope memory to use. */
+  agent: z.string().optional(),
 }).superRefine((v, ctx) => {
   if (v.op === "promote") {
     if (!v.key && v.prefix === undefined) ctx.addIssue({ code: "custom", path: ["key"], message: 'op "promote" requires key or prefix' });
@@ -826,6 +836,26 @@ export const MemoryWithSchema = BaseWithSchema.extend({
     }
     if (v.scopes !== undefined) ctx.addIssue({ code: "custom", path: ["scopes"], message: 'op "promote" reads run memory only; use scope for the target' });
   } else if (v.op !== "search" && !v.key) ctx.addIssue({ code: "custom", path: ["key"], message: `op "${v.op}" requires key` });
+  if (v.op === "consolidate") {
+    if (!v.prefix) ctx.addIssue({ code: "custom", path: ["prefix"], message: 'op "consolidate" requires prefix: the items to merge' });
+    if (v.value === undefined) ctx.addIssue({ code: "custom", path: ["value"], message: 'op "consolidate" requires value: the summary' });
+    if (v.scope === undefined || v.scope === "run" || v.scope === "user" || v.scope === "subject") {
+      ctx.addIssue({ code: "custom", path: ["scope"], message: 'op "consolidate" requires scope: graph, agent, project or org' });
+    }
+    if (v.scope === "org" && v.allowOrg !== true) {
+      ctx.addIssue({ code: "custom", path: ["allowOrg"], message: 'consolidating org memory requires allowOrg: true' });
+    }
+  }
+  if (v.op !== "consolidate" && v.op !== "search") {
+    for (const f of ["flow", "agent"] as const) {
+      if (v[f] !== undefined) ctx.addIssue({ code: "custom", path: [f], message: `${f} applies to ops "search" and "consolidate" only` });
+    }
+  }
+  if (v.op !== "consolidate") {
+    for (const f of ["grace", "from", "allowOrg"] as const) {
+      if (v[f] !== undefined) ctx.addIssue({ code: "custom", path: [f], message: `${f} applies to op "consolidate" only` });
+    }
+  }
   if (v.remove !== undefined && v.op !== "promote") ctx.addIssue({ code: "custom", path: ["remove"], message: 'remove applies to op "promote" only' });
   if ((v.op === "put" || v.op === "patch" || v.op === "append") && v.value === undefined) {
     ctx.addIssue({ code: "custom", path: ["value"], message: `op "${v.op}" requires value` });

@@ -120,3 +120,16 @@ export {
   type UndoMemoryResult,
 } from "./review.js";
 export { createHttpMemoryClient, wireWriteOp, type HttpMemoryClient, type HttpMemoryClientOptions } from "./http-client.js";
+export {
+  consolidateMemory,
+  consolidationCandidates,
+  undoConsolidation,
+  isConsolidated,
+  CONSOLIDATION_SOURCE,
+  CONSOLIDATED_INTO_ATTR,
+  CONSOLIDATED_EXPIRES_ATTR,
+  CONSOLIDATION_DEFAULT_GRACE,
+  type ConsolidateOptions,
+  type ConsolidateResult,
+  type UndoConsolidationResult,
+} from "./consolidate.js";

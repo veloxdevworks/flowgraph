@@ -186,7 +186,7 @@ export async function undoMemoryWrite(
       value: prev.value,
       attrs: prev.attrs,
       ifVersion,
-      ...(prev.expiresAt !== null && entry.scope !== "subject" ? { ttlMs: prev.expiresAt - now } : {}),
+      ...(entry.scope === "subject" ? {} : prev.expiresAt !== null ? { ttlMs: prev.expiresAt - now } : { clearTtl: true }),
       limits,
       // The value was stored before; restoring it is not a new disclosure.
       allowSecrets: true,

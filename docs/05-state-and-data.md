@@ -404,7 +404,7 @@ Subject keys come from run input, so they are a way to group memory, not an acce
 - id: seen-before
   type: memory
   with:
-    op: get                      # get | search | put | patch | increment | append | delete | promote
+    op: get                      # get | search | put | patch | increment | append | delete | promote | consolidate
     key: "fix/{{ state.errorSignature }}"
     scopes: [subject, graph]     # reads: optional, default precedence above
     output: { to: priorFix }     # → { key, scope, version, value, attrs } or null
@@ -549,6 +549,34 @@ A host can keep an undo journal and a review queue (`compileGraph(…, { memory:
 - **Undo.** With a journal, every committed long-term write records the item as it was, and its `memory.write` event carries an `undoId`. `undoMemoryWrite(backend, review.journal, undoId)` puts the earlier value and attrs back (or deletes a key the write created). It fails with `MEMORY_UNDO_CONFLICT` when the item has changed since, and each entry is used once.
 - **Org proposals.** With a proposal store, the builtin `remember` and `forget` tools do not write to org scope directly. They queue a proposal, emit `memory.proposal`, and tell the model the change is waiting for review. Someone in the org applies it with `approveMemoryProposal(backend, review.proposals, id, by)` or drops it with `rejectMemoryProposal`. Every other write, including agent writes to other scopes and code calling `ctx.memory.put("org", …)`, applies at once and can be undone.
 - Undo entries and resolved proposals are swept after seven days (`MEMORY_REVIEW_RETENTION_MS`); pending proposals stay until someone resolves them.
+
+### Consolidation
+
+Memory that grows by small notes (`lesson/…`, `finding/…`) can be merged into one summary with the memory node's `consolidate` op, usually in a maintenance graph that asks a model to write the summary ([examples/memory-consolidation](../examples/memory-consolidation/)):
+
+```yaml
+- id: read
+  type: memory
+  with: { op: search, flow: triage, scopes: [graph], prefix: lesson/, limit: 200, output: { to: items } }
+# … an agent node writes state.summary from state.items …
+- id: merge
+  type: memory
+  with:
+    op: consolidate
+    flow: triage                 # another flow in this project; omit for this one
+    scope: graph                 # graph, agent (with agent: <name>), project, or org (needs allowOrg: true)
+    prefix: lesson/
+    key: lesson/summary
+    value: "{{ state.summary }}"
+    from: "{{ state.items }}"    # mark only these, and only if unchanged since the read
+    grace: 7d                    # default
+```
+
+The summary is written with attrs `source: consolidation` and `consolidatedFrom: <n>`. Each merged item is not deleted: it gets `consolidatedInto: <summary key>` and a TTL of `grace`, so recall, `search` and `search_memory` skip it at once and the sweep removes it after the grace period. Pinned items are never merged, and an item changed after the read is reported under `skipped`. The op returns `{ scope, key, version, consolidated, skipped, removeAfter }`. One run reads at most 200 items; run it again for more (the earlier summary is read and folded in).
+
+Until the grace period ends, `flowgraph memory unconsolidate <graph> --key lesson/summary [--flow triage]` (or `undoConsolidation` in code) puts the items back with their earlier expiry and removes the summary.
+
+`flow:` and `agent:` on `search` and `consolidate` point the node at another flow's graph memory or an agent's memory in the same org and project; sandbox limits still apply.
 
 ### Memory on a server (`/v1/memory`)
 

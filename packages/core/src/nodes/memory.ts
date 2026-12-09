@@ -14,7 +14,10 @@ import type { NodeRunContext } from "../context.js";
 import { applyOutput } from "./output.js";
 import { MemoryError } from "../memory/types.js";
 import type { MemoryScopeName } from "../memory/types.js";
-import { memoryOf, runMemoryOf } from "../memory/run-memory.js";
+import { memoryOf, nodeMemory, runMemoryOf } from "../memory/run-memory.js";
+import { MEMORY_RUNTIME, type MemoryRuntime } from "../memory/runtime.js";
+import type { ScopedMemory } from "../memory/handle.js";
+import { consolidateMemory, isConsolidated } from "../memory/consolidate.js";
 
 const configSchema = MemoryWithSchema;
 type Config = z.infer<typeof configSchema>;
@@ -24,6 +27,28 @@ function toNumber(v: unknown, what: string): number | undefined {
   const n = typeof v === "number" ? v : Number(v);
   if (!Number.isFinite(n)) throw new MemoryError("MEMORY_TYPE_MISMATCH", `${what} must be a number (got ${JSON.stringify(v)})`);
   return n;
+}
+
+/**
+ * `flow:` / `agent:` on search and consolidate: a handle bound to another
+ * flow's graph scope or an agent's scope (same org and project), for
+ * maintenance graphs. Sandbox limits still apply.
+ */
+function targetMemory(ctx: NodeRunContext, nodeId: string, flow: string | undefined, agent: string | undefined): ScopedMemory {
+  const runtime = (ctx as unknown as Record<symbol, unknown>)[MEMORY_RUNTIME] as MemoryRuntime | undefined;
+  const run = runMemoryOf(ctx);
+  if (!runtime?.exposeMemory || !run) {
+    throw new MemoryError("MEMORY_NOT_CONFIGURED", `memory node "${nodeId}": flow and agent need runtime.memory`);
+  }
+  const lg = (ctx as { _lgConfig?: { configurable?: Record<string, unknown> } })._lgConfig;
+  const handle = runtime.memoryForConfig(lg, nodeId, {
+    runId: ctx.meta?.runId,
+    threadId: ctx.meta?.threadId,
+    onWrite: (w) => ctx.emit("memory.write", { nodeId, ...w }),
+    ...(agent ? { agent } : {}),
+    ...(flow ? { graph: flow } : {}),
+  });
+  return nodeMemory(handle, run, ctx);
 }
 
 export const memoryNode = defineNode<Config>({
@@ -39,7 +64,15 @@ export const memoryNode = defineNode<Config>({
       capabilities: { hostAccess: false },
 
       async run(state: Record<string, unknown>, ctx: NodeRunContext): Promise<NodeResult> {
-        const mem = memoryOf(ctx);
+        const target = {
+          state,
+          input: (ctx as NodeRunContext & { _input?: Record<string, unknown> })._input ?? {},
+          config: ctx.config,
+          run: ctx.meta,
+        };
+        const flow = config.flow !== undefined ? String(renderDeep(config.flow as never, target) ?? "") : "";
+        const agentName = config.agent !== undefined ? String(renderDeep(config.agent as never, target) ?? "") : "";
+        const mem = flow || agentName ? targetMemory(ctx, nodeId, flow || undefined, agentName || undefined) : memoryOf(ctx);
         if (!mem) {
           throw new MemoryError("MEMORY_NOT_CONFIGURED", `memory node "${nodeId}" has no memory handle`);
         }
@@ -89,7 +122,8 @@ export const memoryNode = defineNode<Config>({
               attrs,
               limit: config.limit,
             });
-            result = items.map((i) => ({ key: i.key, value: i.value, scope: i.scope, version: i.version, attrs: i.attrs }));
+            // Items a consolidation replaced are on their way out.
+            result = items.filter((i) => !isConsolidated(i)).map((i) => ({ key: i.key, value: i.value, scope: i.scope, version: i.version, attrs: i.attrs }));
             break;
           }
           case "put":
@@ -129,6 +163,26 @@ export const memoryNode = defineNode<Config>({
               throw new Error(`memory node "${nodeId}": run memory has no key "${key}" to promote`);
             }
             result = { scope: writeScope, promoted };
+            break;
+          }
+          case "consolidate": {
+            const from = r(config.from);
+            if (from !== undefined && from !== null && !Array.isArray(from)) {
+              throw new MemoryError("MEMORY_TYPE_MISMATCH", `memory node "${nodeId}": from must be a list of keys or items`);
+            }
+            const list = (from as unknown[] | undefined)?.map((f) =>
+              typeof f === "string" ? f : { key: String((f as { key?: unknown }).key ?? ""), version: toNumber((f as { version?: unknown }).version, "from[].version") },
+            );
+            result = await consolidateMemory(mem, {
+              scope: writeScope,
+              prefix: String(r(config.prefix) ?? ""),
+              summaryKey: key,
+              summary: r(config.value),
+              ...(attrs !== undefined ? { attrs } : {}),
+              ...(config.grace !== undefined ? { grace: config.grace } : {}),
+              ...(list ? { from: list } : {}),
+              allowOrg: config.allowOrg === true,
+            });
             break;
           }
         }

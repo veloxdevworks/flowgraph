@@ -27,7 +27,8 @@ import {
 export interface MemoryWriteOptions {
   attrs?: Record<string, unknown> | undefined;
   /** Per-item TTL ("7d", "12h" or ms). Ignored for subject scope (subject TTL applies). */
-  ttl?: string | number | undefined;
+  /** null removes an existing TTL. */
+  ttl?: string | number | null | undefined;
   /** CAS: expected current version; 0 = create only. */
   ifVersion?: number | undefined;
   /**
@@ -295,8 +296,8 @@ export function rowToRecord(row: MemoryRow, scope: MemoryScopeName): MemoryRecor
   };
 }
 
-function toTtlMs(ttl: string | number | undefined): number | undefined {
-  if (ttl === undefined) return undefined;
+function toTtlMs(ttl: string | number | null | undefined): number | undefined {
+  if (ttl === undefined || ttl === null) return undefined;
   return typeof ttl === "number" ? ttl : parseDuration(ttl);
 }
 
@@ -434,6 +435,7 @@ export function createScopedMemory(
       attrs: opts?.attrs,
       ifVersion: opts?.ifVersion,
       ttlMs: toTtlMs(opts?.ttl),
+      ...(opts?.ttl === null ? { clearTtl: true } : {}),
       subjectTtlMs: policy.subjectTtlMs,
       opId: assigned.opId,
       fingerprint: extra.fingerprint ?? assigned.fingerprint,

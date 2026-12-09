@@ -1,9 +1,14 @@
 import { Command } from "commander";
 import { dirname, resolve } from "node:path";
 import {
+  createScopedMemory,
+  defaultMemoryPolicy,
   loadGraph,
   memoryPolicyFromConfig,
   tupleForScope,
+  undoConsolidation,
+  type MemoryScopeName,
+  type UndoConsolidationResult,
   type MemoryBackend,
   type MemoryIdentity,
   type MemoryLimits,
@@ -62,6 +67,43 @@ export async function migrateUserMemory(
   return { graph, user: identity.user, moved, skipped, dryRun: !!opts.dryRun };
 }
 
+/**
+ * Undo a consolidation of one flow's memory while its originals are in their
+ * grace period: the originals come back and the summary is removed.
+ */
+export async function unconsolidateMemory(
+  backend: MemoryBackend,
+  identity: MemoryIdentity,
+  graph: string,
+  summaryKey: string,
+  opts: { scope?: MemoryScopeName; agent?: string; allowOrg?: boolean } = {},
+): Promise<UndoConsolidationResult & { key: string; scope: MemoryScopeName }> {
+  const scope = opts.scope ?? "graph";
+  const binding = { org: identity.org, project: identity.project, graph, user: "", ...(opts.agent ? { agent: opts.agent } : {}) };
+  const memory = createScopedMemory(backend, binding, defaultMemoryPolicy(), {});
+  const r = await undoConsolidation(memory, scope, summaryKey, { allowOrg: opts.allowOrg });
+  return { key: summaryKey, scope, ...r };
+}
+
+/** The graph's durable memory backend and identity, as `flowgraph run` would open them. */
+async function openGraphMemory(graph: string) {
+  loadDotenvFromCwd(process.cwd());
+  const loaded = await loadGraph(graph);
+  if (!loaded.spec) throw new Error(loaded.diagnostics.map((d) => d.message).join("; "));
+  const spec = loaded.spec;
+  if (!spec.runtime?.memory) throw new Error(`${graph} has no runtime.memory block, so it has no long-term memory to change`);
+  const option = await checkpointerOption(spec, { cwd: dirname(resolve(graph)), onNotice: (m) => console.error(m) });
+  const mem = option.memory;
+  const host = mem && typeof mem === "object" && "backend" in mem ? (mem as { backend: MemoryBackend; identity?: MemoryIdentity }) : undefined;
+  if (!host?.identity) throw new Error("This graph does not keep memory in a checkpoint database (runtime.memory.backend: checkpoint with sqlite or postgres)");
+  const close = async () => {
+    const saver = option.checkpointer as unknown as { end?: () => Promise<void>; db?: { close(): void } } | undefined;
+    if (saver?.end) await saver.end().catch(() => {});
+    else await host.backend.close?.();
+  };
+  return { spec, backend: host.backend, identity: host.identity, close };
+}
+
 export function buildMemoryCommand(): Command {
   const command = new Command("memory").description("Maintain long-term memory (runtime.memory)");
   command
@@ -70,23 +112,34 @@ export function buildMemoryCommand(): Command {
     .option("--overwrite", "Replace graph-scope items that have the same key")
     .option("--dry-run", "List what would move without changing anything")
     .action(async (graph: string, opts: { overwrite?: boolean; dryRun?: boolean }) => {
-      loadDotenvFromCwd(process.cwd());
-      const loaded = await loadGraph(graph);
-      if (!loaded.spec) throw new Error(loaded.diagnostics.map((d) => d.message).join("; "));
-      const spec = loaded.spec;
-      if (!spec.runtime?.memory) throw new Error(`${graph} has no runtime.memory block, so it has no long-term memory to move`);
-      const option = await checkpointerOption(spec, { cwd: dirname(resolve(graph)), onNotice: (m) => console.error(m) });
-      const mem = option.memory;
-      const host = mem && typeof mem === "object" && "backend" in mem ? (mem as { backend: MemoryBackend; identity?: MemoryIdentity }) : undefined;
-      if (!host?.identity) throw new Error("This graph does not keep memory in a checkpoint database (runtime.memory.backend: checkpoint with sqlite or postgres)");
-      const policy = memoryPolicyFromConfig(spec.runtime.memory as RuntimeMemoryConfig);
+      const host = await openGraphMemory(graph);
+      const policy = memoryPolicyFromConfig(host.spec.runtime!.memory as RuntimeMemoryConfig);
       try {
-        const result = await migrateUserMemory(host.backend, host.identity, spec.metadata.name, policy.limits, opts);
+        const result = await migrateUserMemory(host.backend, host.identity, host.spec.metadata.name, policy.limits, opts);
         console.log(JSON.stringify(result));
       } finally {
-        const saver = option.checkpointer as unknown as { end?: () => Promise<void>; db?: { close(): void } } | undefined;
-        if (saver?.end) await saver.end().catch(() => {});
-        else await host.backend.close?.();
+        await host.close();
+      }
+    });
+  command
+    .command("unconsolidate <graph>")
+    .description("Undo a memory consolidation of this graph's memory within its grace period (default 7 days)")
+    .requiredOption("--key <summaryKey>", "The summary key the consolidation wrote")
+    .option("--scope <scope>", "graph, agent, project or org", "graph")
+    .option("--flow <name>", "Another flow in this project whose memory was consolidated (default: this graph)")
+    .option("--agent <name>", "Agent definition name, for --scope agent")
+    .option("--allow-org", "Allow undoing an org-scope consolidation")
+    .action(async (graph: string, opts: { key: string; scope: string; flow?: string; agent?: string; allowOrg?: boolean }) => {
+      const host = await openGraphMemory(graph);
+      try {
+        const result = await unconsolidateMemory(host.backend, host.identity, opts.flow ?? host.spec.metadata.name, opts.key, {
+          scope: opts.scope as MemoryScopeName,
+          ...(opts.agent ? { agent: opts.agent } : {}),
+          ...(opts.allowOrg ? { allowOrg: true } : {}),
+        });
+        console.log(JSON.stringify(result));
+      } finally {
+        await host.close();
       }
     });
   return command;

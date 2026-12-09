@@ -177,6 +177,8 @@ export interface MemoryWriteOp {
   ifVersion?: number | undefined;
   /** Explicit per-item TTL (ms). Subject scope uses the subject TTL instead. */
   ttlMs?: number | undefined;
+  /** Remove the item's TTL (it no longer expires). Ignored for subject scope. */
+  clearTtl?: boolean | undefined;
   /** Sliding TTL for subject scope (ms); refreshed on every write to the subject. */
   subjectTtlMs?: number | undefined;
   /**

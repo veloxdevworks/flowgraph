@@ -235,9 +235,11 @@ export class MemoryRuntime {
   }
 
   /** `ctx.memory` for one node attempt (fresh op counter per attempt). */
-  memoryFor(threadId: string | undefined, source: MemoryOpSource, agent?: string): ScopedMemory | undefined {
+  memoryFor(threadId: string | undefined, source: MemoryOpSource, agent?: string, graph?: string): ScopedMemory | undefined {
     if (!this.exposeMemory) return undefined;
-    const binding = agent ? { ...this.bindingFor(threadId), agent } : this.bindingFor(threadId);
+    let binding = agent ? { ...this.bindingFor(threadId), agent } : this.bindingFor(threadId);
+    // Maintenance graphs (consolidation) may work on another flow's memory in the same project.
+    if (graph) binding = { ...binding, graph };
     return createScopedMemory(this.backend, binding, this.policy, {
       ...source,
       threadId,
@@ -261,6 +263,8 @@ export class MemoryRuntime {
       onWrite?: MemoryOpSource["onWrite"];
       /** AGENT.md name: gives the handle an agent scope. */
       agent?: string | undefined;
+      /** Another flow's name: graph scope reaches that flow's memory instead of this one's. */
+      graph?: string | undefined;
     },
     legacy?: { checkpointNs?: string | undefined; nodeId: string; cursor?: LegacyWriteCursor | undefined },
     tool?: { name: string; argsHash: string },
@@ -277,7 +281,7 @@ export class MemoryRuntime {
       legacyCheckpointNs: legacy ? legacy.checkpointNs : undefined,
       legacyNodeId: legacy?.nodeId ?? nodeId,
       legacyCursor: legacy?.cursor,
-    }, meta?.agent);
+    }, meta?.agent, meta?.graph);
   }
 
   /** The graph-scoped legacy `ctx.store` view. */

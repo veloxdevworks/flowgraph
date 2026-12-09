@@ -532,6 +532,7 @@ function* writeProgram(op: MemoryWriteOp): Program<MemoryWriteResult> {
 
   let expiresAt: number | null;
   if (scope === "subject") expiresAt = now + (op.subjectTtlMs ?? MEMORY_SUBJECT_DEFAULT_TTL_MS);
+  else if (op.clearTtl) expiresAt = null;
   else if (op.ttlMs !== undefined) expiresAt = now + op.ttlMs;
   else if (op.kind === "put") expiresAt = null;
   else expiresAt = existing?.expiresAt ?? null;
