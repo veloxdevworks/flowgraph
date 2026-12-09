@@ -493,5 +493,6 @@ export function withRunMemory(base: ScopedMemory | undefined, run: RunMemory): S
       const next = await fn(cur ? cur.value : undefined, cur?.version ?? 0);
       return runWrite("put", key, { value: next }, { ...opts, ifVersion: cur?.version ?? 0 });
     },
+    ...(base?.propose ? { propose: base.propose.bind(base) } : {}),
   };
 }

@@ -112,6 +112,7 @@ import { finishInterruptDeadline, preserveInterruptDeadline, seedInterruptDeadli
 import { MemoryRuntime, MEMORY_RUNTIME, createEphemeralMemoryRuntime, LOCAL_MEMORY_IDENTITY, type RuntimeMemoryConfig } from "./memory/runtime.js";
 import { MemoryError, type MemoryBackend, type MemoryIdentity } from "./memory/types.js";
 import type { ScopedMemory } from "./memory/handle.js";
+import type { MemoryReviewHooks } from "./memory/review.js";
 import {
   NODE_POLICY,
   assertGraphRuntimeAllowed,
@@ -2461,6 +2462,12 @@ export interface MemoryHostOptions {
   backend: MemoryBackend;
   /** Org/project/user for scope tuples. Default org "local", project "local", no user. */
   identity?: MemoryIdentity | undefined;
+  /**
+   * Undo journal and org proposal store. With a journal every `memory.write`
+   * event carries an `undoId`; with a proposal store the builtin agent tools
+   * queue org-scope writes for review instead of applying them.
+   */
+  review?: MemoryReviewHooks | undefined;
 }
 
 function memoryUnavailable(what: string, checkpoint: string | undefined, hostHint?: string): MemoryError {
@@ -2517,7 +2524,7 @@ function resolveMemory(
     const wantsDurable = !!memCfg && (memCfg.backend ?? "checkpoint") === "checkpoint";
     const fallbackIdentity = opts.memoryIdentity ?? LOCAL_MEMORY_IDENTITY;
     const ephemeral = () =>
-      createEphemeralMemoryRuntime(graph, { config: memCfg, exposeMemory, identity: host?.identity ?? fallbackIdentity });
+      createEphemeralMemoryRuntime(graph, { config: memCfg, exposeMemory, identity: host?.identity ?? fallbackIdentity, review: host?.review });
     if (memCfg?.backend === "memory") {
       runtime = ephemeral();
     } else if (host && exposeMemory) {
@@ -2529,6 +2536,7 @@ function resolveMemory(
         graph,
         config: memCfg,
         exposeMemory,
+        review: host.review,
       });
     } else if (wantsDurable && !ephemeralOk) {
       const ck = spec.runtime?.checkpoint;

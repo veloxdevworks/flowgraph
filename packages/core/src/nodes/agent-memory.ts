@@ -233,6 +233,15 @@ export function rememberTool(
     const attrs = { ...(isPlainObject(rec["attrs"]) ? rec["attrs"] : {}), ...fixedAttrs };
     const key = rawKey.startsWith(keyPrefix) ? rawKey : `${keyPrefix}${rawKey}`;
     try {
+      if (s === "org" && memory.propose) {
+        // Agent writes to org scope wait for someone in the org to approve them.
+        const p = await memory.propose("org", "put", key, rec["value"], {
+          ...(Object.keys(attrs).length > 0 ? { attrs } : {}),
+          nodeId: ctx.nodeId,
+        });
+        ctx.emit("memory.proposal", { nodeId: ctx.nodeId, id: p.id, scope: "org", key, op: "put" });
+        return { ok: true, scope: s, key, proposed: true, proposalId: p.id, message: "Saved for review: an org member must approve it before it is used." };
+      }
       const r = await memory.put(s as MemoryScopeName, key, rec["value"], {
         ...(Object.keys(attrs).length > 0 ? { attrs } : {}),
         ...(w.ttl ? { ttl: w.ttl } : {}),
@@ -266,6 +275,11 @@ export function rememberTool(
       if (!before) {
         count.giveBack();
         return { ok: true, scope: s, key, deleted: false };
+      }
+      if (s === "org" && memory.propose) {
+        const p = await memory.propose("org", "delete", key, undefined, { nodeId: ctx.nodeId });
+        ctx.emit("memory.proposal", { nodeId: ctx.nodeId, id: p.id, scope: "org", key, op: "delete" });
+        return { ok: true, scope: s, key, deleted: false, proposed: true, proposalId: p.id, message: "Removal saved for review." };
       }
       await memory.delete(s as MemoryScopeName, key);
       return { ok: true, scope: s, key, deleted: true };

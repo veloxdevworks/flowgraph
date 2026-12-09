@@ -534,6 +534,36 @@ sandboxes:
 
 Writable scopes are readable too. Default reads skip scopes the profile does not allow; naming one, or writing outside `write`, is `MEMORY_SCOPE_FORBIDDEN` (returned to the model as a tool error by `remember`, `forget` and `search_memory`). Nested profiles all apply, as for paths.
 
+### Pinned items and eviction
+
+When a graph, agent or subject scope is full, the item used least recently goes first. "Used" means written or read: a `get`, a search or a recall marks an item as read (at most once an hour per item, best effort). An item with the attr `pinned: true` is never evicted and comes first in recall, ahead of nearer scopes. If pinned items alone fill a scope, a new key there fails with `MEMORY_SCOPE_FULL` instead of evicting them. Org and project scopes still reject when full, pinned or not.
+
+### Secrets
+
+Writes are refused with `MEMORY_SECRET_DETECTED` when the value, key or attrs look like a credential (well-known token shapes and `runtime.secrets.redact` patterns), and also when they contain a secret value the run has resolved (8 characters or more), even if it matches no pattern.
+
+### Undo and the org review queue
+
+A host can keep an undo journal and a review queue (`compileGraph(…, { memory: { backend, identity, review } })`). `openSqliteBackend` and `openPostgresBackend` return `review` stored next to memory; `createInMemoryReviewStore()` is the process-local one.
+
+- **Undo.** With a journal, every committed long-term write records the item as it was, and its `memory.write` event carries an `undoId`. `undoMemoryWrite(backend, review.journal, undoId)` puts the earlier value and attrs back (or deletes a key the write created). It fails with `MEMORY_UNDO_CONFLICT` when the item has changed since, and each entry is used once.
+- **Org proposals.** With a proposal store, the builtin `remember` and `forget` tools do not write to org scope directly. They queue a proposal, emit `memory.proposal`, and tell the model the change is waiting for review. Someone in the org applies it with `approveMemoryProposal(backend, review.proposals, id, by)` or drops it with `rejectMemoryProposal`. Every other write, including agent writes to other scopes and code calling `ctx.memory.put("org", …)`, applies at once and can be undone.
+- Undo entries and resolved proposals are swept after seven days (`MEMORY_REVIEW_RETENTION_MS`); pending proposals stay until someone resolves them.
+
+### Memory on a server (`/v1/memory`)
+
+A server with durable memory (`FLOWGRAPH_MEMORY_BACKEND=sqlite` or `postgres`) serves it to other hosts. `createHttpMemoryClient({ baseUrl, token })` from `@flowgraph/core` returns a `backend` and `review` to pass to `compileGraph`, plus `undo`, `listProposals`, `approve` and `reject`.
+
+| Route | Purpose |
+|---|---|
+| `POST /v1/memory/get`, `/list`, `/write`, `/similar` | Backend reads and writes |
+| `POST /v1/memory/threads`, `GET /v1/memory/threads/:id` | Thread bindings |
+| `POST /v1/memory/undo/:id` | Undo a write (the server records an undo entry for each write) |
+| `GET`/`POST /v1/memory/proposals`, `GET /v1/memory/proposals/:id` | List or queue org proposals |
+| `POST /v1/memory/proposals/:id/approve`, `/reject` | Resolve a proposal |
+
+Every tuple must be in the caller's org, and user rows only the caller's own (`MEMORY_SCOPE_FORBIDDEN` otherwise). The server uses its own clock, caps limits at its defaults, records the caller as the writer, and keeps op ids per org. Any member of the org may approve or reject proposals; finer roles are not part of this release.
+
 ### `ctx.store` (LangGraph Store) compatibility
 
 `ctx.store` keeps working as a graph-scoped view onto the memory runtime: namespaces become key prefixes, so two graphs never see each other's `ctx.store` items.

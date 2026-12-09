@@ -19,9 +19,12 @@ import {
   type CheckpointRetentionInput,
   type GraphNameRegistry,
   type ThreadOwnerRegistry,
+  type MemoryProposalStore,
+  type MemoryUndoJournal,
 } from "@flowgraph/core";
 import {
   createSqliteMemoryBackend,
+  createSqliteMemoryReview,
   createSqliteGraphNameRegistry,
   createSqliteThreadOwnerRegistry,
   maybeSweep,
@@ -87,6 +90,8 @@ export interface SqliteBackend {
   graphNames: GraphNameRegistry;
   /** Thread ownership (who started each thread id), in the same file. */
   threadOwners: ThreadOwnerRegistry;
+  /** Undo journal and org review queue, in the same file (pass as `memory.review`). */
+  review: { journal: MemoryUndoJournal; proposals: MemoryProposalStore };
   close(): void;
 }
 
@@ -107,6 +112,7 @@ export async function openSqliteBackend(pathOrOptions: string | SqliteBackendOpt
   const memory = createSqliteMemoryBackend(db);
   const graphNames = createSqliteGraphNameRegistry(db);
   const threadOwners = createSqliteThreadOwnerRegistry(db);
+  const review = createSqliteMemoryReview(db);
   await maybeSweep(memory, opts.sweepIntervalMs ?? 3_600_000);
   const saver = new FlowgraphSqliteSaver(
     db,
@@ -121,6 +127,7 @@ export async function openSqliteBackend(pathOrOptions: string | SqliteBackendOpt
     memory,
     graphNames,
     threadOwners,
+    review,
     close() {
       if (db.open) db.close();
     },
@@ -138,6 +145,7 @@ export {
 } from "./retention.js";
 export {
   createSqliteMemoryBackend,
+  createSqliteMemoryReview,
   createSqliteGraphNameRegistry,
   createSqliteThreadOwnerRegistry,
   migrateMemorySchema,

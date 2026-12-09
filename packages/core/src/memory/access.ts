@@ -74,5 +74,6 @@ export function restrictMemory(handle: ScopedMemory, access: MemoryAccess | unde
     append: async (scope, key, item, opts) => handle.append(writable(scope), key, item, opts),
     delete: async (scope, key, opts) => handle.delete(writable(scope), key, opts),
     update: async (scope, key, fn, opts) => handle.update(writable(scope), key, fn, opts),
+    ...(handle.propose ? { propose: async (scope, kind, key, value, opts) => handle.propose!(writable(scope), kind, key, value, opts) } : {}),
   };
 }

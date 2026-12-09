@@ -22,6 +22,12 @@ import {
   type MemoryTable,
   type MemoryThreadBinding,
   type MemoryTuple,
+  type MemoryProposal,
+  type MemoryProposalStatus,
+  type MemoryProposalStore,
+  type MemoryUndoEntry,
+  type MemoryUndoJournal,
+  MEMORY_REVIEW_RETENTION_MS,
 } from "@flowgraph/core";
 
 export type SqliteDatabase = DB;
@@ -136,6 +142,44 @@ CREATE TABLE fg_thread_owners (
 ) WITHOUT ROWID;
 `,
   },
+  {
+    // Undo journal (the item before each write) and the review queue for
+    // agent writes to org scope. Both are swept after seven days.
+    version: 6,
+    sql: `
+CREATE TABLE fg_memory_undo (
+  id         TEXT    NOT NULL PRIMARY KEY,
+  tuple      TEXT    NOT NULL,
+  scope      TEXT    NOT NULL,
+  key        TEXT    NOT NULL,
+  version    INTEGER NOT NULL,
+  previous   TEXT,
+  created_at INTEGER NOT NULL,
+  run_id     TEXT,
+  node_id    TEXT
+) WITHOUT ROWID;
+CREATE INDEX fg_memory_undo_created ON fg_memory_undo (created_at);
+CREATE TABLE fg_memory_proposals (
+  id          TEXT    NOT NULL PRIMARY KEY,
+  org         TEXT    NOT NULL,
+  tuple       TEXT    NOT NULL,
+  scope       TEXT    NOT NULL,
+  key         TEXT    NOT NULL,
+  kind        TEXT    NOT NULL CHECK (kind IN ('put', 'delete')),
+  value       TEXT,
+  attrs       TEXT,
+  status      TEXT    NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+  created_at  INTEGER NOT NULL,
+  agent       TEXT,
+  node_id     TEXT,
+  run_id      TEXT,
+  dedupe_key  TEXT UNIQUE,
+  resolved_at INTEGER,
+  resolved_by TEXT
+) WITHOUT ROWID;
+CREATE INDEX fg_memory_proposals_org ON fg_memory_proposals (org, status, created_at);
+`,
+  },
 ];
 
 /** Apply pending migrations in one IMMEDIATE transaction. Forward-only. */
@@ -190,6 +234,7 @@ interface RawRow {
   expires_at: number | null;
   written_by: string | null;
   written_by_run: string | null;
+  last_read_at?: number | null;
 }
 
 function fromRaw(r: RawRow): MemoryRow {
@@ -211,6 +256,7 @@ function fromRaw(r: RawRow): MemoryRow {
     expiresAt: r.expires_at,
     writtenBy: r.written_by,
     writtenByRun: r.written_by_run,
+    lastReadAt: r.last_read_at ?? null,
   };
 }
 
@@ -235,7 +281,11 @@ class SqliteMemoryTable implements MemoryTable {
       remove: p(`DELETE FROM fg_memory_items WHERE id = ?`),
       removeExpired: p(`DELETE FROM fg_memory_items WHERE ${T} AND expires_at IS NOT NULL AND expires_at <= ?`),
       usage: p(`SELECT COUNT(*) AS items, COALESCE(SUM(bytes), 0) AS bytes FROM fg_memory_items WHERE ${T} AND ${LIVE}`),
-      oldest: p(`SELECT * FROM fg_memory_items WHERE ${T} AND key <> ? AND ${LIVE} ORDER BY updated_at ASC, id ASC LIMIT ?`),
+      // Least recently used (written or read) first; pinned rows are never evicted.
+      oldest: p(`SELECT * FROM fg_memory_items WHERE ${T} AND key <> ? AND ${LIVE}
+        AND COALESCE(json_extract(attrs, '$.pinned'), 0) <> 1
+        ORDER BY MAX(updated_at, COALESCE(last_read_at, 0)) ASC, id ASC LIMIT ?`),
+      touchRead: p(`UPDATE fg_memory_items SET last_read_at = ? WHERE id = ?`),
       list: p(`SELECT * FROM fg_memory_items WHERE ${T} AND ${LIVE}
         AND (? IS NULL OR substr(key, 1, length(?)) = ?) ORDER BY updated_at DESC, id DESC LIMIT ?`),
       touchSubject: p(`UPDATE fg_memory_items SET expires_at = ?
@@ -276,6 +326,9 @@ class SqliteMemoryTable implements MemoryTable {
   }
   remove(id: number) {
     this.s["remove"]!.run(id);
+  }
+  touchRead(ids: readonly number[], now: number) {
+    for (const id of ids) this.s["touchRead"]!.run(now, id);
   }
   removeExpired(t: MemoryTuple, now: number) {
     this.s["removeExpired"]!.run(...tp(t), now);
@@ -443,7 +496,11 @@ export async function maybeSweep(backend: SqliteMemoryBackend, intervalMs: numbe
     | { value: string }
     | undefined;
   if (last && now - Number(last.value) < intervalMs) return 0;
-  const n = await backend.sweep(now);
+  let n = await backend.sweep(now);
+  // Undo entries and resolved proposals past the review window.
+  const before = now - MEMORY_REVIEW_RETENTION_MS;
+  n += db.prepare(`DELETE FROM fg_memory_undo WHERE created_at < ?`).run(before).changes;
+  n += db.prepare(`DELETE FROM fg_memory_proposals WHERE status <> 'pending' AND resolved_at < ?`).run(before).changes;
   db.prepare(
     `INSERT INTO fg_memory_meta (key, value) VALUES ('memory.last_sweep', ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`,
   ).run(String(now));
@@ -617,5 +674,147 @@ export function browseMemoryItems(
       return { ...row, scope: memoryRowScope(row) };
     }),
     total,
+  };
+}
+
+interface RawUndo {
+  id: string;
+  tuple: string;
+  scope: string;
+  key: string;
+  version: number;
+  previous: string | null;
+  created_at: number;
+  run_id: string | null;
+  node_id: string | null;
+}
+
+interface RawProposal {
+  id: string;
+  tuple: string;
+  scope: string;
+  key: string;
+  kind: "put" | "delete";
+  value: string | null;
+  attrs: string | null;
+  status: MemoryProposalStatus;
+  created_at: number;
+  agent: string | null;
+  node_id: string | null;
+  run_id: string | null;
+  resolved_at: number | null;
+  resolved_by: string | null;
+}
+
+const opt = <K extends string, V>(k: K, v: V | null): { [P in K]?: V } => (v === null ? {} : ({ [k]: v } as { [P in K]: V }));
+
+function proposalFromRaw(r: RawProposal): MemoryProposal {
+  return {
+    id: r.id,
+    tuple: JSON.parse(r.tuple) as MemoryTuple,
+    scope: r.scope as MemoryScopeName,
+    key: r.key,
+    kind: r.kind,
+    ...(r.value !== null ? { value: JSON.parse(r.value) as unknown } : {}),
+    ...(r.attrs !== null ? { attrs: JSON.parse(r.attrs) as Record<string, unknown> } : {}),
+    status: r.status,
+    createdAt: r.created_at,
+    ...opt("agent", r.agent),
+    ...opt("nodeId", r.node_id),
+    ...opt("runId", r.run_id),
+    ...opt("resolvedAt", r.resolved_at),
+    ...opt("resolvedBy", r.resolved_by),
+  };
+}
+
+let reviewSeq = 0;
+const reviewId = (prefix: string) =>
+  `${prefix}_${Date.now().toString(36)}${(reviewSeq++ % 1296).toString(36).padStart(2, "0")}${Math.random().toString(36).slice(2, 8)}`;
+
+/**
+ * Undo journal and org proposal store in the same file as memory
+ * (`MemoryHostOptions.review`). Runs memory migrations.
+ */
+export function createSqliteMemoryReview(db: SqliteDatabase): { journal: MemoryUndoJournal; proposals: MemoryProposalStore } {
+  migrateMemorySchema(db);
+  const s = {
+    undoPut: db.prepare(`INSERT INTO fg_memory_undo (id, tuple, scope, key, version, previous, created_at, run_id, node_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    undoGet: db.prepare(`SELECT * FROM fg_memory_undo WHERE id = ?`),
+    undoDel: db.prepare(`DELETE FROM fg_memory_undo WHERE id = ?`),
+    undoSweep: db.prepare(`DELETE FROM fg_memory_undo WHERE created_at < ?`),
+    propByDedupe: db.prepare(`SELECT id FROM fg_memory_proposals WHERE dedupe_key = ?`),
+    propPut: db.prepare(`INSERT INTO fg_memory_proposals
+      (id, org, tuple, scope, key, kind, value, attrs, created_at, agent, node_id, run_id, dedupe_key)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
+    propGet: db.prepare(`SELECT * FROM fg_memory_proposals WHERE id = ?`),
+    propList: db.prepare(`SELECT * FROM fg_memory_proposals WHERE org = ? AND (? IS NULL OR status = ?)
+      ORDER BY created_at DESC, id ASC LIMIT ?`),
+    propResolve: db.prepare(`UPDATE fg_memory_proposals SET status = ?, resolved_by = ?, resolved_at = ?
+      WHERE id = ? AND status = 'pending'`),
+    propSweep: db.prepare(`DELETE FROM fg_memory_proposals WHERE status <> 'pending' AND resolved_at < ?`),
+  };
+  return {
+    journal: {
+      async record(e) {
+        const id = reviewId("mu");
+        s.undoPut.run(id, JSON.stringify(e.tuple), e.scope, e.key, e.version, e.previous === null ? null : JSON.stringify(e.previous),
+          e.createdAt, e.runId ?? null, e.nodeId ?? null);
+        return id;
+      },
+      async get(id) {
+        const r = s.undoGet.get(id) as RawUndo | undefined;
+        if (!r) return undefined;
+        return {
+          id: r.id,
+          tuple: JSON.parse(r.tuple) as MemoryTuple,
+          scope: r.scope as MemoryScopeName,
+          key: r.key,
+          version: r.version,
+          previous: r.previous === null ? null : (JSON.parse(r.previous) as MemoryUndoEntry["previous"]),
+          createdAt: r.created_at,
+          ...opt("runId", r.run_id),
+          ...opt("nodeId", r.node_id),
+        };
+      },
+      async delete(id) {
+        s.undoDel.run(id);
+      },
+      async sweep(before) {
+        return s.undoSweep.run(before).changes;
+      },
+    },
+    proposals: {
+      async propose({ dedupeKey, ...p }) {
+        return db.transaction(() => {
+          if (dedupeKey !== undefined) {
+            const seen = s.propByDedupe.get(dedupeKey) as { id: string } | undefined;
+            if (seen) return seen.id;
+          }
+          const id = reviewId("mp");
+          s.propPut.run(id, p.tuple.org, JSON.stringify(p.tuple), p.scope, p.key, p.kind,
+            p.kind === "put" ? JSON.stringify(p.value ?? null) : null,
+            p.attrs !== undefined ? JSON.stringify(p.attrs) : null,
+            p.createdAt, p.agent ?? null, p.nodeId ?? null, p.runId ?? null, dedupeKey ?? null);
+          return id;
+        }).immediate();
+      },
+      async get(id) {
+        const r = s.propGet.get(id) as RawProposal | undefined;
+        return r ? proposalFromRaw(r) : undefined;
+      },
+      async list(q) {
+        const st = q.status ?? null;
+        return (s.propList.all(q.org, st, st, q.limit ?? 100) as RawProposal[]).map(proposalFromRaw);
+      },
+      async resolve(id, status, by, now) {
+        const n = s.propResolve.run(status, by, now, id).changes;
+        if (n === 0) return undefined;
+        return proposalFromRaw(s.propGet.get(id) as RawProposal);
+      },
+      async sweep(before) {
+        return s.propSweep.run(before).changes;
+      },
+    },
   };
 }

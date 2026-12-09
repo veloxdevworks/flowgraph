@@ -27,6 +27,10 @@ export const MEMORY_READ_PRECEDENCE: readonly MemoryScopeName[] = ["run", "user"
  */
 export const AGENT_SCOPE_PROJECT = "@agent";
 /** Agent names usable as a memory scope (AGENT.md `name`). */
+/** An item with attr `pinned: true` is recalled first and never evicted to make room. */
+export const MEMORY_PINNED_ATTR = "pinned";
+/** Reads refresh an item's last-read time at most this often (ms). */
+export const MEMORY_READ_TOUCH_MS = 3_600_000;
 export const AGENT_SCOPE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 /** Scopes stored in the memory backend (every scope but `run`). */
 export type DurableMemoryScopeName = Exclude<MemoryScopeName, "run">;
@@ -53,6 +57,8 @@ export interface MemoryRow extends MemoryTuple {
   expiresAt: number | null;
   writtenBy: string | null;
   writtenByRun: string | null;
+  /** Last time a run read it (backends that track reads); eviction keeps recently used items. */
+  lastReadAt?: number | null | undefined;
 }
 
 /** What callers get back from reads. */
@@ -91,7 +97,10 @@ export type MemoryErrorCode =
   | "MEMORY_SUBJECT_TYPE_MISMATCH"
   | "MEMORY_SUBJECT_UNDECLARED"
   | "MEMORY_WRITE_LIMIT"
-  | "MEMORY_IDEMPOTENCY_CONFLICT";
+  | "MEMORY_IDEMPOTENCY_CONFLICT"
+  | "MEMORY_UNDO_NOT_FOUND"
+  | "MEMORY_UNDO_CONFLICT"
+  | "MEMORY_PROPOSAL_NOT_FOUND";
 
 export class MemoryError extends Error {
   readonly code: MemoryErrorCode;
@@ -220,8 +229,10 @@ export interface MemoryWriteOp {
    */
   legacySentinelId?: string | undefined;
   limits: MemoryLimits;
-  /** Skip secret detection (legacy ctx.store adapter only). */
+  /** Skip secret detection (legacy ctx.store adapter and undo of a stored value only). */
   allowSecrets?: boolean | undefined;
+  /** Return the item's state before this write in {@link MemoryWriteResult.previous} (for undo). */
+  capturePrevious?: boolean | undefined;
   writtenBy?: string | undefined;
   writtenByRun?: string | undefined;
   now?: number | undefined;
@@ -239,6 +250,13 @@ export interface MemoryWriteResult {
    * for that scan.
    */
   legacyAbsent?: boolean | undefined;
+  /**
+   * With `capturePrevious`: the item before this write (null when it did not
+   * exist). Absent on a deduped replay.
+   */
+  previous?: { value: unknown; attrs: Record<string, unknown>; expiresAt: number | null; version: number } | null | undefined;
+  /** Set by a backend that {@link MemoryBackend.recordsUndo}: its journal entry for this write. */
+  undoId?: string | undefined;
 }
 
 export interface MemoryListOptions {
@@ -311,6 +329,11 @@ export interface MemoryBackend {
   readonly kind: string;
   /** True when items survive process restart. */
   readonly durable: boolean;
+  /**
+   * The backend keeps its own undo journal (a remote server): writes with
+   * `capturePrevious` come back with {@link MemoryWriteResult.undoId}.
+   */
+  readonly recordsUndo?: boolean | undefined;
   get(tuple: MemoryTuple, key: string, now?: number): Promise<MemoryRow | null>;
   list(tuple: MemoryTuple, opts?: MemoryListOptions): Promise<MemoryRow[]>;
   write(op: MemoryWriteOp): Promise<MemoryWriteResult>;

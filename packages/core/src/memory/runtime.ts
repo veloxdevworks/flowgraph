@@ -10,6 +10,7 @@ import { parseDuration } from "../runtime/duration.js";
 import { createInMemoryMemoryBackend } from "./in-memory.js";
 import { createScopedMemory, defaultMemoryPolicy, type LegacyWriteCursor, type MemoryOpSource, type MemoryPolicy, type ScopedMemory } from "./handle.js";
 import { LegacyScopedStore } from "./legacy-store.js";
+import type { MemoryReviewHooks } from "./review.js";
 import { normalizeSubjectKey, tupleForScope, type MemoryBinding } from "./scope.js";
 import {
   MemoryError,
@@ -95,6 +96,8 @@ export interface MemoryRuntimeInit {
   config?: RuntimeMemoryConfig | undefined;
   /** Whether nodes get `ctx.memory` (runtime.memory declared, or a durable runtime.store alias). */
   exposeMemory: boolean;
+  /** Host undo journal and org proposal store. */
+  review?: MemoryReviewHooks | undefined;
 }
 
 export class MemoryRuntime {
@@ -104,6 +107,7 @@ export class MemoryRuntime {
   readonly config: RuntimeMemoryConfig | undefined;
   readonly exposeMemory: boolean;
   readonly policy: MemoryPolicy;
+  readonly review: MemoryReviewHooks | undefined;
   private readonly bindings = new Map<string, MemoryBinding>();
   private legacy: LegacyScopedStore | undefined;
 
@@ -114,6 +118,7 @@ export class MemoryRuntime {
     this.config = init.config;
     this.exposeMemory = init.exposeMemory;
     this.policy = memoryPolicyFromConfig(init.config);
+    this.review = init.review;
   }
 
   baseBinding(): MemoryBinding {
@@ -233,7 +238,11 @@ export class MemoryRuntime {
   memoryFor(threadId: string | undefined, source: MemoryOpSource, agent?: string): ScopedMemory | undefined {
     if (!this.exposeMemory) return undefined;
     const binding = agent ? { ...this.bindingFor(threadId), agent } : this.bindingFor(threadId);
-    return createScopedMemory(this.backend, binding, this.policy, { ...source, threadId });
+    return createScopedMemory(this.backend, binding, this.policy, {
+      ...source,
+      threadId,
+      ...(this.review ? { review: this.review } : {}),
+    });
   }
 
   /**
@@ -281,7 +290,12 @@ export class MemoryRuntime {
 /** A runtime over a fresh in-process backend (tests, ephemeral legacy store). */
 export function createEphemeralMemoryRuntime(
   graph: string,
-  opts: { config?: RuntimeMemoryConfig | undefined; exposeMemory?: boolean | undefined; identity?: MemoryIdentity | undefined } = {},
+  opts: {
+    config?: RuntimeMemoryConfig | undefined;
+    exposeMemory?: boolean | undefined;
+    identity?: MemoryIdentity | undefined;
+    review?: MemoryReviewHooks | undefined;
+  } = {},
 ): MemoryRuntime {
   return new MemoryRuntime({
     backend: createInMemoryMemoryBackend(),
@@ -289,5 +303,6 @@ export function createEphemeralMemoryRuntime(
     graph,
     config: opts.config,
     exposeMemory: opts.exposeMemory ?? false,
+    review: opts.review,
   });
 }

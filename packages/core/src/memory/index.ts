@@ -102,3 +102,21 @@ export {
   type ThreadOwnerRecord,
   type ThreadOwnerClaim,
 } from "./thread-owners.js";
+export {
+  MEMORY_REVIEW_RETENTION_MS,
+  createInMemoryReviewStore,
+  undoMemoryWrite,
+  approveMemoryProposal,
+  rejectMemoryProposal,
+  sweepMemoryReview,
+  type MemoryPrevious,
+  type MemoryUndoEntry,
+  type MemoryUndoJournal,
+  type MemoryProposal,
+  type MemoryProposalStatus,
+  type MemoryProposalStore,
+  type MemoryReviewHooks,
+  type NewMemoryProposal,
+  type UndoMemoryResult,
+} from "./review.js";
+export { createHttpMemoryClient, wireWriteOp, type HttpMemoryClient, type HttpMemoryClientOptions } from "./http-client.js";

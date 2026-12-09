@@ -21,6 +21,7 @@ import {
   type ThreadOwnerRegistry,
   type MemoryBackend,
   type MemoryIdentity,
+  type MemoryReviewHooks,
   type MemorySweeper,
   type RunIssue,
   type RunResult,
@@ -125,7 +126,7 @@ export class RunService {
    */
   private readonly legacyStoreBackend: MemoryBackend = createInMemoryMemoryBackend({ maxItems: 50_000 });
   /** Durable memory for graphs that declare runtime.memory (config.memory.backend postgres | sqlite). */
-  private durableMemory: { backend: MemoryBackend } | undefined;
+  private durableMemory: { backend: MemoryBackend; review?: MemoryReviewHooks | undefined } | undefined;
   /** Graph-name ownership: next to durable memory when configured, else process-local. */
   private graphNames: GraphNameRegistry | undefined;
   /**
@@ -371,6 +372,22 @@ export class RunService {
     return { org: id.org, project: id.project, ...(id.user ? { user: id.user } : {}) };
   }
 
+  /**
+   * Durable memory for the `/v1/memory` routes, with the caller's identity.
+   * 404 MEMORY_NOT_CONFIGURED when the server keeps no durable memory, 403
+   * when the caller has no memory identity.
+   */
+  async memoryHost(caller?: Principal): Promise<{ backend: MemoryBackend; review: MemoryReviewHooks | undefined; identity: MemoryIdentity }> {
+    const principal = this.principalFor(caller);
+    await this.getCheckpointer();
+    if (!this.durableMemory) {
+      throw new ServerRequestError(404, "MEMORY_NOT_CONFIGURED", "This server keeps no durable memory (set FLOWGRAPH_MEMORY_BACKEND)");
+    }
+    const identity = this.memoryIdentityFor(principal);
+    if (!identity) throw new ServerRequestError(403, "MEMORY_SCOPE_FORBIDDEN", "No memory identity for this caller (set FLOWGRAPH_ORG)");
+    return { backend: this.durableMemory.backend, review: this.durableMemory.review, identity };
+  }
+
   private ownerOf(principal: Principal): ThreadOwner {
     return { id: principal.id, org: principal.org };
   }
@@ -593,8 +610,12 @@ export class RunService {
     }
   }
 
-  private useDurableMemory(backend: MemoryBackend, sweep?: (intervalMs: number, now: number) => Promise<number>): void {
-    this.durableMemory = { backend };
+  private useDurableMemory(
+    backend: MemoryBackend,
+    review: MemoryReviewHooks | undefined,
+    sweep?: (intervalMs: number, now: number) => Promise<number>,
+  ): void {
+    this.durableMemory = { backend, review };
     const intervalMs = this.config.memory?.sweepIntervalMs ?? 3_600_000;
     this.sweeper = startMemorySweeper(backend, {
       intervalMs,
@@ -625,7 +646,7 @@ export class RunService {
             ...(this.config.checkpointRetention !== undefined ? { retention: this.config.checkpointRetention } : {}),
           });
           this.closers.push(() => b.close());
-          this.useDurableMemory(b.memory);
+          this.useDurableMemory(b.memory, b.review);
           this.graphNames = b.graphNames;
           this.threadOwners = b.threadOwners;
           if (!this.config.databaseUrl) {
@@ -650,7 +671,7 @@ export class RunService {
           if (memBackend === "postgres") {
             // Replicas share the database: each interval is claimed by one of
             // them (a little early, so timer drift never skips an interval).
-            this.useDurableMemory(pg.memory, (intervalMs, now) => maybeSweepPostgres(pg.memory, intervalMs * 0.9, now));
+            this.useDurableMemory(pg.memory, pg.review, (intervalMs, now) => maybeSweepPostgres(pg.memory, intervalMs * 0.9, now));
           }
           this.graphNames = pg.graphNames;
           this.threadOwners = pg.threadOwners;
@@ -758,7 +779,7 @@ export class RunService {
       ...(identity ? { memoryIdentity: identity } : {}),
       ...(principal.trusted ? {} : { nodePolicy: untrustedNodePolicy(this.uploadOptions) }),
       ...(this.durableMemory && identity
-        ? { memory: { backend: this.durableMemory.backend, identity } }
+        ? { memory: { backend: this.durableMemory.backend, identity, review: this.durableMemory.review } }
         : { memoryUnavailableHint: SERVER_MEMORY_HINT }),
       providers,
       sinks: [

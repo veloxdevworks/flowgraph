@@ -49,6 +49,7 @@ export type EventType =
   | "agent.usage"
   | "memory.recall"
   | "memory.write"
+  | "memory.proposal"
   | "agent.context"
   | "skill.preflight"
   | "skill.start"

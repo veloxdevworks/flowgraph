@@ -85,6 +85,12 @@ export class SecretRedaction {
     for (const value of other.values) this.values.add(value);
     for (const [key, p] of other.patterns) this.patterns.set(key, p);
   }
+  /** True when `text` holds a secret value seen in this invocation (8+ characters) or matches a redaction pattern. */
+  containsKnown(text: string): boolean {
+    for (const secret of this.values) if (secret.length >= 8 && text.includes(secret)) return true;
+    for (const p of this.patterns.values()) if (new RegExp(p.source, p.flags.replace("g", "")).test(text)) return true;
+    return false;
+  }
   redact(value: unknown): unknown {
     const seen = new WeakMap<object, unknown>();
     const text = (input: string): string => {
@@ -148,6 +154,10 @@ export function maskSensitiveHeaders(headers: Record<string, string> | undefined
 }
 export function observeSecret(value: string | undefined): void {
   active.getStore()?.observe(value);
+}
+/** True when `text` holds a secret the current invocation knows about (resolved secrets, sensitive headers, redact patterns). */
+export function containsKnownSecret(text: string): boolean {
+  return active.getStore()?.containsKnown(text) ?? false;
 }
 export function redactSecrets(value: unknown, policy: SecretRedaction): unknown {
   return (active.getStore() ?? policy).redact(value);
