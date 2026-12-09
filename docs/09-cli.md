@@ -23,6 +23,8 @@ Binary name: `flowgraph`. Distributed as `@flowgraph/cli`, runnable via `npx flo
 | `flowgraph init <name>` | **shipped** | Alias for `new` (single `.graph.yaml`, not a full project) |
 | `flowgraph dev <graph>` | **planned** | Watch + re-validate + run with stepping |
 
+`<graph>` in `validate`, `run` and `resume` may also be a versioned flow: its folder or `flow.yaml`, optionally with `@<version>`, `@current` or `@draft/<name>` (see [18 — Flow Versions](./18-flow-versions.md)).
+
 Per-command flags use `--cwd <dir>` where noted. The CLI loads `.env` from the working directory silently on `run` and `resume` (no `--env-file` flag yet).
 
 > **Interactive TUI:** For a full-screen, keyboard-driven experience, see [12 — Interactive TUI](./12-tui.md) (`flowgraph tui`).

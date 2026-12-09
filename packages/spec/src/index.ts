@@ -195,3 +195,12 @@ export type {
 export { diagnosticsFromZodIssues, editDistance, suggestKey } from "./zod-diagnostics.js";
 
 export { createCommitteeGraph, readCommitteeConfig, type CommitteeConfig, type CommitteeMember } from "./committee.js";
+
+export {
+  FlowManifestSchema,
+  FlowDraftSchema,
+  FlowVersionEntrySchema,
+  type FlowManifest,
+  type FlowDraft,
+  type FlowVersionEntry,
+} from "./flow-manifest.js";

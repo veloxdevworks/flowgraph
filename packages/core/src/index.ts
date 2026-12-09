@@ -289,6 +289,9 @@ export {
 } from "./runtime/graph-source.js";
 export type { GraphSourceFingerprint, GraphSourceRecord } from "./runtime/graph-source.js";
 
+// Versioned flows — flow.yaml, drafts and frozen versions
+export * from "./flows/index.js";
+
 // Hooks — lifecycle interception (mutate/veto/route/retry/interrupt)
 export { createHookBus } from "./hooks/bus.js";
 export type { HookBus, HookRunResult } from "./hooks/bus.js";

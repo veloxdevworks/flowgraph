@@ -1,6 +1,8 @@
 import * as path from "node:path";
 import {
+  FlowError,
   fingerprintGraphSource,
+  resolveGraphRef,
   readGraphSourceRecord,
   writeGraphSourceRecord,
 } from "@flowgraph/core";
@@ -65,4 +67,17 @@ export function graphChangedMessage(threadId: string, check: Extract<GraphSource
     `GRAPH_CHANGED_SINCE_START: the graph or a file it uses (subgraph, agent, script) changed since thread "${threadId}" ` +
     `was recorded (${check.recordedAt}). Resuming on the current graph; a node it no longer has cannot continue.`
   );
+}
+
+/**
+ * A graph argument may name a versioned flow: its folder or `flow.yaml`, with an optional
+ * `@<version>`, `@current` or `@draft/<name>`. Plain graph files pass through.
+ */
+export async function resolveCliGraphRef(ref: string, cwd: string): Promise<string> {
+  try {
+    return await resolveGraphRef(ref, { cwd });
+  } catch (err) {
+    if (err instanceof FlowError) throw Object.assign(new Error(err.message), { code: err.code, exitCode: 2 });
+    throw err;
+  }
 }

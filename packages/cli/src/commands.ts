@@ -18,7 +18,7 @@ import { mcpHubForRun, closeMcpHub, loginMcpServer, mcpOAuthStatus, logoutMcpSer
 import { buildProviders } from "./providers.js";
 import { registerLocalTools } from "./local-tools.js";
 import { loadDotenvFromCwd } from "./env.js";
-import { checkGraphSource, graphChangedMessage, graphSourceHash, recordGraphSource } from "./graph-source.js";
+import { checkGraphSource, graphChangedMessage, graphSourceHash, recordGraphSource, resolveCliGraphRef } from "./graph-source.js";
 import { loadTargetsFile, placementCompileOptions, placementLines } from "./placement.js";
 import { templateFor, listTemplates } from "./templates.js";
 import { migrateSpec } from "./migrate.js";
@@ -177,7 +177,8 @@ program
   .option("--preflight", "Also check skill env deps")
   .option("--strict", "Treat warnings as errors")
   .option("--format <format>", "Output format: pretty|json", "pretty")
-  .action(async (graphPath: string, opts: { preflight?: boolean; strict?: boolean; format?: string }) => {
+  .action(async (graphRef: string, opts: { preflight?: boolean; strict?: boolean; format?: string }) => {
+    const graphPath = await resolveCliGraphRef(graphRef, process.cwd());
     const cwd = path.dirname(path.resolve(process.cwd(), graphPath));
     const { spec, diagnostics: loadDiags } = await loadGraph(path.resolve(process.cwd(), graphPath), { cwd });
     const allDiags = [...loadDiags];
@@ -265,6 +266,7 @@ program
   ) => {
     const cwd = opts.cwd ?? process.cwd();
     loadDotenvFromCwd(cwd);
+    graphPath = await resolveCliGraphRef(graphPath, cwd);
 
     const { spec, diagnostics: loadDiags } = await loadGraph(graphPath, { cwd });
     if (!spec) {
@@ -467,6 +469,7 @@ program
   ) => {
     const cwd = opts.cwd ?? process.cwd();
     loadDotenvFromCwd(cwd);
+    graphPath = await resolveCliGraphRef(graphPath, cwd);
     const { spec, diagnostics: loadDiags } = await loadGraph(graphPath, { cwd });
     if (!spec) {
       printDiagnostics(loadDiags, graphPath);

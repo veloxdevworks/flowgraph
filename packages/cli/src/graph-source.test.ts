@@ -51,3 +51,43 @@ describe("flowgraph resume and graph changes", () => {
     expect(updated.hash).not.toBe(record.hash);
   }, 60000);
 });
+
+describe("flow references", () => {
+  it("runs a versioned flow by folder, @version and @draft", async () => {
+    const flow = join(dir, "say");
+    const { mkdir } = await import("node:fs/promises");
+    await mkdir(flow, { recursive: true });
+    const g = (word: string) => `apiVersion: flowgraph/v1
+kind: Graph
+metadata: { name: say }
+state:
+  channels:
+    said: { type: string }
+nodes:
+  - id: say
+    type: script
+    with:
+      code: |
+        export default async function () { return ${JSON.stringify(word)}; }
+      output: { to: said }
+edges:
+  - { from: START, to: say }
+  - { from: say, to: END }
+`;
+    await writeFile(join(flow, "say.graph.yaml"), g("first"));
+    const { createFlow, saveFlowVersion } = await import("@flowgraph/core");
+    await createFlow(join(flow, "say.graph.yaml"));
+    await saveFlowVersion(flow, { note: "v1" });
+    await writeFile(join(flow, "say.graph.yaml"), g("second"));
+
+    const v1 = cli("run", "say", "--json");
+    expect(v1.status, v1.stderr).toBe(0);
+    expect(v1.stdout).toContain('"first"');
+    const draft = cli("run", "say@draft/main", "--json");
+    expect(draft.status, draft.stderr).toBe(0);
+    expect(draft.stdout).toContain('"second"');
+    const missing = cli("validate", "say@7");
+    expect(missing.status).toBe(2);
+    expect(missing.stderr + missing.stdout).toContain("FLOW_VERSION_MISSING");
+  }, 60000);
+});
