@@ -30,6 +30,8 @@ export interface ResolvedSandbox {
   write: string[];
   commands: string[];
   network: string[];
+  /** MCP grants: `server` or `server:tool` (a `*` in the tool part matches any characters). */
+  mcp: string[];
 }
 
 export type SandboxAccess = "read" | "write";
@@ -49,6 +51,7 @@ export class SandboxDeniedError extends Error {
 /** Node types that check their own work against a profile, or only run nested nodes that do. */
 export const SANDBOX_ENFORCING_TYPES: ReadonlySet<string> = new Set([
   "agent",
+  "mcp",
   "intelligent",
   "shell",
   "script",
@@ -68,6 +71,7 @@ export function resolveSandboxProfile(profile: SandboxProfile, base: string, lab
     write,
     commands: [...(profile.commands ?? [])],
     network: [...(profile.network ?? [])],
+    mcp: [...((profile as { mcp?: string[] }).mcp ?? [])],
   };
 }
 
@@ -240,6 +244,51 @@ export function assertSandboxUrl(stack: readonly ResolvedSandbox[], url: string,
 /** Whether every profile allows any host (`network: ["*"]`). */
 export function sandboxAllowsAnyHost(stack: readonly ResolvedSandbox[]): boolean {
   return stack.every((p) => p.network.includes("*"));
+}
+
+// ---------------------------------------------------------------------------
+// MCP servers
+// ---------------------------------------------------------------------------
+
+/**
+ * Whether one grant allows `tool` on `server` (or, with `tool` undefined, a
+ * resource read, which only a whole-server grant allows: `server` or `server:*`).
+ */
+export function mcpGrantMatches(grant: string, server: string, tool: string | undefined): boolean {
+  const idx = grant.indexOf(":");
+  const grantServer = idx < 0 ? grant : grant.slice(0, idx);
+  if (grantServer !== server) return false;
+  if (idx < 0) return true;
+  const toolPattern = grant.slice(idx + 1);
+  if (toolPattern === "*") return true;
+  if (tool === undefined) return false;
+  return wordPattern(toolPattern).test(tool);
+}
+
+/** Whether every profile in the stack grants `server` / `tool` (see {@link mcpGrantMatches}). */
+export function sandboxAllowsMcp(stack: readonly ResolvedSandbox[], server: string, tool: string | undefined): boolean {
+  return stack.every((p) => p.mcp.some((g) => mcpGrantMatches(g, server, tool)));
+}
+
+/**
+ * Throws unless every profile grants the MCP tool call (or, with `tool`
+ * undefined, the resource read). An MCP server runs outside the engine, so a
+ * grant trusts the server: the profile's roots, commands and hosts do not
+ * apply to what it does.
+ */
+export function assertSandboxMcp(
+  stack: readonly ResolvedSandbox[],
+  server: string,
+  tool: string | undefined,
+  where: string,
+): void {
+  for (const profile of stack) {
+    if (!profile.mcp.some((g) => mcpGrantMatches(g, server, tool))) {
+      const what = tool === undefined ? `reading resources of MCP server "${server}"` : `MCP tool "${server}:${tool}"`;
+      const hint = tool === undefined ? `"${server}"` : `"${server}" or "${server}:${tool}"`;
+      throw new SandboxDeniedError(`${where}: ${what} is not granted by ${profile.label}; add ${hint} to its mcp list`);
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -536,7 +585,9 @@ export function assertSandboxToolCall(
     default:
       if (NEUTRAL_TOOLS.has(tool) || tool.startsWith(FLOWGRAPH_MCP_PREFIX)) return;
       if (tool.startsWith("mcp__")) {
-        throw new SandboxDeniedError(`${where}: MCP servers run outside the engine, so their tools cannot run under a sandbox profile`);
+        throw new SandboxDeniedError(
+          `${where}: MCP servers the provider loads itself are not graph mcpServers, so a sandbox profile cannot grant them; declare the server under mcpServers, use tools: [{ mcp: … }] and list it in the profile's mcp`,
+        );
       }
       if (UNCHECKABLE_TOOLS.has(tool)) {
         throw new SandboxDeniedError(`${where}: it starts work whose tool calls a sandbox profile cannot see, so it is refused`);

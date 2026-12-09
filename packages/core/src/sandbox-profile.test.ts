@@ -236,7 +236,7 @@ describe("inherited profiles", () => {
     expect((r as { error?: { code?: string } }).error?.code).toBe("SANDBOX_DENIED");
   });
 
-  it("refuse a node type that cannot honor them", async () => {
+  it("refuse an mcp node whose server the profile does not grant", async () => {
     const child = {
       apiVersion: "flowgraph/v1",
       kind: "Graph",
@@ -445,6 +445,6 @@ describe("validation", () => {
   it("reports unknown names and node types that cannot honor a profile", () => {
     const codes = (spec: GraphSpec) => validateSpec(spec).map((d) => d.code);
     expect(codes(graph([{ id: "a", type: "shell", sandbox: "nope", with: { command: "ls" } }]))).toContain("SANDBOX_UNKNOWN");
-    expect(codes(graph([{ id: "a", type: "mcp", sandbox: { read: ["."] }, with: { server: "x", tool: "y" } }]))).toContain("SANDBOX_UNSUPPORTED");
+    expect(codes(graph([{ id: "a", type: "mcp", sandbox: { read: ["."] }, with: { server: "x", tool: "y" } }]))).toContain("SANDBOX_MCP_DENIED");
   });
 });

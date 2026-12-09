@@ -1,7 +1,7 @@
 import { renderDeep } from "@flowgraph/expr";
 import { stdin, stdout } from "node:process";
 import type { McpServerDefs } from "@flowgraph/mcp";
-import { declaredSecretNames, type GraphSpec } from "@flowgraph/spec";
+import { declaredSecretNames, isMcpConnectorRef, type GraphSpec } from "@flowgraph/spec";
 import { assertSecretDeclared, withLaunchConfigs, type CompileOptions, type McpHub, type McpServerDefsForLaunch } from "@flowgraph/core";
 import { lazyOptionalImport } from "./optional-deps.js";
 
@@ -45,6 +45,12 @@ export function renderMcpServerDefs(spec: GraphSpec): McpServerDefs {
   const out: McpServerDefs = {};
 
   for (const [name, def] of Object.entries(raw)) {
+    if (isMcpConnectorRef(def)) {
+      throw Object.assign(
+        new Error(`mcpServers.${name} uses connector "${def.connector}", but the flowgraph CLI has no MCP connectors. Define the server in the graph instead.`),
+        { code: "MCP_CONNECTOR_UNKNOWN", exitCode: 2 },
+      );
+    }
     if (def.transport === "stdio") {
       const entry: McpServerDefs[string] = {
         transport: "stdio",

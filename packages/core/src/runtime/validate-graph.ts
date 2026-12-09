@@ -6,7 +6,7 @@ import { findMergeableRouters, hookVerbMessage, inputFieldChannel, inputValuePro
 import type { GraphSpec, Diagnostic, NodeSpec } from "@flowgraph/spec";
 import { registry, type NodeRegistry } from "../registry.js";
 import { isReservedChannel, templateRootRefs } from "../node-policy.js";
-import { SANDBOX_ENFORCING_TYPES } from "../sandbox/profile.js";
+import { SANDBOX_ENFORCING_TYPES, mcpGrantMatches } from "../sandbox/profile.js";
 import { childChannelRefsInMapping, stateMapOutEntries } from "../nodes/subgraph-merge.js";
 import { isOutputNone, keepsRawOutput, OUTPUTS_CHANNEL } from "./apply-output.js";
 import { fanInLastWriteDiagnostics } from "./fan-in-warning.js";
@@ -1112,8 +1112,8 @@ export function hitlRouterMergeDiagnostics(spec: GraphSpec): Diagnostic[] {
  * `sandbox` on a node: a named profile must be declared under `sandboxes`, the
  * node type must be one that checks the profile (or reaches nothing on the
  * host), and a placed node must carry its profile inline (the worker gets the
- * node, not the graph's `sandboxes`). An agent with MCP tools is an error:
- * MCP servers run outside the profile.
+ * node, not the graph's `sandboxes`). An agent's MCP tools and an `mcp` node's
+ * call must be granted by the profile's `mcp` list (`SANDBOX_MCP_DENIED`).
  */
 export function sandboxDiagnostics(spec: GraphSpec, reg: NodeRegistry = registry): Diagnostic[] {
   const out: Diagnostic[] = [];
@@ -1130,14 +1130,36 @@ export function sandboxDiagnostics(spec: GraphSpec, reg: NodeRegistry = registry
     if (typeof sandbox === "string" && node.runsOn !== undefined) {
       out.push({ severity: "error", code: "SANDBOX_NAMED_PLACED", path: `${path}.sandbox`, message: `Node "${node.id}" runs elsewhere (runsOn), so its sandbox must be written inline rather than named` });
     }
+    // MCP servers run outside the engine; a profile reaches them only through its `mcp` grants.
+    const profile = typeof sandbox === "string" ? named[sandbox] : sandbox;
+    const grants = isRecord(profile) && Array.isArray(profile.mcp) ? profile.mcp.filter((g): g is string => typeof g === "string") : [];
+    const label = typeof sandbox === "string" ? `sandboxes.${sandbox}` : "its sandbox";
+    const granted = (server: string, tool: string | undefined) => grants.some((g) => mcpGrantMatches(g, server, tool));
+    const grantsAny = (server: string) => grants.some((g) => g === server || g.startsWith(`${server}:`));
+    if (!isRecord(profile)) return;
     const tools = (node.with as { tools?: unknown } | undefined)?.tools;
     // A best-effort local CLI runs the node without the profile (lint says so
-    // through SANDBOX_NOT_ENFORCED); its MCP servers are the CLI's own.
+    // through SANDBOX_NOT_ENFORCED); its MCP servers are the CLI's own, so grants don't apply.
     const providerName = typeof node.provider === "string" ? node.provider : spec.config?.defaults?.provider;
     const providerCfg = typeof providerName === "string" ? (spec.providers?.[providerName] as { kind?: string; strict?: boolean } | undefined) : undefined;
     const bestEffortCli = providerCfg?.kind === "cli" && providerCfg.strict !== true;
-    if (!bestEffortCli && Array.isArray(tools) && tools.some((t) => isRecord(t) && "mcp" in t)) {
-      out.push({ severity: "error", code: "SANDBOX_MCP_UNSUPPORTED", path: `${path}.sandbox`, message: `Node "${node.id}": MCP servers run outside the engine, so MCP tools cannot run under a sandbox profile` });
+    if (!bestEffortCli && Array.isArray(tools)) {
+      tools.forEach((t, i) => {
+        if (!isRecord(t) || typeof t.mcp !== "string") return;
+        const server = t.mcp;
+        const listed = Array.isArray(t.tools) ? t.tools.filter((x): x is string => typeof x === "string") : [];
+        const denied = listed.length > 0 ? listed.filter((tool) => !granted(server, tool)) : grantsAny(server) ? [] : ["*"];
+        if (denied.length === 0) return;
+        const what = denied[0] === "*" ? `MCP server "${server}"` : `MCP tool${denied.length === 1 ? "" : "s"} ${denied.map((d) => `"${server}:${d}"`).join(", ")}`;
+        out.push({ severity: "error", code: "SANDBOX_MCP_DENIED", path: `${path}.with.tools.${i}`, message: `Node "${node.id}" uses ${what}, which ${label} does not grant; add ${denied[0] === "*" ? `"${server}"` : `"${server}" or the tool names`} to its mcp list` });
+      });
+    }
+    if (node.type === "mcp") {
+      const w = (node.with ?? {}) as { server?: unknown; tool?: unknown };
+      if (typeof w.server === "string" && !granted(w.server, typeof w.tool === "string" ? w.tool : undefined)) {
+        const what = typeof w.tool === "string" ? `MCP tool "${w.server}:${w.tool}"` : `resources of MCP server "${w.server}"`;
+        out.push({ severity: "error", code: "SANDBOX_MCP_DENIED", path: `${path}.with.server`, message: `Node "${node.id}" calls ${what}, which ${label} does not grant; add "${w.server}"${typeof w.tool === "string" ? ` or "${w.server}:${w.tool}"` : ""} to its mcp list` });
+      }
     }
   };
   spec.nodes.forEach((node, i) => {
