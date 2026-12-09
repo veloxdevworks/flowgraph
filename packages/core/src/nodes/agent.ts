@@ -25,6 +25,7 @@ import { createLegacyWriteCursor, LEGACY_TOOL_SCOPE, type LegacyToolScope } from
 import { MEMORY_RUNTIME, type MemoryRuntime } from "../memory/runtime.js";
 import { childRunConfig, isGraphInterrupt, recordedToolResult, ReplayMismatchError, ReplayStore, replayNodeKey, replayedToolResult, runScopeOf, toolArgsHash } from "../providers/replay-cache.js";
 import { ISSUES_CHANNEL } from "../runtime/state-annotation.js";
+import { runMemoryOf, withRunMemory } from "../memory/run-memory.js";
 import { ISSUE_CODE, type RunIssue } from "../runtime/run-issues.js";
 import type { ToolExecutor, NormalizedTools } from "../providers/tools.js";
 import type { AgentMemoryConfig } from "../memory/recall.js";
@@ -288,7 +289,8 @@ export const agentNode = defineNode<Config>({
               legacyScope,
               { name, argsHash: toolArgsHash(callArgs) },
             );
-            if (toolMemory) toolCtx.memory = toolMemory;
+            const runMemory = runMemoryOf(ctx);
+            if (toolMemory) toolCtx.memory = runMemory ? withRunMemory(toolMemory, runMemory) : toolMemory;
             let result: unknown;
             replayStore.set(cacheKey,toolIndex,pendingStep("tool",{tool:name,args}));
             await replayStore.flush(cacheKey);

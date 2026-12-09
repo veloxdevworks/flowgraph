@@ -40,7 +40,7 @@ export interface MemoryWriteOptions {
 }
 
 export interface MemoryReadOptions {
-  /** Scopes to consult, in order. Default: user > subject > graph > project > org. */
+  /** Scopes to consult, in order. Default: run > user > subject > graph > project > org. */
   scopes?: MemoryScopeName[] | undefined;
 }
 
@@ -91,6 +91,11 @@ export interface MemoryScopeInfo {
 export interface ScopedMemory {
   readonly scope: MemoryScopeInfo;
   readonly durable: boolean;
+  /**
+   * False when only `run` scope works (the graph has no `runtime.memory`).
+   * Absent means long-term scopes are available.
+   */
+  readonly longTerm?: boolean | undefined;
   get(key: string, opts?: MemoryReadOptions): Promise<MemoryRecord | null>;
   search(opts?: MemorySearchOptions): Promise<MemoryRecord[]>;
   /**
@@ -277,7 +282,7 @@ function toTtlMs(ttl: string | number | undefined): number | undefined {
 
 function checkScope(scope: unknown): MemoryScopeName {
   if (!isMemoryScopeName(scope)) {
-    throw new MemoryError("MEMORY_SCOPE_INVALID", `scope must be one of org, project, graph, user, subject (got ${JSON.stringify(scope)})`);
+    throw new MemoryError("MEMORY_SCOPE_INVALID", `scope must be one of run, org, project, graph, user, subject (got ${JSON.stringify(scope)})`);
   }
   return scope;
 }

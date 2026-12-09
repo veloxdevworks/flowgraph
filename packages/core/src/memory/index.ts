@@ -47,6 +47,20 @@ export {
   type MemorySimilarOptions,
   type MemorySimilarSubject,
 } from "./handle.js";
+export {
+  RUN_MEMORY_CHANNEL,
+  RUN_MEMORY_LIMITS,
+  reduceRunMemory,
+  diffRunMemory,
+  createRunMemory,
+  withRunMemory,
+  runMemoryOf,
+  memoryOf,
+  type RunMemory,
+  type RunMemoryEntry,
+  type RunMemoryOp,
+  type RunMemoryState,
+} from "./run-memory.js";
 export { LegacyScopedStore } from "./legacy-store.js";
 export {
   MemoryRuntime,

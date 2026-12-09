@@ -29,6 +29,7 @@ beforeAll(async () => {
     hasMemory: !!ctx.memory,
     hasStore: !!ctx.store,
     durable: ctx.memory?.durable ?? null,
+    longTerm: ctx.memory?.longTerm ?? null,
     scope: ctx.meta.memoryScope ?? null,
   }));
   registerFunction("mtBump", async (_i, ctx: NodeRunContext) => (await ctx.memory!.increment("graph", "n", "")).value);
@@ -146,6 +147,7 @@ describe("ctx.memory exposure", () => {
       hasMemory: true,
       hasStore: true,
       durable: false,
+      longTerm: true,
       scope: { org: "acme", project: "github.com/acme/web", graph: "g", user: "dev@acme.test" },
     });
   });
@@ -313,7 +315,11 @@ describe("memory validation", () => {
         ],
         runtime: { checkpoint: { backend: "sqlite" }, ...runtime },
       }) as unknown as GraphSpec;
-    expect(codes(spec({}, { op: "get", key: "k" }))).toContain("error:MEMORY_NOT_CONFIGURED");
+    expect(codes(spec({}, { op: "get", key: "k", scopes: ["run", "graph"] }))).toContain("error:MEMORY_NOT_CONFIGURED");
+    expect(codes(spec({}, { op: "promote", key: "k", scope: "graph" }))).toContain("error:MEMORY_NOT_CONFIGURED");
+    // Run memory needs no runtime.memory, and an unscoped write then means run.
+    expect(codes(spec({}, { op: "put", key: "k", value: 1 })).filter((c) => c.includes("MEMORY"))).toEqual([]);
+    expect(codes(spec({}, { op: "get", key: "k" })).filter((c) => c.includes("MEMORY"))).toEqual([]);
     expect(codes(spec({ memory: {} }, { op: "put", scope: "subject", key: "k", value: 1 }))).toContain("error:MEMORY_SUBJECT_UNDECLARED");
     expect(codes(spec({ memory: {} }, { op: "put", key: "k", value: 1 }))).toContain("warning:MEMORY_SCOPE_IMPLICIT");
     expect(codes(spec({ memory: {} }, { op: "put", scope: "graph", key: "k", value: 1 })).filter((c) => c.includes("MEMORY"))).toEqual([]);

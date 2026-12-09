@@ -360,10 +360,14 @@ export const BaseWithSchema = z.object({
   output: OutputMappingSchema.optional(),
 });
 
-export const MemoryScopeSchema = z.enum(["org", "project", "graph", "user", "subject"], {
+/**
+ * `run` is the thread's own scratchpad: kept in checkpointed state, shared by
+ * every node of the thread, gone with the thread. The rest are long-term.
+ */
+export const MemoryScopeSchema = z.enum(["run", "org", "project", "graph", "user", "subject"], {
   errorMap: (issue, ctx) =>
     issue.code === "invalid_enum_value"
-      ? { message: `must be one of org | project | graph | user | subject (got "${String(issue.received)}")` }
+      ? { message: `must be one of run | org | project | graph | user | subject (got "${String(issue.received)}")` }
       : { message: ctx.defaultError },
 });
 
@@ -390,7 +394,7 @@ export const SimilarSubjectsSchema = z
 export const MemoryRecallBlockSchema = z
   .object({
     id: RecallIdSchema,
-    /** Scopes to read (default: user > subject > graph > project > org). */
+    /** Scopes to read (default: run > user > subject > graph > project > org). */
     scopes: z.array(MemoryScopeSchema).min(1).optional(),
     /** Key prefix (templates ok). */
     prefix: z.string().optional(),
@@ -750,21 +754,24 @@ export const FunctionWithSchema = BaseWithSchema.extend({
   input: relocatedField(NODE_INPUT_MOVED),
 });
 
-// memory node — read/write scoped durable memory (requires runtime.memory)
-export const MemoryOpSchema = z.enum(["get", "search", "put", "patch", "increment", "append", "delete"]);
+// memory node — read/write run memory and scoped long-term memory (long-term scopes need runtime.memory)
+export const MemoryOpSchema = z.enum(["get", "search", "put", "patch", "increment", "append", "delete", "promote"]);
 
 export const MemoryWithSchema = BaseWithSchema.extend({
   op: MemoryOpSchema,
   /**
-   * Target scope for writes. Omitted: user (or graph when the run has no user),
-   * with a MEMORY_SCOPE_IMPLICIT lint warning. Required for subject/project/org.
+   * Target scope for writes and promote. Omitted: run when the graph has no
+   * runtime.memory; otherwise user (or graph when the run has no user), with a
+   * MEMORY_SCOPE_IMPLICIT lint warning. Required for subject/project/org and promote.
    */
   scope: MemoryScopeSchema.optional(),
-  /** Read scopes for get/search, in order. Default: user, subject, graph, project, org. */
+  /** Read scopes for get/search, in order. Default: run, user, subject, graph, project, org. */
   scopes: z.array(MemoryScopeSchema).min(1).optional(),
   key: z.string().optional(),
-  /** search: key prefix. */
+  /** search / promote: key prefix. */
   prefix: z.string().optional(),
+  /** promote: delete the run items once they are copied (default false). */
+  remove: z.boolean().optional(),
   /** put/patch: the value; append: the item. Templates are rendered. */
   value: z.unknown().optional(),
   attrs: z.record(z.unknown()).optional(),
@@ -781,7 +788,15 @@ export const MemoryWithSchema = BaseWithSchema.extend({
   /** get: fail the node when the key is absent. */
   required: z.boolean().optional(),
 }).superRefine((v, ctx) => {
-  if (v.op !== "search" && !v.key) ctx.addIssue({ code: "custom", path: ["key"], message: `op "${v.op}" requires key` });
+  if (v.op === "promote") {
+    if (!v.key && v.prefix === undefined) ctx.addIssue({ code: "custom", path: ["key"], message: 'op "promote" requires key or prefix' });
+    if (v.key && v.prefix !== undefined) ctx.addIssue({ code: "custom", path: ["prefix"], message: 'op "promote" takes key or prefix, not both' });
+    if (v.scope === undefined || v.scope === "run") {
+      ctx.addIssue({ code: "custom", path: ["scope"], message: 'op "promote" requires scope: the long-term scope to copy run memory into' });
+    }
+    if (v.scopes !== undefined) ctx.addIssue({ code: "custom", path: ["scopes"], message: 'op "promote" reads run memory only; use scope for the target' });
+  } else if (v.op !== "search" && !v.key) ctx.addIssue({ code: "custom", path: ["key"], message: `op "${v.op}" requires key` });
+  if (v.remove !== undefined && v.op !== "promote") ctx.addIssue({ code: "custom", path: ["remove"], message: 'remove applies to op "promote" only' });
   if ((v.op === "put" || v.op === "patch" || v.op === "append") && v.value === undefined) {
     ctx.addIssue({ code: "custom", path: ["value"], message: `op "${v.op}" requires value` });
   }

@@ -41,6 +41,11 @@ export function tupleForScope(binding: MemoryBinding, scope: MemoryScopeName): M
         );
       }
       return { ...base, project: binding.project, graph: binding.graph, usr: binding.user };
+    case "run":
+      throw new MemoryError(
+        "MEMORY_SCOPE_UNAVAILABLE",
+        "run scope is kept in the thread's state, not in the memory backend",
+      );
     case "subject":
       if (!binding.subject) {
         throw new MemoryError(
@@ -54,9 +59,9 @@ export function tupleForScope(binding: MemoryBinding, scope: MemoryScopeName): M
   }
 }
 
-/** Scopes that are actually available for this binding, in read precedence order. */
+/** Backend scopes that are actually available for this binding, in the given order (`run` is never a backend scope). */
 export function availableScopes(binding: MemoryBinding, order: readonly MemoryScopeName[]): MemoryScopeName[] {
-  return order.filter((s) => (s === "user" ? !!binding.user : s === "subject" ? !!binding.subject : true));
+  return order.filter((s) => (s === "run" ? false : s === "user" ? !!binding.user : s === "subject" ? !!binding.subject : true));
 }
 
 /** Validate that a tuple has one of the five legal shapes; return its scope name. */

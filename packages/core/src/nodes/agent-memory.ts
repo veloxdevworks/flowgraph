@@ -13,6 +13,7 @@ import {
   type RecallResult,
 } from "../memory/recall.js";
 import { MemoryError, MEMORY_AGENT_WRITES_DEFAULT, type MemoryScopeName } from "../memory/types.js";
+import { memoryOf } from "../memory/run-memory.js";
 
 export const REMEMBER_TOOL = "remember";
 
@@ -34,8 +35,9 @@ export async function recallForAgent(
   templates: Array<string | undefined>,
 ): Promise<RecallResult | undefined> {
   if (!config?.recall || config.recall.length === 0) return undefined;
-  if (!ctx.memory) throw notConfigured(ctx.nodeId, "with.memory.recall");
-  const result = await recallMemory(ctx.memory, config, scope, referencedRecallIds(templates));
+  const memory = memoryOf(ctx);
+  if (!memory) throw notConfigured(ctx.nodeId, "with.memory.recall");
+  const result = await recallMemory(memory, config, scope, referencedRecallIds(templates));
   for (const b of result.stats.blocks) {
     if (!b.error) continue;
     ctx.issue({
@@ -89,7 +91,7 @@ export function rememberTool(
 ): NormalizedTools | undefined {
   const w = config?.agentWrites;
   if (!w) return undefined;
-  if (!ctx.memory) throw notConfigured(ctx.nodeId, "with.memory.agentWrites");
+  if (!memoryOf(ctx)) throw notConfigured(ctx.nodeId, "with.memory.agentWrites");
   const allowed = [...new Set(w.scopes)];
   const max = w.maxPerRun ?? MEMORY_AGENT_WRITES_DEFAULT;
   const keyPrefix = w.keyPrefix ?? "agent/";
@@ -97,7 +99,7 @@ export function rememberTool(
   const count = counter(ctx.meta, ctx.nodeId);
 
   const exec: ToolExecutor = async (args, runCtx) => {
-    const memory = runCtx.memory ?? ctx.memory;
+    const memory = runCtx.memory ?? memoryOf(runCtx) ?? memoryOf(ctx);
     if (!memory) return { ok: false, error: "MEMORY_NOT_CONFIGURED", message: "memory is not configured" };
     const rec = isPlainObject(args) ? args : {};
     const s = rec["scope"];
@@ -142,8 +144,11 @@ export function rememberTool(
         kind: "function",
         ref: REMEMBER_TOOL,
         description:
-          `Save a durable note to long-term memory for future runs (at most ${max} per run). ` +
-          `Use it for facts worth reusing later, such as what fixed a problem or a project convention. ` +
+          (allowed.every((s) => s === "run")
+            ? `Save a note to this run's shared memory, which later steps of the run can read (at most ${max} per run). `
+            : `Save a durable note to long-term memory for future runs (at most ${max} per run). ` +
+              (allowed.includes("run") ? `Scope run keeps it for this run only. ` : "") +
+              `Use it for facts worth reusing later, such as what fixed a problem or a project convention. `) +
           `Never store secrets, credentials or personal data. Keys are stored under "${keyPrefix}".`,
         schema: {
           type: "object",

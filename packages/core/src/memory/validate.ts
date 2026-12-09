@@ -63,19 +63,20 @@ export function memoryLintDiagnostics(spec: GraphSpec): Diagnostic[] {
     if ((node as { type?: unknown }).type !== "memory") return;
     const id = String((node as { id?: unknown }).id ?? "?");
     const w = ((node as { with?: Record<string, unknown> }).with ?? {}) as Record<string, unknown>;
-    if (!mem) {
-      out.push({
-        severity: "error",
-        code: "MEMORY_NOT_CONFIGURED",
-        message: `memory node "${id}" needs runtime.memory`,
-        path,
-      });
-    }
     const op = String(w["op"] ?? "");
     const scopes = [
       ...(typeof w["scope"] === "string" ? [w["scope"]] : []),
       ...(Array.isArray(w["scopes"]) ? (w["scopes"] as unknown[]) : []),
     ];
+    // Run memory needs nothing; long-term scopes (and promote) need runtime.memory.
+    if (!mem && (op === "promote" || scopes.some((s) => s !== "run"))) {
+      out.push({
+        severity: "error",
+        code: "MEMORY_NOT_CONFIGURED",
+        message: `memory node "${id}" uses long-term memory (${op === "promote" ? "promote" : scopes.filter((s) => s !== "run").join(", ")}), which needs runtime.memory`,
+        path,
+      });
+    }
     if (scopes.includes("subject") && mem && !mem.subject) {
       out.push({
         severity: "error",
@@ -84,7 +85,7 @@ export function memoryLintDiagnostics(spec: GraphSpec): Diagnostic[] {
         path: `nodes.${id}.with.scope`,
       });
     }
-    if (WRITE_OPS.has(op) && w["scope"] === undefined) {
+    if (mem && WRITE_OPS.has(op) && w["scope"] === undefined) {
       out.push({
         severity: "warning",
         code: "MEMORY_SCOPE_IMPLICIT",
@@ -108,12 +109,23 @@ function agentMemoryDiagnostics(spec: GraphSpec, node: Record<string, unknown>, 
   const mem = spec.runtime?.memory;
   const declaredType = mem?.subject?.type;
   if (!mem) {
-    out.push({
-      severity: "error",
-      code: "MEMORY_NOT_CONFIGURED",
-      message: `agent node "${id}" uses with.memory but the graph has no runtime.memory block`,
-      path: base,
-    });
+    // Without runtime.memory only run scope works: recall blocks must name
+    // scopes: [run] (or omit scopes, which then reads run alone) and remember
+    // may write run only.
+    const recallBlocks = Array.isArray(am["recall"]) ? (am["recall"] as Array<Record<string, unknown>>) : [];
+    const longTermRecall = recallBlocks.some(
+      (b) => b["similarSubjects"] !== undefined || (Array.isArray(b["scopes"]) && (b["scopes"] as unknown[]).some((s) => s !== "run")),
+    );
+    const aw = am["agentWrites"] as Record<string, unknown> | undefined;
+    const longTermWrites = !!aw && Array.isArray(aw["scopes"]) && (aw["scopes"] as unknown[]).some((s) => s !== "run");
+    if (longTermRecall || longTermWrites) {
+      out.push({
+        severity: "error",
+        code: "MEMORY_NOT_CONFIGURED",
+        message: `agent node "${id}" uses long-term memory in with.memory but the graph has no runtime.memory block (only scope run works without it)`,
+        path: base,
+      });
+    }
   }
   const maxTokens = am["maxTokens"];
   if (typeof maxTokens === "number" && maxTokens > MEMORY_RECALL_MAX_TOKENS) {

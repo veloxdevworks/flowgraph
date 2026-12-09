@@ -1,8 +1,10 @@
 /**
  * Built-in node type: `memory`
  *
- * Reads or writes scoped durable memory through `ctx.memory`. Requires
- * `runtime.memory`. Writes are replay-safe (op ids) and atomic per op.
+ * Reads or writes memory through `ctx.memory`: run memory (`scope: run`,
+ * always available) and long-term scopes (need `runtime.memory`). Long-term
+ * writes are replay-safe (op ids) and atomic per op. `promote` copies run
+ * items into a long-term scope.
  */
 import { z } from "zod";
 import { MemoryWithSchema } from "@flowgraph/spec";
@@ -12,6 +14,7 @@ import type { NodeRunContext } from "../context.js";
 import { applyOutput } from "./output.js";
 import { MemoryError } from "../memory/types.js";
 import type { MemoryScopeName } from "../memory/types.js";
+import { memoryOf, runMemoryOf } from "../memory/run-memory.js";
 
 const configSchema = MemoryWithSchema;
 type Config = z.infer<typeof configSchema>;
@@ -36,13 +39,11 @@ export const memoryNode = defineNode<Config>({
       capabilities: { hostAccess: false },
 
       async run(state: Record<string, unknown>, ctx: NodeRunContext): Promise<NodeResult> {
-        const mem = ctx.memory;
+        const mem = memoryOf(ctx);
         if (!mem) {
-          throw new MemoryError(
-            "MEMORY_NOT_CONFIGURED",
-            `memory node "${nodeId}" needs runtime.memory in the graph spec`,
-          );
+          throw new MemoryError("MEMORY_NOT_CONFIGURED", `memory node "${nodeId}" has no memory handle`);
         }
+        const longTerm = mem.longTerm !== false;
         const scope = {
           state,
           input: (ctx as NodeRunContext & { _input?: Record<string, unknown> })._input ?? {},
@@ -51,7 +52,7 @@ export const memoryNode = defineNode<Config>({
         };
         const r = <T>(v: T): unknown => (v === undefined ? undefined : renderDeep(v as never, scope));
         const renderedKey = config.key !== undefined ? r(config.key) : undefined;
-        if (config.op !== "search" && (renderedKey === undefined || renderedKey === null || renderedKey === "")) {
+        if (config.op !== "search" && config.op !== "promote" && (renderedKey === undefined || renderedKey === null || renderedKey === "")) {
           throw new MemoryError(
             "MEMORY_KEY_INVALID",
             `memory node "${nodeId}": op "${config.op}" needs a key` +
@@ -60,7 +61,7 @@ export const memoryNode = defineNode<Config>({
         }
         const key = renderedKey === undefined || renderedKey === null ? "" : String(renderedKey);
         const readScopes: MemoryScopeName[] | undefined = config.scopes ?? (config.scope ? [config.scope] : undefined);
-        const writeScope: MemoryScopeName = config.scope ?? (mem.scope.user ? "user" : "graph");
+        const writeScope: MemoryScopeName = config.scope ?? (!longTerm ? "run" : mem.scope.user ? "user" : "graph");
         const attrs = r(config.attrs) as Record<string, unknown> | undefined;
         const ifVersion = toNumber(r(config.ifVersion), "ifVersion");
         const writeOpts = {
@@ -74,7 +75,8 @@ export const memoryNode = defineNode<Config>({
           case "get": {
             const rec = await mem.get(key, { scopes: readScopes });
             if (!rec && config.required) {
-              throw new Error(`memory node "${nodeId}": key "${key}" not found in scopes ${(readScopes ?? ["user", "subject", "graph", "project", "org"]).join(", ")}`);
+              const searched = readScopes ?? (longTerm ? ["run", "user", "subject", "graph", "project", "org"] : ["run"]);
+              throw new Error(`memory node "${nodeId}": key "${key}" not found in scopes ${searched.join(", ")}`);
             }
             result = rec ? { key: rec.key, value: rec.value, scope: rec.scope, version: rec.version, attrs: rec.attrs } : null;
             break;
@@ -102,6 +104,30 @@ export const memoryNode = defineNode<Config>({
               out = await mem.increment(writeScope, key, config.field ?? "count", toNumber(r(config.by), "by") ?? 1, writeOpts);
             } else out = await mem.delete(writeScope, key, ifVersion !== undefined ? { ifVersion } : undefined);
             result = { key, scope: writeScope, version: out.version, value: out.value };
+            break;
+          }
+          case "promote": {
+            const run = runMemoryOf(ctx);
+            if (!run) throw new MemoryError("MEMORY_NOT_CONFIGURED", `memory node "${nodeId}": run memory is unavailable`);
+            if (writeScope === "run") {
+              throw new MemoryError("MEMORY_SCOPE_INVALID", `memory node "${nodeId}": promote needs a long-term target scope`);
+            }
+            const items = key
+              ? [run.get(key)].filter((i) => i !== null)
+              : run.list({ prefix: config.prefix !== undefined ? String(r(config.prefix) ?? "") : undefined });
+            const promoted: Array<{ key: string; version: number }> = [];
+            for (const item of items) {
+              const out = await mem.put(writeScope, item.key, item.value, {
+                ...writeOpts,
+                attrs: { ...item.attrs, ...(attrs ?? {}) },
+              });
+              if (config.remove) await mem.delete("run", item.key);
+              promoted.push({ key: item.key, version: out.version });
+            }
+            if (key && promoted.length === 0 && config.required) {
+              throw new Error(`memory node "${nodeId}": run memory has no key "${key}" to promote`);
+            }
+            result = { scope: writeScope, promoted };
             break;
           }
         }

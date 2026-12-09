@@ -331,7 +331,29 @@ Because state lives entirely in channels, it is exactly what the checkpointer pe
 - Secrets are never in state, so checkpoints are safe to persist and inspect.
 - `messages` channels grow over a run; for long agent loops, prefer the agent node's internal context management over stuffing everything into a graph channel.
 
-## 8. Long-term memory (`runtime.memory`)
+## 8. Memory: run memory and long-term memory (`runtime.memory`)
+
+There are two kinds of memory. **Run memory** (`scope: run`) is a key-value scratchpad for one thread: every node and agent in the thread can read and write it, it is checkpointed with the thread (so it resumes, forks and time-travels with it) and it goes away with the thread. It needs no configuration. **Long-term memory** (every other scope) outlives the thread and needs `runtime.memory`. A run can `promote` what it learned from run memory into a long-term scope.
+
+### Run memory
+
+```yaml
+- id: note-plan
+  type: memory
+  with: { op: put, scope: run, key: plan, value: "{{ state.plan }}" }
+
+- id: keep-findings
+  type: memory
+  with: { op: promote, prefix: "finding/", scope: graph, remove: true }   # copy into long-term memory
+```
+
+Run memory takes the same operations and value rules as other scopes (`put`, `patch`, `increment`, `append`, `delete`, `ifVersion`, attrs, secret detection). Limits are fixed: 8 KB per item, 500 items and 256 KB per thread; a full run scope rejects writes (`MEMORY_SCOPE_FULL`). A node sees its own writes immediately and other nodes see them from the next step, like any state update. Writes are stored as operations and replayed in order, so two parallel branches (or map items) that `increment` or `append` the same key both count; a compare-and-set that loses to a parallel branch is dropped. An embedded subgraph starts from the parent's run memory and its changes come back with the subgraph node's update. A placed (remote) subgraph does not see run memory.
+
+Reads with no explicit scope check `run` first. In a graph without `runtime.memory`, a `memory` node that names no scope uses `run`, and agents may recall from and `remember` into `scopes: [run]`; naming a long-term scope there is a `MEMORY_NOT_CONFIGURED` error. Run memory is kept in the reserved `__memory` channel; `getState(threadId).runMemory` returns it (key → `{ value, attrs, version, createdAt, updatedAt, writtenBy }`). Run memory writes do not emit `memory.write` (that event is for long-term memory).
+
+`promote` copies the run items named by `key` or `prefix` into `scope` (any long-term scope), merging the item's attrs with the node's `attrs`, and with `remove: true` deletes them from run memory. It returns `{ scope, promoted: [{ key, version }] }`.
+
+### Long-term memory
 
 Checkpointed state lives for one thread. **Memory** persists across threads and runs: learned fixes, counters, preferences, notes about an incident. It lives in the same database as the checkpointer (a `.flowgraph/checkpoints.db` sqlite file, or the Postgres database), in `fg_memory_*` tables.
 
@@ -367,7 +389,7 @@ Every item lives in one scope. The run's handle is pre-bound to its org, project
 | `user` | this user's runs of this graph | `FLOWGRAPH_USER` → `memory.user` → `git config user.email` → OS username |
 | `subject` | runs about the same subject in the project, across graphs | rendered from `runtime.memory.subject.key` at run start |
 
-Reads with no explicit scope check **user → subject → graph → project → org** and return the first hit. A thread's scope is bound when it starts; `resume` and `continue` reuse that binding even from a new process. The binding records the org, project, graph, user and (when the host supplies one) principal id; resuming or continuing the thread under a different identity, or starting a run on an existing thread id with a different identity or subject, fails with `MEMORY_SCOPE_MISMATCH` and leaves the binding unchanged. This includes a different user approving and resuming a paused HITL thread, and the same person resuming through a service principal; there is no delegated-resume opt-in yet. A stored principal id is only compared when the current identity also has one, so hosts are responsible for always supplying it. Embedded subgraphs use the root graph's scope.
+Reads with no explicit scope check **run → user → subject → graph → project → org** and return the first hit. A thread's scope is bound when it starts; `resume` and `continue` reuse that binding even from a new process. The binding records the org, project, graph, user and (when the host supplies one) principal id; resuming or continuing the thread under a different identity, or starting a run on an existing thread id with a different identity or subject, fails with `MEMORY_SCOPE_MISMATCH` and leaves the binding unchanged. This includes a different user approving and resuming a paused HITL thread, and the same person resuming through a service principal; there is no delegated-resume opt-in yet. A stored principal id is only compared when the current identity also has one, so hosts are responsible for always supplying it. Embedded subgraphs use the root graph's scope.
 
 Subject keys come from run input, so they are a way to group memory, not an access boundary: anyone who can start a run in the project can name any subject. Keys starting with `sha256:` are reserved for `hash: true`.
 
@@ -377,7 +399,7 @@ Subject keys come from run input, so they are a way to group memory, not an acce
 - id: seen-before
   type: memory
   with:
-    op: get                      # get | search | put | patch | increment | append | delete
+    op: get                      # get | search | put | patch | increment | append | delete | promote
     key: "fix/{{ state.errorSignature }}"
     scopes: [subject, graph]     # reads: optional, default precedence above
     output: { to: priorFix }     # → { key, scope, version, value, attrs } or null
@@ -392,7 +414,7 @@ Subject keys come from run input, so they are a way to group memory, not an acce
     by: 1
 ```
 
-`search` takes `prefix`, `attrs` (exact match on the item's indexed attributes) and `limit` (default 20, max 200). It walks the scopes narrowest first (user → subject → graph → project → org) and returns each key once — the narrowest copy wins — unless `ctx.memory.search(…, { dedupe: false })` is used. Writes accept `attrs` (≤ 8 scalar values), `ttl` ("7d"; ignored in subject scope, which uses the subject TTL), and `ifVersion` for compare-and-set (`0` = create only). `get` with `required: true` fails the node when the key is missing.
+`search` takes `prefix`, `attrs` (exact match on the item's indexed attributes) and `limit` (default 20, max 200). It walks the scopes narrowest first (run → user → subject → graph → project → org) and returns each key once — the narrowest copy wins — unless `ctx.memory.search(…, { dedupe: false })` is used. Writes accept `attrs` (≤ 8 scalar values), `ttl` ("7d"; ignored in subject scope, which uses the subject TTL), and `ifVersion` for compare-and-set (`0` = create only). `get` with `required: true` fails the node when the key is missing.
 
 ### `ctx.memory` in code
 
@@ -405,7 +427,7 @@ registerFunction("learnFix", async (input, ctx) => {
 });
 ```
 
-`ctx.memory` exists only when the graph declares `runtime.memory`. `increment`, `patch`, `append` and `delete` are atomic in the database; `update(scope, key, fn)` is a compare-and-set loop. Writes are **replay-safe**: a node that writes and is then retried or resumed (for example after `ctx.interrupt`) does not apply the same write twice. The replay id is the write itself — scope, key, operation and canonical arguments (object key order does not matter) — plus how many times that same write has already run in this attempt. A retry may reorder those writes, skip one or insert one; an `increment` or `append` that already ran is left as it was, and a write the retry adds runs once. Two identical writes in one attempt both run, and a retry of both still runs them once each. `update` dedupes on the scope and key, so a replay whose computed value changed still counts once. A top-level node uses its own id. A node under another node includes that path. A tool call's identity is its path (`tool:<n>` under the caller, the same path tool replay uses) plus the tool name and a hash of the arguments, so two calls do not share an occurrence count, and a later call at the same index with different arguments does not take an earlier call's result. A resume that skips a cached call still matches the call that runs again.
+`ctx.memory` exists only when the graph declares `runtime.memory`; it then reads and writes run memory too (`ctx.memory.put("run", …)`). Without `runtime.memory`, `memoryOf(ctx)` from `@flowgraph/core` returns a handle for run memory alone (`longTerm: false`; long-term scopes throw `MEMORY_NOT_CONFIGURED`). `increment`, `patch`, `append` and `delete` are atomic in the database; `update(scope, key, fn)` is a compare-and-set loop. Writes are **replay-safe**: a node that writes and is then retried or resumed (for example after `ctx.interrupt`) does not apply the same write twice. The replay id is the write itself — scope, key, operation and canonical arguments (object key order does not matter) — plus how many times that same write has already run in this attempt. A retry may reorder those writes, skip one or insert one; an `increment` or `append` that already ran is left as it was, and a write the retry adds runs once. Two identical writes in one attempt both run, and a retry of both still runs them once each. `update` dedupes on the scope and key, so a replay whose computed value changed still counts once. A top-level node uses its own id. A node under another node includes that path. A tool call's identity is its path (`tool:<n>` under the caller, the same path tool replay uses) plus the tool name and a hash of the arguments, so two calls do not share an occurrence count, and a later call at the same index with different arguments does not take an earlier call's result. A resume that skips a cached call still matches the call that runs again.
 
 In code, pass `idempotencyKey` when the payload is not stable across attempts (a timestamp, a fresh id) but the operation is. The key is bound to that operation's kind, scope and memory key. The first payload stored for that operation is the one a retry returns; a different payload does not write again. Reusing the key for a different kind, scope or memory key fails with `MEMORY_IDEMPOTENCY_CONFLICT` and writes nothing. A second call for the same operation in one attempt is a second write. The key is scoped to the node attempt (checkpoint thread and task), and it is a `ctx.memory` option, not a field of the `memory` node.
 

@@ -583,6 +583,8 @@ export function browseMemoryItems(
   }
   if (opts.scopes && opts.scopes.length > 0) {
     const scopeSql: Record<MemoryScopeName, string> = {
+      // Run memory lives in thread state, never in this table.
+      run: "0",
       subject: "subject_type <> ''",
       user: "(subject_type = '' AND usr <> '')",
       graph: "(subject_type = '' AND usr = '' AND graph <> '')",
