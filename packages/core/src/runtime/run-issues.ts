@@ -37,6 +37,7 @@ export const ISSUE_CODE = {
   ROUTER_GUARD_ERROR: "ROUTER_GUARD_ERROR",
   NO_MATCH: "NO_MATCH",
   ERROR_SWALLOWED: "ERROR_SWALLOWED",
+  ERROR_ROUTED: "ERROR_ROUTED",
   AGENT_REPORTED: "AGENT_REPORTED",
   MEMORY_RECALL_FAILED: "MEMORY_RECALL_FAILED",
   CONTEXT_OVER_BUDGET: "CONTEXT_OVER_BUDGET",
@@ -96,6 +97,63 @@ export function readRunIssues(workspace: string, key: string): RunIssue[] {
 }
 
 export const runIssuesKey = runScopedKey;
+
+/** What `{{ lastError }}` holds: the latest node failure that `on.error` routed or continued past. */
+export type LastError = {
+  nodeId: string;
+  nodeType?: string | undefined;
+  code: string;
+  message: string;
+  /** The node `on.error: route:` sent the run to; absent for `continue`. */
+  routedTo?: string | undefined;
+  at: string;
+};
+
+/**
+ * The issue recorded when a node's failure is recovered by routing elsewhere
+ * (`on.error: route:<node>` or a `node:error` hook that routes). The routed
+ * node reads it as `{{ lastError }}` and in `issues`.
+ */
+export function errorRoutedIssue(
+  nodeId: string,
+  nodeType: string | undefined,
+  error: { code: string; message: string },
+  routedTo: string,
+): RunIssue {
+  return stampIssue(
+    {
+      code: ISSUE_CODE.ERROR_ROUTED,
+      severity: "warning",
+      message: `node "${nodeId}" failed and was routed to "${routedTo}": ${error.message}`,
+      impact: `The node produced no result; the run continued at "${routedTo}".`,
+      detail: { code: error.code, error: error.message, routedTo },
+    },
+    { nodeId, nodeType },
+  );
+}
+
+/**
+ * The latest recovered node failure among `issues`, for `{{ lastError }}`:
+ * `ERROR_ROUTED` and `ERROR_SWALLOWED` issues, newest last. `null` when none.
+ */
+export function lastErrorOf(issues: ReadonlyArray<RunIssue> | undefined): LastError | null {
+  if (!Array.isArray(issues)) return null;
+  for (let i = issues.length - 1; i >= 0; i--) {
+    const issue = issues[i];
+    if (!issue || (issue.code !== ISSUE_CODE.ERROR_ROUTED && issue.code !== ISSUE_CODE.ERROR_SWALLOWED) || !issue.nodeId) continue;
+    const detail = issue.detail ?? {};
+    const message = typeof detail["error"] === "string" ? detail["error"] : issue.message;
+    return {
+      nodeId: issue.nodeId,
+      ...(issue.nodeType ? { nodeType: issue.nodeType } : {}),
+      code: typeof detail["code"] === "string" ? detail["code"] : "NODE_ERROR",
+      message,
+      ...(typeof detail["routedTo"] === "string" ? { routedTo: detail["routedTo"] } : {}),
+      at: issue.raisedAt,
+    };
+  }
+  return null;
+}
 
 export function stampIssue(
   input: IssueInput,

@@ -3,7 +3,7 @@
  */
 
 import { assertSecretDeclared, currentEnvironment, type ProviderAdapter } from "@flowgraph/core";
-import type { CursorProviderConfig } from "@flowgraph/spec";
+import { declaredSecretNames, type CursorProviderConfig, type SecretDeclarationEntry } from "@flowgraph/spec";
 import { createCursorProvider, type CursorRuntime } from "./provider.js";
 
 const DEFAULT_API_KEY_ENV = "CURSOR_API_KEY";
@@ -17,7 +17,7 @@ function readEnvKey(name: string): string | undefined {
 export interface CursorProviderFromConfigOptions {
   cwd?: string;
   /** The graph's top-level `secrets:`. An explicit `apiKeyEnv` is read only when it is listed here. */
-  secrets?: readonly string[] | undefined;
+  secrets?: readonly SecretDeclarationEntry[] | undefined;
 }
 
 export async function createCursorProviderFromConfig(
@@ -26,7 +26,7 @@ export async function createCursorProviderFromConfig(
   options: CursorProviderFromConfigOptions = {},
 ): Promise<ProviderAdapter> {
   if (cfg.apiKeyEnv !== undefined) {
-    assertSecretDeclared(new Set(options.secrets ?? []), cfg.apiKeyEnv, `Provider "${name}" apiKeyEnv`);
+    assertSecretDeclared(new Set(declaredSecretNames(options.secrets)), cfg.apiKeyEnv, `Provider "${name}" apiKeyEnv`);
   }
   const apiKeyEnv = cfg.apiKeyEnv ?? DEFAULT_API_KEY_ENV;
   const apiKey = readEnvKey(apiKeyEnv);

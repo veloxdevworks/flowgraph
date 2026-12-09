@@ -1,7 +1,7 @@
 import { renderDeep } from "@flowgraph/expr";
 import { stdin, stdout } from "node:process";
 import type { McpServerDefs } from "@flowgraph/mcp";
-import type { GraphSpec } from "@flowgraph/spec";
+import { declaredSecretNames, type GraphSpec } from "@flowgraph/spec";
 import { assertSecretDeclared, withLaunchConfigs, type CompileOptions, type McpHub, type McpServerDefsForLaunch } from "@flowgraph/core";
 import { lazyOptionalImport } from "./optional-deps.js";
 
@@ -11,7 +11,7 @@ const loadMcp = lazyOptionalImport<typeof import("@flowgraph/mcp")>(
 );
 
 function buildRenderScope(spec: GraphSpec): Record<string, unknown> {
-  const declared = new Set(spec.secrets ?? []);
+  const declared = new Set(declaredSecretNames(spec.secrets));
   const check = (prop: string) => assertSecretDeclared(declared, prop, "mcpServers");
   // Expressions read own properties only; every declared name resolves (unset -> "").
   const secret = new Proxy({} as Record<string, string>, {
