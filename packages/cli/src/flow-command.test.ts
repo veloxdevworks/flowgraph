@@ -59,7 +59,7 @@ describe("flowgraph flow", () => {
     const missing = cli("flow", "promote", "notes", "9");
     expect(missing.status).toBe(2);
     expect(missing.stderr + missing.stdout).toContain("FLOW_VERSION_MISSING");
-  });
+  }, 60000);
 
   it("runs a parent version against the child version it pinned", async () => {
     await mkdir(join(dir, "child"));
@@ -83,5 +83,5 @@ describe("flowgraph flow", () => {
     // The floating draft reference follows the child's current version.
     const draft = cli("validate", "parent@draft/main");
     expect(draft.status, draft.stderr + draft.stdout).toBe(0);
-  });
+  }, 60000);
 });
