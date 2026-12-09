@@ -2,12 +2,14 @@
  * Ephemeral in-process memory backend. For tests and for the legacy
  * `ctx.store` adapter when no durable backend is configured.
  */
-import { EngineMemoryBackend, matchesAttrs, type MemoryTable } from "./engine.js";
+import { EngineMemoryBackend, isPinnedRow, matchesAttrs, type MemoryTable } from "./engine.js";
 import { tupleKey } from "./scope.js";
 import type { MemoryRow, MemorySimilarQuery, MemoryThreadBinding, MemoryTuple } from "./types.js";
 
 const clone = <T>(v: T): T => (v === undefined ? v : (JSON.parse(JSON.stringify(v)) as T));
 const live = (r: MemoryRow, now: number) => r.expiresAt === null || r.expiresAt > now;
+/** Last time a row was written or read, for least-recently-used eviction. */
+const usedAt = (r: MemoryRow) => Math.max(r.updatedAt, r.lastReadAt ?? 0);
 
 class InMemoryTable implements MemoryTable {
   private nextId = 1;
@@ -35,7 +37,7 @@ class InMemoryTable implements MemoryTable {
   }
   insert(row: Omit<MemoryRow, "id">) {
     const id = this.nextId++;
-    this.rows.set(id, clone({ ...row, id }));
+    this.rows.set(id, clone({ ...row, lastReadAt: row.lastReadAt ?? null, id }));
     this.byKey.set(this.k(row, row.key), id);
     const tk = tupleKey(row);
     let ids = this.byTuple.get(tk);
@@ -61,6 +63,12 @@ class InMemoryTable implements MemoryTable {
     ids?.delete(id);
     if (ids && ids.size === 0) this.byTuple.delete(tk);
   }
+  touchRead(ids: readonly number[], now: number) {
+    for (const id of ids) {
+      const r = this.rows.get(id);
+      if (r) r.lastReadAt = now;
+    }
+  }
   removeExpired(t: MemoryTuple, now: number) {
     for (const r of this.inTuple(t)) if (!live(r, now)) this.remove(r.id);
   }
@@ -72,8 +80,8 @@ class InMemoryTable implements MemoryTable {
   }
   oldest(t: MemoryTuple, limit: number, excludeKey: string, now: number) {
     return this.inTuple(t)
-      .filter((r) => live(r, now) && r.key !== excludeKey)
-      .sort((a, b) => a.updatedAt - b.updatedAt || a.id - b.id)
+      .filter((r) => live(r, now) && r.key !== excludeKey && !isPinnedRow(r))
+      .sort((a, b) => usedAt(a) - usedAt(b) || a.id - b.id)
       .slice(0, limit)
       .map(clone);
   }

@@ -2,14 +2,21 @@ import {
   AsyncEngineMemoryBackend,
   createInMemoryMemoryBackend,
   createInMemoryGraphNameRegistry,
+  createInMemoryReviewStore,
   type AsyncMemoryTable,
   type MemoryTable,
 } from "@flowgraph/core";
-import { describeGraphNameRegistryConformance, describeMemoryBackendConformance } from "./memory-conformance.js";
+import {
+  describeGraphNameRegistryConformance,
+  describeMemoryBackendConformance,
+  describeMemoryReviewConformance,
+} from "./memory-conformance.js";
 
 describeGraphNameRegistryConformance("in-memory", async () => ({ registry: createInMemoryGraphNameRegistry() }));
 
 describeMemoryBackendConformance("in-memory", async () => ({ backend: createInMemoryMemoryBackend() }));
+
+describeMemoryReviewConformance("in-memory", async () => ({ backend: createInMemoryMemoryBackend(), review: createInMemoryReviewStore() }));
 
 /**
  * The async write path (used by network databases) over the in-memory table,

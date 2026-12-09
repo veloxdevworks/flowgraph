@@ -75,7 +75,7 @@ describe("sqlite memory backend", () => {
     expect(tables).toEqual(expect.arrayContaining(["fg_memory_items", "fg_memory_ops", "fg_memory_threads", "fg_schema_migrations", "fg_memory_meta"]));
     expect(tables).not.toContain("fg_threads");
     expect(tables).not.toContain("fg_meta");
-    expect(b.db.prepare(`SELECT COUNT(*) AS n FROM fg_schema_migrations WHERE component='memory'`).get()).toEqual({ n: 5 });
+    expect(b.db.prepare(`SELECT COUNT(*) AS n FROM fg_schema_migrations WHERE component='memory'`).get()).toEqual({ n: 6 });
     expect(b.db.pragma("busy_timeout", { simple: true })).toBe(5000);
   });
 
@@ -85,6 +85,8 @@ describe("sqlite memory backend", () => {
       DROP INDEX fg_memory_subject_keys;
       DROP TABLE fg_graph_names;
       DROP TABLE fg_thread_owners;
+      DROP TABLE fg_memory_undo;
+      DROP TABLE fg_memory_proposals;
       CREATE INDEX fg_memory_subject_recent ON fg_memory_items (org, project, subject_type, updated_at DESC) WHERE subject_type <> '';
       ALTER TABLE fg_memory_threads RENAME TO fg_threads;
       ALTER TABLE fg_memory_meta RENAME TO fg_meta;
@@ -93,7 +95,7 @@ describe("sqlite memory backend", () => {
     `);
   }
 
-  it("migrations 2 to 5 upgrade an existing v1 database and keep its data", async () => {
+  it("migrations 2 to 6 upgrade an existing v1 database and keep its data", async () => {
     const p = tmpDb();
     const a = await backend(p);
     const t = { org: "acme", project: "p", graph: "g", usr: "", subjectType: "", subjectKey: "" };
@@ -104,7 +106,7 @@ describe("sqlite memory backend", () => {
     const b = await backend(p);
     const cols = (b.db.prepare(`PRAGMA table_info(fg_memory_ops)`).all() as Array<{ name: string }>).map((c) => c.name);
     expect(cols).toContain("fingerprint");
-    expect(b.db.prepare(`SELECT COUNT(*) AS n FROM fg_schema_migrations WHERE component='memory'`).get()).toEqual({ n: 5 });
+    expect(b.db.prepare(`SELECT COUNT(*) AS n FROM fg_schema_migrations WHERE component='memory'`).get()).toEqual({ n: 6 });
     expect((await b.memory.get(t, "k"))?.value).toEqual({ v: 1 });
     expect((await b.memory.getThread("t-old"))?.graph).toBe("g");
     const indexes = (b.db.prepare(`SELECT name FROM sqlite_master WHERE type='index'`).all() as Array<{ name: string }>).map((r) => r.name);

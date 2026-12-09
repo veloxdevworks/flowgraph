@@ -10,6 +10,7 @@ import { registry, type NodeRegistry } from "../registry.js";
 import { ISSUES_CHANNEL_CAP, issueDedupeKey, type RunIssue } from "./run-issues.js";
 import { MAP_MEMO_CHANNEL, reduceMapMemo } from "./map-memo.js";
 import { ROUTING_CHANNEL } from "./routing-policy.js";
+import { RUN_MEMORY_CHANNEL, reduceRunMemory } from "../memory/run-memory.js";
 
 export const ONCE_CHANNEL = "__once";
 /** Declared so checkpoints written by older versions still load; the engine no longer reads or writes it. */
@@ -44,7 +45,10 @@ export const RESERVED_STATE_CHANNELS = [
   SERVICES_CHANNEL,
   WORKTREES_CHANNEL,
   ISSUES_CHANNEL,
+  RUN_MEMORY_CHANNEL,
 ] as const;
+
+export { RUN_MEMORY_CHANNEL };
 
 type ChannelDef = NonNullable<GraphSpec["state"]>["channels"][string];
 
@@ -278,6 +282,8 @@ export function buildStateAnnotation(
     default: () => ({}),
   });
   fields[MAP_MEMO_CHANNEL] = Annotation({ reducer: reduceMapMemo, default: () => ({}) });
+  // Run memory (`scope: run`): a list of write ops per update, replayed in order.
+  fields[RUN_MEMORY_CHANNEL] = Annotation({ reducer: reduceRunMemory, default: () => ({}) });
   fields[MAP_COLLECT_CHANNEL] = Annotation<Record<string, unknown>>({
     reducer: reduceMapCollect,
     default: () => ({}),

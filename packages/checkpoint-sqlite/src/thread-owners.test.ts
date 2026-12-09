@@ -40,7 +40,7 @@ describe("sqlite backend thread owners", () => {
     const b = await openSqliteBackend(file);
     try {
       expect(await b.threadOwners.claim("t1", "iss|bob", "acme")).toMatchObject({ owner: "iss|alice", created: false });
-      expect(b.db.prepare(`SELECT MAX(version) AS v FROM fg_schema_migrations WHERE component='memory'`).get()).toEqual({ v: 5 });
+      expect(b.db.prepare(`SELECT MAX(version) AS v FROM fg_schema_migrations WHERE component='memory'`).get()).toEqual({ v: 6 });
     } finally {
       b.close();
     }

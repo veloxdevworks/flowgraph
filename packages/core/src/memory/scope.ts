@@ -2,7 +2,7 @@
  * Scope tuple construction and validation.
  */
 import { createHash } from "node:crypto";
-import { MemoryError, type MemoryScopeName, type MemoryTuple, MEMORY_SCOPES } from "./types.js";
+import { MemoryError, type MemoryScopeName, type MemoryTuple, MEMORY_SCOPES, AGENT_SCOPE_PROJECT, AGENT_SCOPE_NAME_RE } from "./types.js";
 
 export interface MemoryBinding {
   org: string;
@@ -12,6 +12,8 @@ export interface MemoryBinding {
   /** Empty string when no user is known. */
   user: string;
   subject?: { type: string; key: string } | undefined;
+  /** AGENT.md name of the agent this handle acts for (agent scope); absent outside agent nodes. */
+  agent?: string | undefined;
 }
 
 export const EMPTY_TUPLE: MemoryTuple = { org: "", project: "", graph: "", usr: "", subjectType: "", subjectKey: "" };
@@ -26,6 +28,9 @@ export function isMemoryScopeName(s: unknown): s is MemoryScopeName {
  */
 export function tupleForScope(binding: MemoryBinding, scope: MemoryScopeName): MemoryTuple {
   const base = { ...EMPTY_TUPLE, org: binding.org };
+  if (binding.project === AGENT_SCOPE_PROJECT) {
+    throw new MemoryError("MEMORY_SCOPE_INVALID", `project "${AGENT_SCOPE_PROJECT}" is reserved for agent memory`);
+  }
   switch (scope) {
     case "org":
       return base;
@@ -41,6 +46,25 @@ export function tupleForScope(binding: MemoryBinding, scope: MemoryScopeName): M
         );
       }
       return { ...base, project: binding.project, graph: binding.graph, usr: binding.user };
+    case "agent":
+      if (!binding.agent) {
+        throw new MemoryError(
+          "MEMORY_SCOPE_UNAVAILABLE",
+          "agent scope is unavailable: only an agent node that uses an agent definition (with.agent) has an agent scope",
+        );
+      }
+      if (!AGENT_SCOPE_NAME_RE.test(binding.agent)) {
+        throw new MemoryError(
+          "MEMORY_SCOPE_UNAVAILABLE",
+          `agent scope is unavailable: agent name ${JSON.stringify(binding.agent)} must match ${AGENT_SCOPE_NAME_RE}`,
+        );
+      }
+      return { ...base, project: AGENT_SCOPE_PROJECT, graph: binding.agent };
+    case "run":
+      throw new MemoryError(
+        "MEMORY_SCOPE_UNAVAILABLE",
+        "run scope is kept in the thread's state, not in the memory backend",
+      );
     case "subject":
       if (!binding.subject) {
         throw new MemoryError(
@@ -54,9 +78,11 @@ export function tupleForScope(binding: MemoryBinding, scope: MemoryScopeName): M
   }
 }
 
-/** Scopes that are actually available for this binding, in read precedence order. */
+/** Backend scopes that are actually available for this binding, in the given order (`run` is never a backend scope). */
 export function availableScopes(binding: MemoryBinding, order: readonly MemoryScopeName[]): MemoryScopeName[] {
-  return order.filter((s) => (s === "user" ? !!binding.user : s === "subject" ? !!binding.subject : true));
+  return order.filter((s) =>
+    s === "run" ? false : s === "user" ? !!binding.user : s === "subject" ? !!binding.subject : s === "agent" ? !!binding.agent : true,
+  );
 }
 
 /** Validate that a tuple has one of the five legal shapes; return its scope name. */
@@ -75,6 +101,12 @@ export function scopeOfTuple(t: MemoryTuple): MemoryScopeName {
     if (t.graph === "") throw new MemoryError("MEMORY_SCOPE_INVALID", "user scope requires a graph");
     if (t.project === "") throw new MemoryError("MEMORY_SCOPE_INVALID", "user scope requires a project");
     return "user";
+  }
+  if (t.project === AGENT_SCOPE_PROJECT && t.subjectType === "" && t.usr === "") {
+    if (!AGENT_SCOPE_NAME_RE.test(t.graph)) {
+      throw new MemoryError("MEMORY_SCOPE_INVALID", "agent scope requires a valid agent name");
+    }
+    return "agent";
   }
   if (t.graph !== "") {
     if (t.project === "") throw new MemoryError("MEMORY_SCOPE_INVALID", "graph scope requires a project");
