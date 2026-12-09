@@ -30,6 +30,8 @@ export interface ResolvedSandbox {
   write: string[];
   commands: string[];
   network: string[];
+  /** Long-term memory scopes allowed (run memory always is). Absent: none. */
+  memory?: { read?: string[] | undefined; write?: string[] | undefined } | undefined;
 }
 
 export type SandboxAccess = "read" | "write";
@@ -68,6 +70,7 @@ export function resolveSandboxProfile(profile: SandboxProfile, base: string, lab
     write,
     commands: [...(profile.commands ?? [])],
     network: [...(profile.network ?? [])],
+    ...(profile.memory ? { memory: { read: [...(profile.memory.read ?? [])], write: [...(profile.memory.write ?? [])] } } : {}),
   };
 }
 

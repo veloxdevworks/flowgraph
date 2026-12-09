@@ -25,12 +25,13 @@ import { createLegacyWriteCursor, LEGACY_TOOL_SCOPE, type LegacyToolScope } from
 import { MEMORY_RUNTIME, type MemoryRuntime } from "../memory/runtime.js";
 import { childRunConfig, isGraphInterrupt, recordedToolResult, ReplayMismatchError, ReplayStore, replayNodeKey, replayedToolResult, runScopeOf, toolArgsHash } from "../providers/replay-cache.js";
 import { ISSUES_CHANNEL } from "../runtime/state-annotation.js";
-import { runMemoryOf, withRunMemory } from "../memory/run-memory.js";
+import { nodeMemory, runMemoryOf } from "../memory/run-memory.js";
+import type { AgentDef } from "../agents/schema.js";
 import { ISSUE_CODE, type RunIssue } from "../runtime/run-issues.js";
 import type { ToolExecutor, NormalizedTools } from "../providers/tools.js";
 import type { AgentMemoryConfig } from "../memory/recall.js";
 import { MEMORY_RECALL_DEFAULT_TOKENS } from "../memory/types.js";
-import { appendRecallSection, recallForAgent, rememberTool } from "./agent-memory.js";
+import { appendRecallSection, bindAgentMemory, memorySearchTool, mergeAgentMemory, recallForAgent, rememberTool } from "./agent-memory.js";
 import { resolveContextPolicy, recallBudget } from "../context/policy.js";
 import type { ContextConfigInput, ContextPolicy } from "../context/types.js";
 import { capIssueLines } from "../context/issues.js";
@@ -94,10 +95,12 @@ export const agentNode = defineNode<Config>({
         const scope = { state, input: nodeInput, config: ctx.config, run: ctx.meta };
 
         let agentBody: string | undefined;
+        let agentDef: AgentDef | undefined;
         if (config.agent) {
           assertAgentRefAllowed(nodePolicyOf(ctx), `agent node "${String(nodeSpec["id"])}"`);
           try {
-            agentBody = (await loadResolvedAgent(config.agent, ctx)).body;
+            agentDef = await loadResolvedAgent(config.agent, ctx);
+            agentBody = agentDef.body;
           } catch (err) {
             throw new Error(`agent node "${String(nodeSpec["id"])}": ${String(err)}`);
           }
@@ -111,7 +114,11 @@ export const agentNode = defineNode<Config>({
 
         // Recall memory (never written to state). Templates see it as {{ memory.<id> }}.
         // Under a context budget, recall gets at most half of it.
-        let memoryConfig = config.memory as AgentMemoryConfig | undefined;
+        // An agent definition brings its own memory: agent scope (org-wide,
+        // shared by every flow that uses it) and AGENT.md memory defaults.
+        const agentName = agentDef?.frontMatter.name;
+        if (agentName) bindAgentMemory(ctx, agentName);
+        let memoryConfig = mergeAgentMemory(agentDef?.frontMatter.memory as AgentMemoryConfig | undefined, config.memory as AgentMemoryConfig | undefined);
         if (contextPolicy && memoryConfig?.recall?.length) {
           memoryConfig = { ...memoryConfig, maxTokens: recallBudget(contextPolicy, memoryConfig.maxTokens ?? MEMORY_RECALL_DEFAULT_TOKENS) };
         }
@@ -142,6 +149,8 @@ export const agentNode = defineNode<Config>({
         let { specs, executors } = reportsIssues ? mergeTools(normalized, reportIssueTool()) : normalized;
         const remember = rememberTool(ctx, memoryConfig, scope);
         if (remember) ({ specs, executors } = mergeTools({ specs, executors }, remember));
+        const memoryTools = memorySearchTool(ctx, memoryConfig);
+        if (memoryTools) ({ specs, executors } = mergeTools({ specs, executors }, memoryTools));
         if (skillRefs.length > 0) {
           const expanded = await expandSkillTools(skillRefs, ctx);
           ({ specs, executors } = mergeTools({ specs, executors }, expanded));
@@ -285,12 +294,13 @@ export const agentNode = defineNode<Config>({
                 runId: ctx.meta?.runId,
                 threadId: ctx.meta?.threadId,
                 onWrite: (w) => ctx.emit("memory.write", { nodeId: ctx.nodeId, tool: name, ...w }),
+                agent: agentName,
               },
               legacyScope,
               { name, argsHash: toolArgsHash(callArgs) },
             );
             const runMemory = runMemoryOf(ctx);
-            if (toolMemory) toolCtx.memory = runMemory ? withRunMemory(toolMemory, runMemory) : toolMemory;
+            if (toolMemory) toolCtx.memory = runMemory ? nodeMemory(toolMemory, runMemory, ctx) : toolMemory;
             let result: unknown;
             replayStore.set(cacheKey,toolIndex,pendingStep("tool",{tool:name,args}));
             await replayStore.flush(cacheKey);

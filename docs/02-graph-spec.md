@@ -292,6 +292,7 @@ sandboxes:
     write: [review]              # writable roots are readable too
     commands: [git diff *, git log *]
     network: []                  # omitted or empty: no hosts
+    memory: { read: [graph], write: [] }   # long-term memory scopes; omitted: run memory only
 
 nodes:
   - id: review

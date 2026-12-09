@@ -17,6 +17,7 @@ import {
   type GraphNameRegistry,
   type MemoryRow,
   type MemoryScopeName,
+  AGENT_SCOPE_PROJECT,
   type MemorySimilarQuery,
   type MemoryTable,
   type MemoryThreadBinding,
@@ -524,6 +525,7 @@ export function createSqliteThreadOwnerRegistry(db: SqliteDatabase): ThreadOwner
 export function memoryRowScope(row: Pick<MemoryRow, "project" | "graph" | "usr" | "subjectType">): MemoryScopeName {
   if (row.subjectType) return "subject";
   if (row.usr) return "user";
+  if (row.project === AGENT_SCOPE_PROJECT && row.graph) return "agent";
   if (row.graph) return "graph";
   if (row.project) return "project";
   return "org";
@@ -536,6 +538,8 @@ export interface BrowseMemoryOptions {
   scopes?: readonly MemoryScopeName[] | undefined;
   project?: string | undefined;
   graph?: string | undefined;
+  /** Only this agent's memory (agent scope rows of that AGENT.md name). */
+  agent?: string | undefined;
   /** Key prefix. */
   prefix?: string | undefined;
   /** Default 100, max 500. */
@@ -573,6 +577,10 @@ export function browseMemoryItems(
     conds.push("graph = ?");
     params.push(opts.graph);
   }
+  if (opts.agent !== undefined) {
+    conds.push("(project = ? AND graph = ? AND usr = '' AND subject_type = '')");
+    params.push(AGENT_SCOPE_PROJECT, opts.agent);
+  }
   if (opts.prefix) {
     conds.push("substr(key, 1, length(?)) = ?");
     params.push(opts.prefix, opts.prefix);
@@ -587,7 +595,9 @@ export function browseMemoryItems(
       run: "0",
       subject: "subject_type <> ''",
       user: "(subject_type = '' AND usr <> '')",
-      graph: "(subject_type = '' AND usr = '' AND graph <> '')",
+      graph: `(subject_type = '' AND usr = '' AND graph <> '' AND project <> '${AGENT_SCOPE_PROJECT}')`,
+      // Agent rows: project "@agent", graph = agent name (see AGENT_SCOPE_PROJECT).
+      agent: `(subject_type = '' AND usr = '' AND project = '${AGENT_SCOPE_PROJECT}' AND graph <> '')`,
       project: "(subject_type = '' AND graph = '' AND project <> '')",
       org: "(subject_type = '' AND project = '')",
     };

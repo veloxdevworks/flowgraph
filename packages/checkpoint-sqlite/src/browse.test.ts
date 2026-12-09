@@ -68,3 +68,18 @@ describe("browseMemoryItems", () => {
     expect(browseMemoryItems(b.db, { org: "acme", includeExpired: true, now }).total).toBe(6);
   });
 });
+
+describe("browseMemoryItems agent scope", () => {
+  it("tells agent rows apart from org and graph rows and filters by agent name", async () => {
+    const b = await fresh();
+    await seed(b, Date.now());
+    const tuple = { ...base, project: "@agent", graph: "triager" };
+    await b.memory.write({ kind: "put", tuple, key: "k/agent", value: 1, limits: defaultMemoryPolicy().limits });
+    const agent = browseMemoryItems(b.db, { scopes: ["agent"] });
+    expect(agent.items.map((i) => [i.key, i.scope])).toEqual([["k/agent", "agent"]]);
+    expect(browseMemoryItems(b.db, { scopes: ["org"], org: "acme" }).items.map((i) => i.key)).toEqual(["k/org"]);
+    expect(browseMemoryItems(b.db, { scopes: ["graph"] }).items.map((i) => i.key)).toEqual(["k/graph"]);
+    expect(browseMemoryItems(b.db, { agent: "triager" }).items.map((i) => i.key)).toEqual(["k/agent"]);
+    expect(browseMemoryItems(b.db, { agent: "other" }).total).toBe(0);
+  });
+});

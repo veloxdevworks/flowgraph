@@ -363,11 +363,13 @@ export const BaseWithSchema = z.object({
 /**
  * `run` is the thread's own scratchpad: kept in checkpointed state, shared by
  * every node of the thread, gone with the thread. The rest are long-term.
+ * `agent` is an agent definition's own memory, shared org-wide by every flow
+ * that uses it. `user` is deprecated (migrate it to graph).
  */
-export const MemoryScopeSchema = z.enum(["run", "org", "project", "graph", "user", "subject"], {
+export const MemoryScopeSchema = z.enum(["run", "org", "project", "graph", "agent", "user", "subject"], {
   errorMap: (issue, ctx) =>
     issue.code === "invalid_enum_value"
-      ? { message: `must be one of run | org | project | graph | user | subject (got "${String(issue.received)}")` }
+      ? { message: `must be one of run | org | project | graph | agent | subject (got "${String(issue.received)}")` }
       : { message: ctx.defaultError },
 });
 
@@ -394,7 +396,7 @@ export const SimilarSubjectsSchema = z
 export const MemoryRecallBlockSchema = z
   .object({
     id: RecallIdSchema,
-    /** Scopes to read (default: run > user > subject > graph > project > org). */
+    /** Scopes to read (default: run > subject > graph > agent > project > org, plus legacy user). */
     scopes: z.array(MemoryScopeSchema).min(1).optional(),
     /** Key prefix (templates ok). */
     prefix: z.string().optional(),
@@ -428,6 +430,32 @@ export const AgentMemoryWritesSchema = z
     attrs: z.record(z.unknown()).optional(),
     /** Per-item TTL for non-subject writes, e.g. 90d. */
     ttl: DurationSchema.optional(),
+    /** Also give the model a `forget` tool that deletes its own notes (keys under keyPrefix) in these scopes. */
+    forget: z.boolean().optional(),
+  })
+  .strict();
+
+/** Memory tools the model may call on its own (beyond recall, which is automatic). */
+export const AgentMemoryToolsSchema = z
+  .object({
+    /**
+     * `search_memory`: look up memory by key prefix and attrs. true reads the
+     * default scopes; an object limits the scopes and sets a fixed prefix.
+     */
+    search: z
+      .union([
+        z.boolean(),
+        z
+          .object({
+            scopes: z.array(MemoryScopeSchema).min(1).optional(),
+            /** Fixed prefix put in front of whatever prefix the model asks for. */
+            prefix: z.string().optional(),
+            /** Max items per call (default 10, max 50). */
+            limit: z.number().int().min(1).max(50).optional(),
+          })
+          .strict(),
+      ])
+      .optional(),
   })
   .strict();
 
@@ -440,6 +468,8 @@ export const AgentMemorySchema = z
     recall: z.array(MemoryRecallBlockSchema).optional(),
     /** Enables the builtin `remember` tool. */
     agentWrites: AgentMemoryWritesSchema.optional(),
+    /** Builtin memory tools: `search_memory`. */
+    tools: AgentMemoryToolsSchema.optional(),
   })
   .strict();
 
@@ -761,8 +791,8 @@ export const MemoryWithSchema = BaseWithSchema.extend({
   op: MemoryOpSchema,
   /**
    * Target scope for writes and promote. Omitted: run when the graph has no
-   * runtime.memory; otherwise user (or graph when the run has no user), with a
-   * MEMORY_SCOPE_IMPLICIT lint warning. Required for subject/project/org and promote.
+   * runtime.memory; otherwise graph, with a MEMORY_SCOPE_IMPLICIT lint warning.
+   * Required for subject/project/org and promote.
    */
   scope: MemoryScopeSchema.optional(),
   /** Read scopes for get/search, in order. Default: run, user, subject, graph, project, org. */
@@ -1261,6 +1291,14 @@ export const SandboxProfileSchema = z
     write: z.array(SandboxRootSchema).optional().describe("Writable roots; also readable"),
     commands: z.array(SandboxCommandSchema).optional().describe("Command patterns a node may run, e.g. \"git status\", \"pnpm test *\""),
     network: z.array(SandboxHostSchema).optional().describe("Network hosts, e.g. api.github.com, *.npmjs.org, or *"),
+    memory: z
+      .object({
+        read: z.array(MemoryScopeSchema).optional().describe("Long-term memory scopes the node may read"),
+        write: z.array(MemoryScopeSchema).optional().describe("Long-term memory scopes the node may write"),
+      })
+      .strict()
+      .optional()
+      .describe("Long-term memory the node may use; run memory is always allowed. Omitted: run memory only"),
   })
   .strict();
 

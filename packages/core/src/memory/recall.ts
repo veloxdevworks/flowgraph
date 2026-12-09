@@ -53,6 +53,15 @@ export interface AgentMemoryConfig {
         keyPrefix?: string | undefined;
         attrs?: Record<string, unknown> | undefined;
         ttl?: string | undefined;
+        forget?: boolean | undefined;
+      }
+    | undefined;
+  tools?:
+    | {
+        search?:
+          | boolean
+          | { scopes?: MemoryScopeName[] | undefined; prefix?: string | undefined; limit?: number | undefined }
+          | undefined;
       }
     | undefined;
 }

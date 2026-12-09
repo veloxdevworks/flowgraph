@@ -15,6 +15,8 @@
  * branches merge in order instead of one overwriting the other.
  */
 import { applyMemoryWrite, matchesAttrs, type MemoryTable } from "./engine.js";
+import { memoryAccessOf, restrictMemory } from "./access.js";
+import { sandboxesOf } from "../sandbox/profile.js";
 import type { MemoryReadOptions, MemorySearchOptions, MemoryWriteOptions, MemoryWriteOutcome, ScopedMemory } from "./handle.js";
 import {
   MemoryError,
@@ -373,6 +375,14 @@ export function runMemoryOf(ctx: object | undefined): RunMemory | undefined {
 }
 
 /**
+ * A node's `ctx.memory`: the long-term handle with run memory added, limited
+ * by the node's sandbox profiles (see access.ts).
+ */
+export function nodeMemory(durable: ScopedMemory | undefined, run: RunMemory, ctx: object): ScopedMemory {
+  return restrictMemory(withRunMemory(durable, run), memoryAccessOf(sandboxesOf(ctx)));
+}
+
+/**
  * The memory handle for a node: `ctx.memory` when the graph declares
  * `runtime.memory`, otherwise a handle for run memory alone. Built-in nodes
  * use this; `ctx.memory` itself stays absent without `runtime.memory`.
@@ -380,7 +390,7 @@ export function runMemoryOf(ctx: object | undefined): RunMemory | undefined {
 export function memoryOf(ctx: { memory?: ScopedMemory | undefined }): ScopedMemory | undefined {
   if (ctx.memory) return ctx.memory;
   const run = runMemoryOf(ctx);
-  return run ? withRunMemory(undefined, run) : undefined;
+  return run ? nodeMemory(undefined, run, ctx) : undefined;
 }
 
 function checkRunScope(scope: unknown): MemoryScopeName {

@@ -56,11 +56,13 @@ export {
   withRunMemory,
   runMemoryOf,
   memoryOf,
+  nodeMemory,
   type RunMemory,
   type RunMemoryEntry,
   type RunMemoryOp,
   type RunMemoryState,
 } from "./run-memory.js";
+export { memoryAccessOf, restrictMemory, type MemoryAccess, type MemorySandboxProfile } from "./access.js";
 export { LegacyScopedStore } from "./legacy-store.js";
 export {
   MemoryRuntime,

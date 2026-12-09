@@ -386,10 +386,15 @@ Every item lives in one scope. The run's handle is pre-bound to its org, project
 | `org` | every graph in the org | `FLOWGRAPH_ORG` → `memory.org` in `.flowgraph/config.yaml` or `~/.config/flowgraph/config.yaml` → `local` |
 | `project` | every graph in the project | `FLOWGRAPH_PROJECT` → `memory.project` → normalized git origin (`github.com/acme/web`) → `path:<hash>` (with a notice) |
 | `graph` | runs of this graph (`metadata.name`) in the project | — |
-| `user` | this user's runs of this graph | `FLOWGRAPH_USER` → `memory.user` → `git config user.email` → OS username |
+| `agent` | every flow in the org that uses the same agent definition (`AGENT.md` `name`) | only on agent nodes with `with.agent` |
+| `user` (deprecated) | this user's runs of this graph | `FLOWGRAPH_USER` → `memory.user` → `git config user.email` → OS username |
 | `subject` | runs about the same subject in the project, across graphs | rendered from `runtime.memory.subject.key` at run start |
 
-Reads with no explicit scope check **run → user → subject → graph → project → org** and return the first hit. A thread's scope is bound when it starts; `resume` and `continue` reuse that binding even from a new process. The binding records the org, project, graph, user and (when the host supplies one) principal id; resuming or continuing the thread under a different identity, or starting a run on an existing thread id with a different identity or subject, fails with `MEMORY_SCOPE_MISMATCH` and leaves the binding unchanged. This includes a different user approving and resuming a paused HITL thread, and the same person resuming through a service principal; there is no delegated-resume opt-in yet. A stored principal id is only compared when the current identity also has one, so hosts are responsible for always supplying it. Embedded subgraphs use the root graph's scope.
+Reads with no explicit scope check **run → user → subject → graph → agent → project → org** and return the first hit.
+
+**User scope is deprecated.** It made two people running the same flow get different results. Naming it draws `MEMORY_USER_SCOPE_DEPRECATED`, an unscoped `memory` node write now goes to `graph`, and existing items stay readable until you move them with `flowgraph memory migrate-user <graph>` (your own items of that graph, into its graph scope; `--dry-run` lists them, and keys graph scope already holds are kept unless `--overwrite`).
+
+**Agent scope** is an agent definition's own memory: what it learned follows it into every flow, project and graph in the org that uses it. It exists only for an agent node that uses an `AGENT.md` (`with.agent`), and on that node's tool calls; elsewhere naming it is `MEMORY_SCOPE_UNAVAILABLE`. Rows are stored under the reserved project `@agent` with the agent's name as the graph, so no table changed (a run cannot be bound to project `@agent`). A thread's scope is bound when it starts; `resume` and `continue` reuse that binding even from a new process. The binding records the org, project, graph, user and (when the host supplies one) principal id; resuming or continuing the thread under a different identity, or starting a run on an existing thread id with a different identity or subject, fails with `MEMORY_SCOPE_MISMATCH` and leaves the binding unchanged. This includes a different user approving and resuming a paused HITL thread, and the same person resuming through a service principal; there is no delegated-resume opt-in yet. A stored principal id is only compared when the current identity also has one, so hosts are responsible for always supplying it. Embedded subgraphs use the root graph's scope.
 
 Subject keys come from run input, so they are a way to group memory, not an access boundary: anyone who can start a run in the project can name any subject. Keys starting with `sha256:` are reserved for `hash: true`.
 
@@ -499,6 +504,35 @@ memory:
 ```
 
 This gives the agent a `remember({ scope, key, value, attrs? })` tool. `scope` is required and limited to the listed scopes. Writes go through the same engine as the `memory` node — size and scope limits, secret detection, replay safety — and are attributed to the node. Errors come back to the model as `{ ok: false, error: "MEMORY_SECRET_DETECTED", … }` rather than failing the run. `keyPrefix` may not be empty. Allowing `org` or `project` scope draws a `MEMORY_AGENT_WRITES_WIDE` warning: whatever the model stores there — including text injected into its context — is recalled by every user and graph in that scope.
+
+`forget: true` adds a `forget({ scope, key })` tool that deletes one of the agent's own notes (a key under `keyPrefix`) in the same scopes. It counts toward `maxPerRun` with `remember`.
+
+### `search_memory` (`tools.search`)
+
+```yaml
+memory:
+  tools:
+    search: { scopes: [agent, graph], prefix: lesson/, limit: 10 }   # or search: true for the default scopes
+```
+
+Recall decides up front what the model sees; `search_memory({ prefix?, attrs?, scopes?, limit? })` lets it look things up during the run. It reads like `ctx.memory.search` (narrowest scope first, each key once), limited to the listed scopes and under the fixed `prefix`, at most `limit` items (default 10, max 50). Results come back as `{ ok, note, items: [{ key, scope, value, attrs, updatedAt }] }`, labelled as data, not instructions.
+
+### Memory defaults in `AGENT.md`
+
+An agent definition can carry `memory:` in its front-matter with the same fields as `with.memory` (`recall`, `agentWrites`, `tools`, `maxTokens`, `maxItems`). Every agent node that uses the definition starts from them, and each field the node sets in its own `with.memory` replaces the definition's. Without `runtime.memory` in the graph, only run-scope parts of these defaults work.
+
+### Sandbox profiles and memory
+
+A node under a [sandbox profile](./02-graph-spec.md#sandbox-what-a-node-may-reach) may use run memory, and long-term memory only in the scopes its profile lists:
+
+```yaml
+sandboxes:
+  triage:
+    read: [.]
+    memory: { read: [graph, agent, project], write: [agent] }   # omitted: run memory only
+```
+
+Writable scopes are readable too. Default reads skip scopes the profile does not allow; naming one, or writing outside `write`, is `MEMORY_SCOPE_FORBIDDEN` (returned to the model as a tool error by `remember`, `forget` and `search_memory`). Nested profiles all apply, as for paths.
 
 ### `ctx.store` (LangGraph Store) compatibility
 

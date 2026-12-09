@@ -230,9 +230,10 @@ export class MemoryRuntime {
   }
 
   /** `ctx.memory` for one node attempt (fresh op counter per attempt). */
-  memoryFor(threadId: string | undefined, source: MemoryOpSource): ScopedMemory | undefined {
+  memoryFor(threadId: string | undefined, source: MemoryOpSource, agent?: string): ScopedMemory | undefined {
     if (!this.exposeMemory) return undefined;
-    return createScopedMemory(this.backend, this.bindingFor(threadId), this.policy, { ...source, threadId });
+    const binding = agent ? { ...this.bindingFor(threadId), agent } : this.bindingFor(threadId);
+    return createScopedMemory(this.backend, binding, this.policy, { ...source, threadId });
   }
 
   /**
@@ -245,7 +246,13 @@ export class MemoryRuntime {
   memoryForConfig(
     lgConfig: { configurable?: Record<string, unknown> } | undefined,
     nodeId: string,
-    meta?: { runId?: string | undefined; threadId?: string | undefined; onWrite?: MemoryOpSource["onWrite"] },
+    meta?: {
+      runId?: string | undefined;
+      threadId?: string | undefined;
+      onWrite?: MemoryOpSource["onWrite"];
+      /** AGENT.md name: gives the handle an agent scope. */
+      agent?: string | undefined;
+    },
     legacy?: { checkpointNs?: string | undefined; nodeId: string; cursor?: LegacyWriteCursor | undefined },
     tool?: { name: string; argsHash: string },
   ): ScopedMemory | undefined {
@@ -261,7 +268,7 @@ export class MemoryRuntime {
       legacyCheckpointNs: legacy ? legacy.checkpointNs : undefined,
       legacyNodeId: legacy?.nodeId ?? nodeId,
       legacyCursor: legacy?.cursor,
-    });
+    }, meta?.agent);
   }
 
   /** The graph-scoped legacy `ctx.store` view. */

@@ -34,7 +34,7 @@ import {
 import type { NodeResult } from "./registry.js";
 import { createMapMemo, mapMemoGeneration, clearMapMemo } from "./runtime/map-memo.js";
 import { buildStateAnnotation, channelReducerAndDefault, reduceMapCollect, REPLAY_WORKSPACE_CHANNEL, WORKSPACE_CHANNEL, WORKSPACE_NODES_CHANNEL, ONCE_CHANNEL, MAP_COLLECT_CHANNEL, MAP_TASK_CHANNEL, SERVICES_CHANNEL, WORKTREES_CHANNEL, ISSUES_CHANNEL, RESERVED_STATE_CHANNELS, RUN_MEMORY_CHANNEL } from "./runtime/state-annotation.js";
-import { createRunMemory, withRunMemory, RUN_MEMORY, type RunMemoryOp, type RunMemoryState } from "./memory/run-memory.js";
+import { createRunMemory, nodeMemory, RUN_MEMORY, type RunMemoryOp, type RunMemoryState } from "./memory/run-memory.js";
 import { canonicalWorkspace, savedWorkspace, workspaceDeclarations, assertWorkspaceDeclarations, workspaceError } from "./runtime/thread-workspace.js";
 import { FlowgraphMemorySaver } from "./checkpoint/memory-saver.js";
 import {
@@ -3176,7 +3176,7 @@ function buildNodeCtx(
   }
   // ctx.memory stays absent without runtime.memory (code checks for it to
   // detect long-term memory); memoryOf(ctx) reaches run memory either way.
-  if (durableMemory) ctx.memory = withRunMemory(durableMemory, runMemory);
+  if (durableMemory) ctx.memory = nodeMemory(durableMemory, runMemory, ctx);
   return ctx;
 }
 

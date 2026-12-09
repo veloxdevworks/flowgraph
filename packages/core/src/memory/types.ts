@@ -15,11 +15,19 @@
  * Memory scopes. `run` is the thread's own scratchpad (checkpointed state, see
  * run-memory.ts); the others live in the memory backend.
  */
-export const MEMORY_SCOPES = ["run", "org", "project", "graph", "user", "subject"] as const;
+export const MEMORY_SCOPES = ["run", "org", "project", "graph", "agent", "user", "subject"] as const;
 export type MemoryScopeName = (typeof MEMORY_SCOPES)[number];
 
 /** Read precedence for `get` without an explicit scope: narrowest first. */
-export const MEMORY_READ_PRECEDENCE: readonly MemoryScopeName[] = ["run", "user", "subject", "graph", "project", "org"];
+export const MEMORY_READ_PRECEDENCE: readonly MemoryScopeName[] = ["run", "user", "subject", "graph", "agent", "project", "org"];
+/**
+ * `project` column of agent-scope rows. An agent's memory is org-wide: its
+ * rows are stored as (org, project "@agent", graph <agent name>), a project
+ * no run can be bound to, so the existing tables hold them unchanged.
+ */
+export const AGENT_SCOPE_PROJECT = "@agent";
+/** Agent names usable as a memory scope (AGENT.md `name`). */
+export const AGENT_SCOPE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 /** Scopes stored in the memory backend (every scope but `run`). */
 export type DurableMemoryScopeName = Exclude<MemoryScopeName, "run">;
 

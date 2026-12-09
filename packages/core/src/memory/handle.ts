@@ -40,7 +40,7 @@ export interface MemoryWriteOptions {
 }
 
 export interface MemoryReadOptions {
-  /** Scopes to consult, in order. Default: run > user > subject > graph > project > org. */
+  /** Scopes to consult, in order. Default: run > user > subject > graph > agent > project > org. */
   scopes?: MemoryScopeName[] | undefined;
 }
 
@@ -81,6 +81,8 @@ export interface MemoryWriteOutcome {
 }
 
 export interface MemoryScopeInfo {
+  /** Agent definition name, when this handle acts for an agent (agent scope). */
+  agent?: string | undefined;
   org: string;
   project: string;
   graph: string;
@@ -282,7 +284,7 @@ function toTtlMs(ttl: string | number | undefined): number | undefined {
 
 function checkScope(scope: unknown): MemoryScopeName {
   if (!isMemoryScopeName(scope)) {
-    throw new MemoryError("MEMORY_SCOPE_INVALID", `scope must be one of run, org, project, graph, user, subject (got ${JSON.stringify(scope)})`);
+    throw new MemoryError("MEMORY_SCOPE_INVALID", `scope must be one of run, org, project, graph, agent, user, subject (got ${JSON.stringify(scope)})`);
   }
   return scope;
 }
@@ -453,6 +455,7 @@ export function createScopedMemory(
     graph: binding.graph,
     ...(binding.user ? { user: binding.user } : {}),
     ...(binding.subject ? { subject: { ...binding.subject } } : {}),
+    ...(binding.agent ? { agent: binding.agent } : {}),
   });
 
   return {

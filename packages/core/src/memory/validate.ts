@@ -89,13 +89,34 @@ export function memoryLintDiagnostics(spec: GraphSpec): Diagnostic[] {
       out.push({
         severity: "warning",
         code: "MEMORY_SCOPE_IMPLICIT",
-        message: `memory node "${id}" writes without a scope; it defaults to user (or graph when the run has no user). Name the scope explicitly`,
+        message: `memory node "${id}" writes without a scope; it defaults to graph. Name the scope explicitly`,
         path: `nodes.${id}.with.scope`,
       });
     }
+    if (scopes.includes("agent")) {
+      out.push({
+        severity: "error",
+        code: "MEMORY_SCOPE_UNAVAILABLE",
+        message: `memory node "${id}" uses scope agent; only an agent node with an agent definition (with.agent) has agent memory`,
+        path: `nodes.${id}.with.scope`,
+      });
+    }
+    if (scopes.includes("user")) out.push(userDeprecated(`memory node "${id}"`, `nodes.${id}.with.scope`));
   });
 
   return out;
+}
+
+/** User scope is deprecated: it splits what a flow learns by who ran it. */
+function userDeprecated(who: string, path: string): Diagnostic {
+  return {
+    severity: "warning",
+    code: "MEMORY_USER_SCOPE_DEPRECATED",
+    message:
+      `${who} uses user scope, which is deprecated: two people running the same flow would get different results. ` +
+      `Use graph scope, and move existing items with \`flowgraph memory migrate-user\`.`,
+    path,
+  };
 }
 
 /** Diagnostics for an agent node's `with.memory` (recall, similarSubjects, remember). */
@@ -118,7 +139,12 @@ function agentMemoryDiagnostics(spec: GraphSpec, node: Record<string, unknown>, 
     );
     const aw = am["agentWrites"] as Record<string, unknown> | undefined;
     const longTermWrites = !!aw && Array.isArray(aw["scopes"]) && (aw["scopes"] as unknown[]).some((s) => s !== "run");
-    if (longTermRecall || longTermWrites) {
+    const search = (am["tools"] as Record<string, unknown> | undefined)?.["search"];
+    const longTermSearch =
+      search === true ||
+      (!!search && typeof search === "object" && !(Array.isArray((search as Record<string, unknown>)["scopes"]) &&
+        ((search as Record<string, unknown>)["scopes"] as unknown[]).every((s) => s === "run")));
+    if (longTermRecall || longTermWrites || longTermSearch) {
       out.push({
         severity: "error",
         code: "MEMORY_NOT_CONFIGURED",
@@ -192,6 +218,21 @@ function agentMemoryDiagnostics(spec: GraphSpec, node: Record<string, unknown>, 
       path: `${base}.agentWrites.scopes`,
     });
   }
+  const searchCfg = (am["tools"] as Record<string, unknown> | undefined)?.["search"];
+  const searchScopes =
+    searchCfg && typeof searchCfg === "object" && Array.isArray((searchCfg as Record<string, unknown>)["scopes"])
+      ? ((searchCfg as Record<string, unknown>)["scopes"] as unknown[])
+      : [];
+  const named = [...recall.flatMap((b) => (Array.isArray(b["scopes"]) ? (b["scopes"] as unknown[]) : [])), ...writeScopes, ...searchScopes];
+  if (named.includes("agent") && typeof w["agent"] !== "string") {
+    out.push({
+      severity: "error",
+      code: "MEMORY_SCOPE_UNAVAILABLE",
+      message: `agent node "${id}" uses memory scope agent but has no agent definition (with.agent); agent memory belongs to an AGENT.md`,
+      path: base,
+    });
+  }
+  if (named.includes("user")) out.push(userDeprecated(`agent node "${id}"`, base));
   return out;
 }
 

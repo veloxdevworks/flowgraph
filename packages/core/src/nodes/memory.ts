@@ -61,7 +61,8 @@ export const memoryNode = defineNode<Config>({
         }
         const key = renderedKey === undefined || renderedKey === null ? "" : String(renderedKey);
         const readScopes: MemoryScopeName[] | undefined = config.scopes ?? (config.scope ? [config.scope] : undefined);
-        const writeScope: MemoryScopeName = config.scope ?? (!longTerm ? "run" : mem.scope.user ? "user" : "graph");
+        // User scope is deprecated: an unscoped write goes to graph (run without runtime.memory).
+        const writeScope: MemoryScopeName = config.scope ?? (!longTerm ? "run" : "graph");
         const attrs = r(config.attrs) as Record<string, unknown> | undefined;
         const ifVersion = toNumber(r(config.ifVersion), "ifVersion");
         const writeOpts = {
