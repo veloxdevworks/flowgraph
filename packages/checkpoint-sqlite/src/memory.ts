@@ -752,6 +752,8 @@ export function createSqliteMemoryReview(db: SqliteDatabase): { journal: MemoryU
       ORDER BY created_at DESC, id ASC LIMIT ?`),
     propResolve: db.prepare(`UPDATE fg_memory_proposals SET status = ?, resolved_by = ?, resolved_at = ?
       WHERE id = ? AND status = 'pending'`),
+    propReopen: db.prepare(`UPDATE fg_memory_proposals SET status = 'pending', resolved_by = NULL, resolved_at = NULL
+      WHERE id = ? AND status = 'approved' AND resolved_by = ? AND resolved_at = ?`),
     propSweep: db.prepare(`DELETE FROM fg_memory_proposals WHERE status <> 'pending' AND resolved_at < ?`),
   };
   return {
@@ -811,6 +813,9 @@ export function createSqliteMemoryReview(db: SqliteDatabase): { journal: MemoryU
         const n = s.propResolve.run(status, by, now, id).changes;
         if (n === 0) return undefined;
         return proposalFromRaw(s.propGet.get(id) as RawProposal);
+      },
+      async reopen(id, by, resolvedAt) {
+        return s.propReopen.run(id, by, resolvedAt).changes > 0;
       },
       async sweep(before) {
         return s.propSweep.run(before).changes;

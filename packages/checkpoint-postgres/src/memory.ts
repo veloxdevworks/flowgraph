@@ -789,6 +789,14 @@ export async function createPostgresMemoryReview(
         );
         return r.rows[0] ? proposal(r.rows[0]) : undefined;
       },
+      async reopen(id, by, resolvedAt) {
+        const r = await pool.query(
+          `UPDATE ${s}.fg_memory_proposals SET status = 'pending', resolved_by = NULL, resolved_at = NULL
+            WHERE id = $1 AND status = 'approved' AND resolved_by = $2 AND resolved_at = $3`,
+          [id, by, resolvedAt],
+        );
+        return (r.rowCount ?? 0) > 0;
+      },
       async sweep(before) {
         return (await pool.query(`DELETE FROM ${s}.fg_memory_proposals WHERE status <> 'pending' AND resolved_at < $1`, [before])).rowCount ?? 0;
       },

@@ -767,5 +767,22 @@ export function describeMemoryReviewConformance(name: string, open: () => Promis
       expect(await review.proposals.sweep(Date.now() + 60_000)).toBe(2);
       expect((await review.proposals.list({ org: "acme" })).map((p) => p.id)).toEqual([three.id]);
     }));
+
+    it("reopen puts back only the matching approval, so a failed apply can be retried", withReview(async ({ backend, review }) => {
+      const memory = createScopedMemory(backend, binding, defaultMemoryPolicy(), { threadId: "t", taskId: "task", nodeId: "n", runId: "run-1", review });
+      const p = await memory.propose!("org", "put", "style", "plain");
+      const claimed = await review.proposals.resolve(p.id, "approved", "lead@acme", 1000);
+      expect(claimed?.status).toBe("approved");
+      if (!review.proposals.reopen) return;
+      expect(await review.proposals.reopen(p.id, "someone@acme", 1000)).toBe(false);
+      expect(await review.proposals.reopen(p.id, "lead@acme", 999)).toBe(false);
+      expect(await review.proposals.reopen(p.id, "lead@acme", 1000)).toBe(true);
+      const back = await review.proposals.get(p.id);
+      expect(back?.status).toBe("pending");
+      expect(back?.resolvedBy).toBeUndefined();
+      expect(await review.proposals.reopen(p.id, "lead@acme", 1000)).toBe(false);
+      expect((await rejectMemoryProposal(review.proposals, p.id, "lead@acme")).status).toBe("rejected");
+      expect(await review.proposals.reopen(p.id, "lead@acme", 1000)).toBe(false);
+    }));
   });
 }

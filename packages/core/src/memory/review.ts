@@ -77,6 +77,13 @@ export interface MemoryProposalStore {
   list(q: { org: string; status?: MemoryProposalStatus | undefined; limit?: number | undefined }): Promise<MemoryProposal[]>;
   /** Mark a pending proposal resolved; undefined when it is missing or no longer pending. */
   resolve(id: string, status: Exclude<MemoryProposalStatus, "pending">, by: string, now: number): Promise<MemoryProposal | undefined>;
+  /**
+   * Put an approval back to pending when applying it failed, so it can be
+   * retried. Only an approval by `by` at `resolvedAt` is reopened; returns
+   * false when it no longer matches. Optional: without it a failed approval
+   * stays approved and the error says so.
+   */
+  reopen?(id: string, by: string, resolvedAt: number): Promise<boolean>;
   /** Drop resolved proposals resolved before `before`; returns how many. */
   sweep(before: number): Promise<number>;
 }
@@ -138,6 +145,14 @@ export function createInMemoryReviewStore(): { journal: MemoryUndoJournal; propo
         if (!p || p.status !== "pending") return undefined;
         Object.assign(p, { status, resolvedBy: by, resolvedAt: now });
         return clone(p);
+      },
+      async reopen(id, by, resolvedAt) {
+        const p = props.get(id);
+        if (!p || p.status !== "approved" || p.resolvedBy !== by || p.resolvedAt !== resolvedAt) return false;
+        p.status = "pending";
+        delete p.resolvedBy;
+        delete p.resolvedAt;
+        return true;
       },
       async sweep(before) {
         let n = 0;
@@ -207,7 +222,14 @@ export async function undoMemoryWrite(
   }
 }
 
-/** Apply a pending proposal to its scope and mark it approved. */
+/**
+ * Approve a pending proposal and apply it to its scope.
+ *
+ * The proposal is claimed (marked approved) before anything is written, so a
+ * rejection that races the approval either wins before the claim, and nothing
+ * is written, or fails because the proposal is no longer pending. If the write
+ * then fails, the claim is undone (`reopen`) so approving again is safe.
+ */
 export async function approveMemoryProposal(
   backend: MemoryBackend,
   store: MemoryProposalStore,
@@ -218,19 +240,27 @@ export async function approveMemoryProposal(
   const p = await store.get(id);
   if (!p || p.status !== "pending") throw new MemoryError("MEMORY_PROPOSAL_NOT_FOUND", `no pending proposal ${JSON.stringify(id)}`);
   const now = opts.now ?? Date.now();
-  await backend.write({
-    kind: p.kind,
-    tuple: p.tuple,
-    key: p.key,
-    ...(p.kind === "put" ? { value: p.value, attrs: p.attrs } : {}),
-    limits: opts.limits ?? MEMORY_DEFAULT_LIMITS,
-    writtenBy: by,
-    writtenByRun: p.runId,
-    now,
-  });
-  const done = await store.resolve(id, "approved", by, now);
-  if (!done) throw new MemoryError("MEMORY_PROPOSAL_NOT_FOUND", `proposal ${JSON.stringify(id)} was resolved by someone else`);
-  return done;
+  const claimed = await store.resolve(id, "approved", by, now);
+  if (!claimed) throw new MemoryError("MEMORY_PROPOSAL_NOT_FOUND", `proposal ${JSON.stringify(id)} was resolved by someone else`);
+  try {
+    await backend.write({
+      kind: claimed.kind,
+      tuple: claimed.tuple,
+      key: claimed.key,
+      ...(claimed.kind === "put" ? { value: claimed.value, attrs: claimed.attrs } : {}),
+      limits: opts.limits ?? MEMORY_DEFAULT_LIMITS,
+      writtenBy: by,
+      writtenByRun: claimed.runId,
+      now,
+    });
+  } catch (err) {
+    const reopened = store.reopen ? await store.reopen(id, by, now).catch(() => false) : false;
+    if (!reopened && err instanceof Error) {
+      err.message = `${err.message} (proposal ${JSON.stringify(id)} is marked approved but was not applied)`;
+    }
+    throw err;
+  }
+  return claimed;
 }
 
 /** Mark a pending proposal rejected; nothing is written. */

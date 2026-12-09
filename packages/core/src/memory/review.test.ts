@@ -97,6 +97,43 @@ describe("org proposals", () => {
     expect(await review.proposals.list({ org: "acme", status: "pending" })).toEqual([]);
   });
 
+  it("a rejection racing an approval's write can't leave the value live", async () => {
+    const { backend, review, memory } = setup();
+    const a = await memory.propose!("org", "put", "style", "Use British spelling");
+    let rejection: Promise<unknown> | undefined;
+    const racing: typeof backend = Object.assign(Object.create(backend) as typeof backend, {
+      write: async (op: Parameters<typeof backend.write>[0]) => {
+        // The reviewer clicks Reject while the approval is writing.
+        rejection = rejectMemoryProposal(review.proposals, a.id, "other@acme").catch((e: unknown) => e);
+        await rejection;
+        return backend.write(op);
+      },
+    });
+    const approved = await approveMemoryProposal(racing, review.proposals, a.id, "reviewer@acme");
+    expect(approved.status).toBe("approved");
+    expect(await rejection).toMatchObject({ code: "MEMORY_PROPOSAL_NOT_FOUND" });
+    expect((await review.proposals.get(a.id))?.status).toBe("approved");
+    expect((await backend.get(tupleForScope(binding, "org"), "style"))?.value).toBe("Use British spelling");
+  });
+
+  it("a rejection that wins first means the approval writes nothing", async () => {
+    const { backend, review, memory } = setup();
+    const a = await memory.propose!("org", "put", "style", "Use British spelling");
+    await rejectMemoryProposal(review.proposals, a.id, "other@acme");
+    await expect(approveMemoryProposal(backend, review.proposals, a.id, "reviewer@acme")).rejects.toMatchObject({ code: "MEMORY_PROPOSAL_NOT_FOUND" });
+    expect(await backend.get(tupleForScope(binding, "org"), "style")).toBeNull();
+  });
+
+  it("a failed write puts the proposal back to pending so it can be approved again", async () => {
+    const { backend, review, memory } = setup();
+    const a = await memory.propose!("org", "put", "style", "Use British spelling");
+    const failing: typeof backend = Object.assign(Object.create(backend) as typeof backend, { write: async () => { throw new Error("disk full"); } });
+    await expect(approveMemoryProposal(failing, review.proposals, a.id, "reviewer@acme")).rejects.toThrow("disk full");
+    expect((await review.proposals.get(a.id))?.status).toBe("pending");
+    await approveMemoryProposal(backend, review.proposals, a.id, "reviewer@acme");
+    expect((await backend.get(tupleForScope(binding, "org"), "style"))?.value).toBe("Use British spelling");
+  });
+
   it("refuses to queue a credential", async () => {
     const { memory } = setup();
     await expect(memory.propose!("org", "put", "k", "ghp_" + "a".repeat(36))).rejects.toMatchObject({ code: "MEMORY_SECRET_DETECTED" });
