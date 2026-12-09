@@ -15,7 +15,7 @@ metadata: { ... }           # name, labels, description
 triggers: [ ... ]           # optional — host-interpreted auto-start conditions
 imports: [ ... ]            # optional — reusable subgraphs/skills/node packages
 config: { ... }             # optional — graph-level config/defaults
-secrets: [ ... ]            # optional — host environment variables the graph may read
+secrets: [ ... ]            # optional — host secrets the graph may read (names, optional metadata)
 sandboxes: { ... }          # optional — named sandbox profiles nodes refer to with sandbox: <name>
 state: { ... }              # optional — channel (state) definitions
 inputs: [ ... ]             # optional — typed run parameters with defaults (collected before start)
@@ -420,6 +420,18 @@ nodes:
 ```
 
 - Each entry is an environment variable name (letters, digits and `_`, not starting with a digit). A name listed twice is an error.
+- An entry can also carry metadata for the host. A bare name and the object form mix freely; values never go in the graph.
+
+  ```yaml
+  secrets:
+    - GITHUB_TOKEN
+    - name: TEAMS_WEBHOOK_URL
+      description: Incoming webhook for the planning channel
+      required: true          # default; false lets a run start without a value
+      org: TEAMS_PLANNING     # org secret this maps to by default (defaults to the same name)
+  ```
+
+- Hosts resolve values in layers, narrowest first: a per-run override, a value stored for this graph, the user's value (for example in the system keychain), the org's value (a reference into the org's secret store), then the process environment. The first layer with a value wins. `resolveSecretLayers` / `checkSecretLayers` in `@flowgraph/core` report for each declared secret (including those of inline and file subgraphs, via `collectSecretDeclarations`) whether it resolves and from which scope, without the value, so a host can fail before the run starts. A host runs the graph inside `withEnvironment(resolution.values, …)`: the values reach `{{ secret.X }}`, `${X}` and provider keys the same way as environment variables, and are redacted the same way. See [§7b](#7b-org-secrets-file).
 - `{{ secret.NAME }}` reads only a declared name. `flowgraph validate` and `compileGraph` report `SECRET_UNDECLARED` for any literal `secret.NAME` / `secret["NAME"]` in a node or an `mcpServers` entry that the list does not name. A computed name (`secret[state.key]`) is checked when it is read, and the node fails with the same message. A declared name the host has not set renders as an empty string.
 - A provider `apiKeyEnv` must be declared. A provider with a `baseUrl` but no `apiKeyEnv` would send the vendor's default key (for example `OPENAI_API_KEY`) to that endpoint, so that default key must be declared too. A provider without `apiKeyEnv` or `baseUrl` reads its vendor's default key as before, without a declaration.
 - A `command` skill's `env.vars` entry marked `secret: true` reaches the skill's process only when the graph declares it; a required one that is not declared fails the skill, an `optional: true` one is left out.
@@ -428,6 +440,30 @@ nodes:
 - `http`, `webhook`, `demo`, `service`, `shell`, `script`, skills and `mcpServers` all read `{{ secret.X }}` through the same declared list. A `demo` capture that reads an undeclared name fails the node rather than reporting `not_captured`.
 - Declaring a name does not pass it to child processes. `shell`, `script`, `service` and command skills start from a small default allowlist (`PATH`, `HOME`, temp and locale variables); pass a secret explicitly, for example `env: { TOKEN: "{{ secret.GITHUB_TOKEN }}" }`.
 - `secrets:` controls what templates and provider settings read; it is **not** an isolation boundary for `shell`, `script`, skill or `service` nodes. A shell `with.inheritEnv` entry, a skill's non-secret `env.vars`, and anything those processes read from their parent environment or the file system can still carry a host value that is not declared. Run graphs you do not trust under a node policy that blocks those node types.
+
+## 7b. Org secrets file
+
+An admin can map org secret names to references in a store the org already runs, so values are rotated in one place and users can run graphs without reading them. The file is JSON, read from `FLOWGRAPH_ORG_SECRETS` if set, otherwise from a machine-wide path that only an admin can write: `/Library/Application Support/Flowgraph/org-secrets.json` (macOS), `%ProgramData%\Flowgraph\org-secrets.json` (Windows) or `/etc/flowgraph/org-secrets.json` (Linux).
+
+```json
+{
+  "version": 1,
+  "name": "Acme",
+  "secrets": {
+    "TEAMS_PLANNING": { "ref": "op://Engineering/teams-planning/webhook", "description": "Planning channel webhook" },
+    "JIRA_TOKEN": { "ref": "vault://secret/flowgraph/jira#token" },
+    "CI_TOKEN": "env:ACME_CI_TOKEN"
+  }
+}
+```
+
+| Ref | Store | Needs on the machine that runs the graph |
+|---|---|---|
+| `op://vault/item/field` | 1Password | the `op` CLI, signed in |
+| `vault://mount/path#key` | HashiCorp Vault KV v2 | `VAULT_ADDR`, and `VAULT_TOKEN` or `~/.vault-token` (`VAULT_NAMESPACE` optional) |
+| `env:NAME` | an environment variable set by device management | the variable |
+
+The value is read when a run starts and passed only to that run. Another store is added by passing an `OrgSecretBackend` (`{ scheme, label, resolve(ref) }`) to `orgSecretLayer`. A declared secret uses the org entry its `org:` names, or the entry with its own name.
 
 ## 8. Input / output mapping
 

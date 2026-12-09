@@ -85,6 +85,7 @@ export {
   CursorRuntimeSchema,
   CliVendorSchema,
   CliProviderConfigSchema,
+  CliFallbackSchema,
   DeepAgentsProviderConfigSchema,
   PluginProviderConfigSchema,
   CoreProviderConfigSchema,
@@ -92,6 +93,10 @@ export {
   ProvidersSchema,
   RuntimeSchema,
   SecretsSchema,
+  SecretDeclarationSchema,
+  SecretDeclarationObjectSchema,
+  secretDeclarations,
+  declaredSecretNames,
   SECRET_NAME_PATTERN,
   CheckpointRetentionSchema,
   RetrySchema,
@@ -121,6 +126,8 @@ export {
 export type { HookEventName } from "./hooks.js";
 
 export type {
+  SecretDeclaration,
+  SecretDeclarationEntry,
   RunsOn,
   SandboxProfile,
   McpConnectorRef,

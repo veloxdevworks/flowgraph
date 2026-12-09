@@ -7,6 +7,7 @@ import { GraphSpecSchema } from "@flowgraph/spec";
 import { compileGraph } from "./compiler.js";
 import { registerTool } from "./providers/registry.js";
 import type { ProviderAdapter } from "./providers/types.js";
+import { createCliProvider } from "./providers/cli.js";
 import { validateSpec } from "./loader.js";
 import {
   assertSandboxShellLine,
@@ -364,6 +365,23 @@ describe("PR review regressions", () => {
     const r = await compiled.run({ input: {} });
     expect(r.status).toBe("error");
     expect(JSON.stringify(r)).toContain("SANDBOX_UNSUPPORTED");
+  });
+
+  it("run a best-effort (CLI) provider's node without the sandbox, and refuse it when strict", async () => {
+    const execFileFn = async () => ({ stdout: "done", stderr: "" });
+    const loose = createCliProvider({ name: "cli", vendor: "claude", detectFn: async () => true, execFileFn: execFileFn as never });
+    const spec = graph([{ id: "coder", type: "agent", provider: "cli", sandbox: { read: ["."] }, with: { prompt: "go", thinking: { effort: "high", budgetTokens: 2000 }, output: { to: "out" } } }]);
+    const compiled = await compileGraph(spec, { cwd: ws, providers: [loose] });
+    expect(compiled.diagnostics.map((d) => [d.code, d.severity])).toEqual(expect.arrayContaining([
+      ["SANDBOX_NOT_ENFORCED", "warning"],
+      ["PROVIDER_SETTING_IGNORED", "warning"],
+    ]));
+    const r = await compiled.run({ input: {} });
+    expect(r.status).toBe("completed");
+    expect((r.state as { out?: unknown }).out).toBe("done");
+
+    const strict = createCliProvider({ name: "cli", vendor: "claude", strict: true, detectFn: async () => true, execFileFn: execFileFn as never });
+    await expect(compileGraph(spec, { cwd: ws, providers: [strict] })).rejects.toThrow(/cannot check/);
   });
 });
 

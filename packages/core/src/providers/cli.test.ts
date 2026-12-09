@@ -9,7 +9,11 @@ import {
   apiKeyEnvForProviderKind,
   hasApiKey,
   defaultBinaryFor,
+  cliProviderCapabilities,
+  cliFallbackOptions,
 } from "./cli.js";
+import { readFile } from "node:fs/promises";
+import { withLaunchConfigs } from "../mcp/types.js";
 import type { ProviderRunContext } from "./types.js";
 
 function fakeCtx(partial: Partial<ProviderRunContext> = {}): ProviderRunContext {
@@ -241,5 +245,96 @@ describe("createCliProvider", () => {
       ["exec", "--skip-git-repo-check", "build it", "-m", "gpt-5"],
       expect.any(Object),
     );
+  });
+
+  it("passes effort, builtin tools and MCP servers to the claude CLI", async () => {
+    let mcpConfig: unknown;
+    const execFileFn = vi.fn(async (_bin: string, args: string[]) => {
+      const at = args.indexOf("--mcp-config");
+      mcpConfig = JSON.parse(await readFile(args[at + 1]!, "utf8"));
+      return { stdout: "ok", stderr: "" };
+    });
+    const provider = createCliProvider({ name: "c", vendor: "claude", detectFn: async () => true, execFileFn: execFileFn as never });
+    const warn = vi.fn();
+    const ctx = fakeCtx({
+      node: {
+        workspace: "/tmp/ws",
+        logger: { debug: vi.fn(), info: vi.fn(), warn, error: vi.fn() },
+        mcp: {
+          launchConfig: (server: string) =>
+            server === "atlassian" ? { type: "http", url: "https://mcp.example/sse", headers: { Authorization: "Bearer t" } } : undefined,
+        },
+      } as never,
+    });
+    await provider.run(
+      {
+        prompt: "go",
+        permission: "auto",
+        thinking: { effort: "high" },
+        tools: [
+          { name: "Read", kind: "builtin", ref: "Read" },
+          { name: "Bash", kind: "function", ref: "fs.exec" },
+          { name: "atlassian:search", kind: "mcp", ref: "atlassian/search" },
+          { name: "browser:open", kind: "mcp", ref: "browser/open" },
+          { name: "lookup", kind: "function", ref: "lookup" },
+        ],
+      },
+      ctx,
+    );
+    const args = (execFileFn.mock.calls[0] as unknown[])[1] as string[];
+    expect(args).toEqual(expect.arrayContaining(["--effort", "high", "--strict-mcp-config"]));
+    expect(args[args.indexOf("--allowedTools") + 1]).toBe("Read,Bash,mcp__atlassian__search");
+    expect(mcpConfig).toEqual({ mcpServers: { atlassian: { type: "http", url: "https://mcp.example/sse", headers: { Authorization: "Bearer t" } } } });
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("browser:open, lookup"));
+  });
+
+  it("passes effort to codex and grok, and not to cursor", async () => {
+    for (const [vendor, expected] of [
+      ["codex", ["-c", 'model_reasoning_effort="xhigh"']],
+      ["grok", ["--effort", "max"]],
+    ] as const) {
+      const execFileFn = vi.fn(async () => ({ stdout: "ok", stderr: "" }));
+      const provider = createCliProvider({ name: vendor, vendor, detectFn: async () => true, execFileFn: execFileFn as never });
+      await provider.run({ prompt: "p", tools: [], permission: "auto", thinking: { effort: "max" } }, fakeCtx());
+      expect((execFileFn.mock.calls[0] as unknown[])[1]).toEqual(expect.arrayContaining([...expected]));
+    }
+    const execFileFn = vi.fn(async () => ({ stdout: "ok", stderr: "" }));
+    const cursor = createCliProvider({ name: "cu", vendor: "cursor", detectFn: async () => true, execFileFn: execFileFn as never });
+    await cursor.run({ prompt: "p", tools: [], permission: "auto", thinking: { effort: "high" } }, fakeCtx());
+    expect((execFileFn.mock.calls[0] as unknown[])[1]).toEqual(["-p", "--trust", "p"]);
+  });
+
+  it("takes a configurable timeout (0 = none) and extra env", async () => {
+    const execFileFn = vi.fn(async () => ({ stdout: "ok", stderr: "" }));
+    const provider = createCliProvider({ name: "g", vendor: "grok", timeoutMs: 0, env: { XAI_API_KEY: "xai-1" }, detectFn: async () => true, execFileFn: execFileFn as never });
+    await provider.run({ prompt: "p", tools: [], permission: "auto" }, fakeCtx());
+    expect(execFileFn).toHaveBeenCalledWith("grok", expect.any(Array), expect.objectContaining({ timeout: 0, env: expect.objectContaining({ XAI_API_KEY: "xai-1" }) }));
+    expect(() => createCliProvider({ name: "g", vendor: "grok", timeoutMs: -1 })).toThrow(/timeoutMs/);
+  });
+
+  it("declares best-effort CLI capabilities unless strict", () => {
+    const caps = createCliProvider({ name: "c", vendor: "claude" }).capabilities;
+    expect(caps).toMatchObject({ path: "cli", bestEffort: true, sandboxProfiles: false, imageInput: false, mcp: true, thinking: ["effort"] });
+    expect(createCliProvider({ name: "c", vendor: "claude", strict: true }).capabilities.bestEffort).toBe(false);
+    expect(cliProviderCapabilities("cursor")).toMatchObject({ mcp: false, thinking: [] });
+  });
+
+  it("reads CLI settings from kind: cli and from cliFallback", () => {
+    expect(cliFallbackOptions({ kind: "cli", vendor: "claude", strict: true, timeoutMs: 0, binary: "/bin/claude" })).toEqual({ strict: true, timeoutMs: 0, binary: "/bin/claude" });
+    expect(cliFallbackOptions({ kind: "claude", cliFallback: { timeoutMs: 900000 } })).toEqual({ timeoutMs: 900000 });
+    expect(cliFallbackOptions({ kind: "claude", binary: "/x/claude" })).toEqual({ binary: "/x/claude" });
+  });
+
+  it("withLaunchConfigs hands over stdio and header servers, not OAuth ones", async () => {
+    const hub = { listTools: async () => [{ name: "t" }], callTool: async () => 1, readResource: async () => 1, close: async () => undefined };
+    const wrapped = withLaunchConfigs(hub, {
+      fs: { transport: "stdio", command: "npx", args: ["srv"], env: { TOKEN: "x" } },
+      jira: { transport: "http", url: "https://x/mcp", headers: { Authorization: "Bearer y" } },
+      gh: { transport: "http", url: "https://gh/mcp", auth: { type: "oauth2" } },
+    });
+    expect(wrapped.launchConfig?.("fs")).toEqual({ type: "stdio", command: "npx", args: ["srv"], env: { TOKEN: "x" } });
+    expect(wrapped.launchConfig?.("jira")).toEqual({ type: "http", url: "https://x/mcp", headers: { Authorization: "Bearer y" } });
+    expect(wrapped.launchConfig?.("gh")).toBeUndefined();
+    expect(await wrapped.listTools("fs")).toEqual([{ name: "t" }]);
   });
 });

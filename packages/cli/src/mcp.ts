@@ -1,8 +1,8 @@
 import { renderDeep } from "@flowgraph/expr";
 import { stdin, stdout } from "node:process";
 import type { McpServerDefs } from "@flowgraph/mcp";
-import { isMcpConnectorRef, type GraphSpec } from "@flowgraph/spec";
-import { assertSecretDeclared, type CompileOptions, type McpHub } from "@flowgraph/core";
+import { declaredSecretNames, isMcpConnectorRef, type GraphSpec } from "@flowgraph/spec";
+import { assertSecretDeclared, withLaunchConfigs, type CompileOptions, type McpHub, type McpServerDefsForLaunch } from "@flowgraph/core";
 import { lazyOptionalImport } from "./optional-deps.js";
 
 const loadMcp = lazyOptionalImport<typeof import("@flowgraph/mcp")>(
@@ -11,7 +11,7 @@ const loadMcp = lazyOptionalImport<typeof import("@flowgraph/mcp")>(
 );
 
 function buildRenderScope(spec: GraphSpec): Record<string, unknown> {
-  const declared = new Set(spec.secrets ?? []);
+  const declared = new Set(declaredSecretNames(spec.secrets));
   const check = (prop: string) => assertSecretDeclared(declared, prop, "mcpServers");
   // Expressions read own properties only; every declared name resolves (unset -> "").
   const secret = new Proxy({} as Record<string, string>, {
@@ -156,7 +156,8 @@ export async function mcpHubOption(
   };
   if (extra.interactiveOAuth !== undefined) hubOpts.interactiveOAuth = extra.interactiveOAuth;
   if (extra.onOAuthRedirect) hubOpts.onOAuthRedirect = extra.onOAuthRedirect;
-  return { mcp: mcp.createMcpHub(defs, hubOpts) };
+  // A `kind: cli` provider hands these servers to the agent CLI (claude --mcp-config).
+  return { mcp: withLaunchConfigs(mcp.createMcpHub(defs, hubOpts), defs as McpServerDefsForLaunch) };
 }
 
 /** Close an MCP hub if present (safe no-op). */

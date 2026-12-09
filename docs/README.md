@@ -30,6 +30,7 @@ We are **not** building a new graph engine. LangGraph is the engine. flowgraph i
 | 15 | [MCP operations](./15-mcp-operations.md) | OAuth, CI patterns, provider env vars |
 | 16 | [Agent Definitions](./16-agents.md) | Reusable `AGENT.md` system prompts for agent nodes |
 | 17 | [Agent Context Budgets](./17-context.md) | `with.context`: bounded prompts, history channels, summaries |
+| 18 | [Migrating graphs](./18-migrating.md) | Breaking format changes and how `flowgraph migrate` moves a graph across them |
 | — | [Implementation status](./IMPLEMENTATION_STATUS.md) | Shipped vs planned feature matrix |
 | — | [ADRs](./adr/) | Architecture Decision Records capturing locked-in choices |
 | — | [Examples](../examples/README.md) | Runnable example index |

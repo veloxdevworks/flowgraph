@@ -265,7 +265,7 @@ describe("subgraph entry", () => {
       expect(d?.path).toBe("nodes.embed.with.entry");
     });
 
-    it("runs a file child from its entry, and fails the node before the child starts when the entry is not declared", async () => {
+    it("runs a file child from its entry, and compileGraph refuses an entry the child file does not declare", async () => {
       const ok = await writeFiles(["review"], "review");
       const loaded = await loadGraph(ok);
       expect(loaded.diagnostics.filter((d) => d.severity === "error")).toEqual([]);
@@ -275,10 +275,21 @@ describe("subgraph entry", () => {
       for (const key of Object.keys(runs)) delete runs[key];
       const bad = await writeFiles(["review"], "intake");
       const badSpec = (await loadGraph(bad)).spec!;
-      const failed = await (await compileGraph(badSpec, { cwd: path.dirname(bad) })).run({ input: {} });
-      expect(failed.status).toBe("error");
-      expect(JSON.stringify(failed)).toContain("SUBGRAPH_ENTRY_INVALID");
+      await expect(compileGraph(badSpec, { cwd: path.dirname(bad) })).rejects.toThrow(
+        /SUBGRAPH_ENTRY_INVALID at nodes\.embed\.with\.entry: Node "embed": entry "intake"/,
+      );
       expect(runs).toEqual({});
+    });
+
+    it("compileGraph refuses an undeclared entry on a mapped file subgraph", async () => {
+      const dir = path.dirname(await writeFiles(["review"], "review"));
+      const parent = {
+        ...parentOf(undefined, {}),
+        state: { channels: { log: { type: "array", default: [] }, items: { type: "array", default: [1] } } },
+        nodes: [{ id: "each", type: "map", with: { over: "{{ state.items }}", node: { type: "subgraph", uses: "./child.graph.yaml", with: { entry: "draft" } } } }],
+        edges: [{ from: "START", to: "each" }, { from: "each", to: "END" }],
+      } as unknown as GraphSpec;
+      await expect(compileGraph(parent, { cwd: dir })).rejects.toThrow(/nodes\.each\.with\.node\.with\.entry/);
     });
   });
 });
