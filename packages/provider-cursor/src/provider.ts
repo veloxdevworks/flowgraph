@@ -12,7 +12,8 @@ import type {
   TokenUsage,
   ToolSpec,
 } from "@flowgraph/core";
-import { agentOutputProblem, DEFAULT_IMAGE_TOKENS, effectiveModel, loadImageAttachments } from "@flowgraph/core";
+import type { AgentSpanRecorder, AgentSpanUsage } from "@flowgraph/core";
+import { agentOutputProblem, agentSpans, DEFAULT_IMAGE_TOKENS, effectiveModel, loadImageAttachments } from "@flowgraph/core";
 
 export type CursorRuntime = "local" | "cloud";
 
@@ -201,10 +202,46 @@ interface CursorStreamState {
   finished: Set<string>;
   /** Sum of this run's `usage` messages, if any arrived. */
   usage: CursorTokenUsage | undefined;
+  /** Agent spans for this call, and the turn span this run's messages hang under. */
+  spans?: AgentSpanRecorder | undefined;
+  turnSpan?: string | undefined;
+  /** Open tool spans by call id, and the args each call was first seen with. */
+  toolSpans: Map<string, string>;
+  toolArgs: Map<string, unknown>;
+  /** Cursor's agent and run ids, from the messages. */
+  agentId?: string | undefined;
+  runId?: string | undefined;
 }
 
-function newStreamState(): CursorStreamState {
-  return { text: "", called: new Set(), finished: new Set(), usage: undefined };
+function newStreamState(spans?: AgentSpanRecorder, turnSpan?: string): CursorStreamState {
+  return { text: "", called: new Set(), finished: new Set(), usage: undefined, spans, turnSpan, toolSpans: new Map(), toolArgs: new Map() };
+}
+
+/** Span usage from the SDK's token counts. */
+export function cursorSpanUsage(u: CursorTokenUsage | undefined): AgentSpanUsage | undefined {
+  if (!u) return undefined;
+  return {
+    inputTokens: u.inputTokens,
+    outputTokens: u.outputTokens,
+    totalTokens: u.totalTokens,
+    ...(u.cacheReadTokens !== undefined ? { cacheReadTokens: u.cacheReadTokens } : {}),
+    ...(u.cacheWriteTokens !== undefined ? { cacheWriteTokens: u.cacheWriteTokens } : {}),
+    ...(u.reasoningTokens !== undefined ? { reasoningTokens: u.reasoningTokens } : {}),
+  };
+}
+
+/** Open a tool span for a call the first time the stream mentions it. */
+function openToolSpan(state: CursorStreamState, id: string | undefined, name: string, args: unknown, custom: boolean): void {
+  if (!state.spans || !id || state.toolSpans.has(id)) return;
+  const spanId = state.spans.start("tool", `tool ${name}`, state.turnSpan, {
+    attrs: {
+      "gen_ai.tool.name": name,
+      "gen_ai.tool.call.id": id,
+      ...(custom ? { "flowgraph.tool.custom": true } : {}),
+    },
+  });
+  state.toolSpans.set(id, spanId);
+  if (args !== undefined) state.toolArgs.set(id, args);
 }
 
 function validUsage(u: unknown): CursorTokenUsage | undefined {
@@ -264,6 +301,9 @@ export function handleCursorMessage(
   if (!isRecord(event)) return;
   const { ctx, steps, customNames } = io;
   const type = event["type"];
+  if (typeof event["agent_id"] === "string") state.agentId = event["agent_id"];
+  if (typeof event["run_id"] === "string") state.runId = event["run_id"];
+  const spans = state.spans;
   switch (type) {
     case "assistant": {
       ctx.emit("step", event);
@@ -279,6 +319,7 @@ export function handleCursorMessage(
           const name = typeof block["name"] === "string" ? block["name"] : "tool";
           if (id && state.called.has(id)) continue;
           if (id) state.called.add(id);
+          openToolSpan(state, id, name, block["input"], isCustomTool(name, customNames));
           if (isCustomTool(name, customNames)) continue;
           steps.push({ type: "tool_call", tool: name, args: block["input"] });
           ctx.emit("tool.call", { tool: name, args: block["input"], callId: id });
@@ -292,6 +333,7 @@ export function handleCursorMessage(
       const status = event["status"];
       const truncated = isRecord(event["truncated"]) ? event["truncated"] : undefined;
       const custom = isCustomTool(name, customNames);
+      openToolSpan(state, id, name, event["args"], custom);
       if (id === undefined || !state.called.has(id)) {
         if (id) state.called.add(id);
         if (!custom) {
@@ -307,8 +349,26 @@ export function handleCursorMessage(
       if (status === "completed" || status === "error") {
         if (id && state.finished.has(id)) return;
         if (id) state.finished.add(id);
-        if (custom) return;
         const isError = status === "error";
+        const toolSpan = id ? state.toolSpans.get(id) : undefined;
+        if (spans && toolSpan) {
+          const sdkCut = [
+            ...(truncated?.["args"] ? ["args"] : []),
+            ...(truncated?.["result"] ? ["result"] : []),
+          ];
+          const args = event["args"] !== undefined ? event["args"] : state.toolArgs.get(id!);
+          spans.end(toolSpan, {
+            status: isError ? "error" : "ok",
+            ...(isError ? { error: typeof event["result"] === "string" ? event["result"] : "tool error" } : {}),
+            content: {
+              ...(args !== undefined ? { args } : {}),
+              ...(event["result"] !== undefined ? { result: event["result"] } : {}),
+              ...(sdkCut.length ? { truncated: sdkCut } : {}),
+            },
+          });
+          state.toolSpans.delete(id!);
+        }
+        if (custom) return;
         steps.push({ type: "tool_result", tool: name, result: event["result"] });
         ctx.emit("tool.result", {
           tool: name,
@@ -325,6 +385,16 @@ export function handleCursorMessage(
       const durationMs = typeof event["thinking_duration_ms"] === "number" ? event["thinking_duration_ms"] : undefined;
       steps.push({ type: "thought", text });
       ctx.emit("step", { type: "thinking", text, ...(durationMs !== undefined ? { durationMs } : {}) });
+      if (spans) {
+        // The message arrives when thinking ends; its duration places the start.
+        const now = Date.now();
+        spans.point("thinking", "thinking", state.turnSpan, {
+          ...(durationMs !== undefined
+            ? { startTime: new Date(now - durationMs).toISOString(), endTime: new Date(now).toISOString(), durationMs }
+            : {}),
+          content: { text },
+        });
+      }
       return;
     }
     case "usage": {
@@ -338,6 +408,26 @@ export function handleCursorMessage(
       const { agent_id: _a, run_id: _r, ...rest } = event;
       void _a; void _r;
       ctx.emit("step", rest);
+      if (spans) {
+        const status = typeof event["status"] === "string" ? event["status"] : undefined;
+        if (type === "status") {
+          if (status) spans.annotate(spans.rootId, { "cursor.status": status });
+        } else if (type === "summary") {
+          // Context compaction. Only its end is worth a marker.
+          if (status !== "running") {
+            spans.point("compaction", "compaction", state.turnSpan, {
+              status: status === "error" ? "error" : "ok",
+              attrs: { ...(event["fallback"] === true ? { "cursor.summary.fallback": true } : {}) },
+            });
+          }
+        } else {
+          const text = typeof event["text"] === "string" ? event["text"] : undefined;
+          spans.point("marker", `task${status ? ` ${status}` : ""}`, state.turnSpan, {
+            attrs: { "flowgraph.marker": "task", ...(status ? { "cursor.task.status": status } : {}) },
+            ...(text ? { content: { text } } : {}),
+          });
+        }
+      }
       return;
     }
     case "system":
@@ -347,7 +437,9 @@ export function handleCursorMessage(
       return;
     default: {
       // A message type newer than this adapter: keep it as a marker.
-      ctx.emit("step", { type: typeof type === "string" ? type : "unknown", cursor: event });
+      const label = typeof type === "string" ? type : "unknown";
+      ctx.emit("step", { type: label, cursor: event });
+      spans?.point("marker", label, state.turnSpan, { attrs: { "flowgraph.marker": label } });
     }
   }
 }
@@ -535,6 +627,9 @@ export function createCursorProvider(options: CursorProviderOptions = {}): Provi
 
       const usage: TokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
       const customNames = new Set(Object.keys(customTools));
+      const spans = agentSpans(ctx, { provider: name, model, attrs: { "flowgraph.runtime": runtime } });
+      let turnIndex = 0;
+      let cursorIds: { agentId?: string | undefined; runId?: string | undefined } = {};
 
       /** One Cursor run on this agent: stream its messages, return the final text and the turn's usage. */
       const runTurn = async (
@@ -542,25 +637,55 @@ export function createCursorProvider(options: CursorProviderOptions = {}): Provi
         message: string | CursorUserMessage,
       ): Promise<{ text: string; usage: CursorTokenUsage | undefined }> => {
         ctx.signal?.throwIfAborted();
-        const run = await agent.send(message, send);
+        const index = turnIndex++;
+        const turnSpan = spans.start("turn", `turn ${index + 1}`, undefined, {
+          attrs: { "flowgraph.turn.index": index, ...(index > 0 ? { "flowgraph.turn.purpose": "output.repair" } : {}) },
+        });
+        const state = newStreamState(spans, turnSpan);
+        let turnUsage: CursorTokenUsage | undefined;
+        let turnError: string | undefined;
+        let run: CursorRunHandle;
+        try {
+          run = await agent.send(message, send);
+        } catch (err) {
+          spans.end(turnSpan, { status: "error", error: err instanceof Error ? err.message : String(err) });
+          throw err;
+        }
         const cancel = () => { void run.cancel?.(); };
         ctx.signal?.addEventListener("abort", cancel, { once: true });
-        const state = newStreamState();
         try {
           for await (const event of run.stream()) {
             handleCursorMessage(event, state, { ctx, steps, customNames });
           }
           const result = await run.wait();
           ctx.signal?.throwIfAborted();
+          // The run's cumulative usage wins; the per-turn stream messages are the fallback.
+          turnUsage = validUsage(result.usage) ?? state.usage;
           if (result.status === "error") {
             stopReason = "error";
-            throw new Error(`Cursor agent run failed (${result.id ?? "unknown"})`);
+            turnError = `Cursor agent run failed (${result.id ?? "unknown"})`;
+            throw new Error(turnError);
           }
-          // The run's cumulative usage wins; the per-turn stream messages are the fallback.
-          const turnUsage = validUsage(result.usage) ?? state.usage;
+          if (typeof result.durationMs === "number") spans.annotate(turnSpan, { "cursor.run.duration_ms": result.durationMs });
           return { text: result.result ? result.result : state.text, usage: turnUsage };
+        } catch (err) {
+          turnError ??= err instanceof Error ? err.message : String(err);
+          throw err;
         } finally {
           ctx.signal?.removeEventListener("abort", cancel);
+          cursorIds = { agentId: state.agentId ?? cursorIds.agentId, runId: state.runId ?? cursorIds.runId };
+          // Tools still running when the turn ended were cut off.
+          for (const toolSpan of state.toolSpans.values()) spans.end(toolSpan, { status: "incomplete" });
+          const spanUsage = cursorSpanUsage(turnUsage);
+          spans.end(turnSpan, {
+            status: turnError ? "error" : "ok",
+            ...(turnError ? { error: turnError } : {}),
+            ...(spanUsage ? { usage: spanUsage } : {}),
+            attrs: {
+              ...(state.runId ? { "cursor.run_id": state.runId } : {}),
+              ...(turnUsage ? {} : { "flowgraph.usage.estimated": true }),
+            },
+          });
         }
       };
 
@@ -588,7 +713,8 @@ export function createCursorProvider(options: CursorProviderOptions = {}): Provi
       };
 
       let output: unknown;
-      {
+      let callError: string | undefined;
+      try {
         await using agent = await agentFactory(agentOptions);
         // Images go inline as base64 (never a URL the Cursor backend would
         // fetch), read from the checksummed snapshots only at this call.
@@ -624,6 +750,22 @@ export function createCursorProvider(options: CursorProviderOptions = {}): Provi
         } else {
           output = { text: finalText };
         }
+      } catch (err) {
+        callError = err instanceof Error ? err.message : String(err);
+        throw err;
+      } finally {
+        spans.finish({
+          status: callError ? "error" : "ok",
+          ...(callError ? { error: callError } : {}),
+          usage: { inputTokens: usage.inputTokens!, outputTokens: usage.outputTokens!, totalTokens: usage.totalTokens! },
+          attrs: {
+            "gen_ai.usage.input_tokens": usage.inputTokens!,
+            "gen_ai.usage.output_tokens": usage.outputTokens!,
+            "flowgraph.turns": turnIndex,
+            ...(cursorIds.agentId ? { "cursor.agent_id": cursorIds.agentId } : {}),
+            ...(cursorIds.runId ? { "cursor.run_id": cursorIds.runId } : {}),
+          },
+        });
       }
 
       const agentResult = { output, steps, usage, stopReason };

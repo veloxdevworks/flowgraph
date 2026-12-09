@@ -1990,6 +1990,7 @@ async function assembleCompiledLangGraph(
         ...(remoteExec ? { remote: remoteExec } : {}),
         ...(spec.runtime?.worktrees?.root ? { worktreeRoot: spec.runtime.worktrees.root } : {}),
         ...(spec.runtime?.context ? { contextDefaults: spec.runtime.context } : {}),
+        ...(spec.runtime?.telemetry?.agentContent === false ? { agentSpanContent: false } : {}),
         sharedHistoryChannels: sharedHistory,
       } as Parameters<typeof factory.build>[0],
       nodeSpec as unknown as Record<string, unknown>,
@@ -3530,6 +3531,7 @@ function addCheckpointedMap(
     toolWiring: ctx.toolWiring,
     ...(spec.runtime?.worktrees?.root ? { worktreeRoot: spec.runtime.worktrees.root } : {}),
     ...(spec.runtime?.context ? { contextDefaults: spec.runtime.context } : {}),
+    ...(spec.runtime?.telemetry?.agentContent === false ? { agentSpanContent: false } : {}),
   };
   const nodeRetry = ((config.node as Record<string, unknown>)["retry"] ?? nodeSpec.retry ?? ctx.defaultRetry) as RetryConfigInput;
   const nodeTimeout = ((config.node as Record<string, unknown>)["timeout"] ?? nodeSpec.timeout ?? ctx.defaultTimeout) as string | undefined;

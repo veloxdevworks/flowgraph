@@ -529,6 +529,8 @@ runtime:
   timeoutDefault: 300s            # default for every node that omits timeout
   recursionLimit: 50            # max supersteps for graph-level loops (default: 1000; resume starts a new counter)
   concurrency: 4                # max parallel branches per superstep
+  telemetry:
+    agentContent: false         # keep agent spans' structure but not tool args/results or thinking text (default: kept)
   hooks:
     - on: agent:beforeToolCall
       where: { tool: fs_write }

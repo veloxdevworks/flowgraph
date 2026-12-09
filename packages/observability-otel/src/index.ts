@@ -81,7 +81,46 @@ interface RunSpanState {
   root: Span;
   rootCtx: Context;
   nodes: Map<string, NodeSpanState>;
+  /** Open agent spans (invoke_agent, turn, tool, ...) by flowgraph span id. */
+  agents: Map<string, { span: Span; ctx: Context }>;
+  /** Nodes whose provider reports agent spans: their tool calls are spans, not span events. */
+  spanNodes: Set<string>;
 }
+
+/**
+ * Where the sink publishes the W3C traceparent of each agent span it opens, so
+ * an adapter can hand its child process the real parent context (see
+ * `registeredTraceparent` in @flowgraph/core).
+ */
+const TRACEPARENTS = Symbol.for("flowgraph.agentSpan.traceparents");
+function traceparentRegistry(): Map<string, string> {
+  const g = globalThis as unknown as Record<symbol, Map<string, string> | undefined>;
+  return (g[TRACEPARENTS] ??= new Map());
+}
+
+interface AgentSpanEventData {
+  spanId?: string;
+  parentSpanId?: string;
+  callId?: string;
+  kind?: string;
+  name?: string;
+  attrs?: Record<string, unknown>;
+  startTime?: string;
+  endTime?: string;
+  status?: "ok" | "error" | "incomplete";
+  error?: string;
+  usage?: {
+    inputTokens?: number;
+    outputTokens?: number;
+    cacheReadTokens?: number;
+    cacheWriteTokens?: number;
+    totalTokens?: number;
+    costUSD?: number;
+  };
+  content?: { args?: unknown; result?: unknown; text?: string; truncated?: string[] };
+}
+
+const SPAN_KIND_ATTR = "flowgraph.agent.span.kind";
 
 /**
  * An EventSink that emits OpenTelemetry spans + metrics for a run.
@@ -130,13 +169,50 @@ export function otelSink(opts: OtelSinkOptions = {}): EventSink {
     return rs.root;
   };
 
+  const startAgentSpan = (rs: RunSpanState, ev: FlowgraphEventLike, d: AgentSpanEventData) => {
+    const parentCtx =
+      (d.parentSpanId ? rs.agents.get(d.parentSpanId)?.ctx : undefined) ??
+      (ev.scope.nodeId ? rs.nodes.get(ev.scope.nodeId)?.ctx : undefined) ??
+      rs.rootCtx;
+    const span = tracer.startSpan(
+      d.name ?? d.kind ?? "agent",
+      {
+        kind: d.kind === "llm" || d.kind === "invoke_agent" ? SpanKind.CLIENT : SpanKind.INTERNAL,
+        attributes: {
+          ...nodeAttrs(ev),
+          ...(d.kind ? { [SPAN_KIND_ATTR]: d.kind } : {}),
+          ...(d.callId ? { "flowgraph.call.id": d.callId } : {}),
+          "flowgraph.agent.span.id": d.spanId!,
+          ...flatAttrs(d.attrs),
+        },
+        startTime: new Date(d.startTime ?? ev.ts),
+      },
+      parentCtx,
+    );
+    rs.agents.set(d.spanId!, { span, ctx: trace.setSpan(parentCtx, span) });
+    if (ev.scope.nodeId) rs.spanNodes.add(ev.scope.nodeId);
+    const sc = span.spanContext();
+    if (trace.isSpanContextValid(sc)) {
+      traceparentRegistry().set(d.spanId!, `00-${sc.traceId}-${sc.spanId}-0${(sc.traceFlags & 1).toString(16)}`);
+    }
+  };
+
+  const closeAgentSpans = (rs: RunSpanState) => {
+    for (const [id, { span }] of [...rs.agents].reverse()) {
+      span.setAttribute("flowgraph.agent.span.status", "incomplete");
+      span.end();
+      traceparentRegistry().delete(id);
+    }
+    rs.agents.clear();
+  };
+
   return (ev) => {
     try {
       switch (ev.type) {
         case "run.start": {
           const root = tracer.startSpan(`run ${ev.graph}`, { kind: SpanKind.INTERNAL, attributes: baseAttrs(ev) });
           const rootCtx = trace.setSpan(otelContext.active(), root);
-          runs.set(ev.runId, { root, rootCtx, nodes: new Map() });
+          runs.set(ev.runId, { root, rootCtx, nodes: new Map(), agents: new Map(), spanNodes: new Set() });
           break;
         }
         case "node.start": {
@@ -196,8 +272,51 @@ export function otelSink(opts: OtelSinkOptions = {}): EventSink {
         }
         case "agent.tool.call":
         case "agent.tool.result":
+          // A provider that reports agent spans has its tool calls as child spans.
+          if (ev.scope.nodeId && runs.get(ev.runId)?.spanNodes.has(ev.scope.nodeId)) break;
+          activeNodeSpan(ev)?.addEvent(ev.type, toAttrs(ev.data));
+          break;
         case "agent.token": {
           activeNodeSpan(ev)?.addEvent(ev.type, toAttrs(ev.data));
+          break;
+        }
+        case "agent.span.start": {
+          const rs = runs.get(ev.runId);
+          const d = ev.data as AgentSpanEventData;
+          if (!rs || !d?.spanId) break;
+          startAgentSpan(rs, ev, d);
+          break;
+        }
+        case "agent.span.end": {
+          const rs = runs.get(ev.runId);
+          const d = ev.data as AgentSpanEventData;
+          if (!rs || !d?.spanId) break;
+          // A span reported only by its end (spans imported after the fact) starts here too.
+          if (!rs.agents.has(d.spanId)) startAgentSpan(rs, ev, d);
+          const open = rs.agents.get(d.spanId);
+          if (!open) break;
+          const { span } = open;
+          span.setAttributes(flatAttrs(d.attrs));
+          const u = d.usage;
+          if (u) {
+            if (u.inputTokens !== undefined) span.setAttribute(ATTR.genaiInTokens, u.inputTokens);
+            if (u.outputTokens !== undefined) span.setAttribute(ATTR.genaiOutTokens, u.outputTokens);
+            if (u.cacheReadTokens !== undefined) span.setAttribute("gen_ai.usage.cache_read_input_tokens", u.cacheReadTokens);
+            if (u.cacheWriteTokens !== undefined) span.setAttribute("gen_ai.usage.cache_creation_input_tokens", u.cacheWriteTokens);
+            if (u.costUSD !== undefined) span.setAttribute("flowgraph.cost_usd", u.costUSD);
+          }
+          if (d.content) {
+            for (const [k, v] of Object.entries(d.content)) {
+              if (v === undefined || k === "truncated") continue;
+              span.setAttribute(`flowgraph.content.${k}`, (typeof v === "string" ? v : JSON.stringify(v)).slice(0, 1024));
+            }
+          }
+          if (d.status === "error") span.setStatus({ code: SpanStatusCode.ERROR, ...(d.error ? { message: d.error } : {}) });
+          else if (d.status === "ok") span.setStatus({ code: SpanStatusCode.OK });
+          else if (d.status) span.setAttribute("flowgraph.agent.span.status", d.status);
+          span.end(d.endTime ? new Date(d.endTime) : new Date(ev.ts));
+          rs.agents.delete(d.spanId);
+          traceparentRegistry().delete(d.spanId);
           break;
         }
         case "agent.usage": {
@@ -233,7 +352,8 @@ export function otelSink(opts: OtelSinkOptions = {}): EventSink {
         case "run.end": {
           const rs = runs.get(ev.runId);
           if (rs) {
-            // close any dangling node spans
+            // close any dangling agent and node spans
+            closeAgentSpans(rs);
             for (const ns of rs.nodes.values()) ns.span.end();
             const dur = (ev.data as { durationMs?: number })?.durationMs;
             if (dur !== undefined) runDuration?.record(dur, baseAttrs(ev));
@@ -248,6 +368,7 @@ export function otelSink(opts: OtelSinkOptions = {}): EventSink {
           const rs = runs.get(ev.runId);
           if (rs) {
             const msg = (ev.data as { error?: string })?.error ?? "run error";
+            closeAgentSpans(rs);
             for (const ns of rs.nodes.values()) ns.span.end();
             rs.root.setStatus({ code: SpanStatusCode.ERROR, message: msg });
             rs.root.end();
@@ -260,6 +381,17 @@ export function otelSink(opts: OtelSinkOptions = {}): EventSink {
       // Observability must never break a run.
     }
   };
+}
+
+/** Agent span attributes: primitives kept, anything else as capped JSON. */
+function flatAttrs(attrs: Record<string, unknown> | undefined): Attributes {
+  const out: Attributes = {};
+  for (const [k, v] of Object.entries(attrs ?? {})) {
+    if (v == null) continue;
+    if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") out[k] = v;
+    else out[k] = JSON.stringify(v).slice(0, 1024);
+  }
+  return out;
 }
 
 /** Coerce arbitrary event data into flat OTel-safe attributes. */

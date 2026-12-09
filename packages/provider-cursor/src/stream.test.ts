@@ -149,4 +149,67 @@ describe("Cursor stream parsing", () => {
     );
     expect(events.filter((e) => e.type === "tool.call" || e.type === "tool.result")).toEqual([]);
   });
+
+  it("reports the call as spans: invoke_agent → turn → tools, thinking and markers", async () => {
+    const events: Array<{ type: string; data: unknown }> = [];
+    const provider = createCursorProvider({ apiKey: "k", runtime: "local", agentFactory: factory(localRun) });
+    await provider.run(req, fakeCtx(events));
+    const ends = events.filter((e) => e.type === "span.end").map((e) => e.data as Record<string, unknown>);
+    const root = ends.find((d) => d["kind"] === "invoke_agent")!;
+    const turn = ends.find((d) => d["kind"] === "turn")!;
+    expect(turn["parentSpanId"]).toBe(root["spanId"]);
+    expect(turn["usage"]).toMatchObject({ inputTokens: 1200, outputTokens: 80, cacheReadTokens: 900 });
+    expect(root["attrs"]).toMatchObject({ "flowgraph.runtime": "local", "cursor.agent_id": "agent-1", "cursor.run_id": "run-1", "cursor.status": "FINISHED" });
+
+    const read = ends.find((d) => d["name"] === "tool read_file")!;
+    expect(read["parentSpanId"]).toBe(turn["spanId"]);
+    expect(read["content"]).toEqual({ args: { path: "README.md" }, result: "# Hello" });
+    const shell = ends.find((d) => d["name"] === "tool shell")!;
+    expect(shell["status"]).toBe("error");
+    expect((shell["content"] as { truncated?: string[] }).truncated).toEqual(["result"]);
+
+    const thinking = ends.find((d) => d["kind"] === "thinking")!;
+    expect(thinking["durationMs"]).toBe(420);
+    expect(thinking["content"]).toEqual({ text: "Look at the README first." });
+    expect(ends.some((d) => d["kind"] === "compaction")).toBe(true);
+    expect(ends.some((d) => d["kind"] === "marker" && d["name"] === "task started")).toBe(true);
+    expect(events.filter((e) => e.type === "span.start")).toHaveLength(ends.length);
+  });
+
+  it("gives each schema repair its own turn span", async () => {
+    const events: Array<{ type: string; data: unknown }> = [];
+    let n = 0;
+    const provider = createCursorProvider({
+      apiKey: "k",
+      agentFactory: async () => ({
+        async send() {
+          n++;
+          return {
+            async *stream() {},
+            async wait() {
+              return { id: `run-${n}`, status: "finished", result: n === 1 ? "not json" : '{"ok":true}' };
+            },
+          };
+        },
+        async [Symbol.asyncDispose]() {},
+      }),
+    });
+    await provider.run({ ...req, schema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] } }, fakeCtx(events));
+    const turns = events.filter((e) => e.type === "span.end" && (e.data as { kind: string }).kind === "turn");
+    expect(turns.map((t) => (t.data as { name: string }).name)).toEqual(["turn 1", "turn 2"]);
+    expect((turns[1]!.data as { attrs: Record<string, unknown> }).attrs["flowgraph.turn.purpose"]).toBe("output.repair");
+  });
+
+  it("closes the turn and root as errors when a run fails, leaving running tools incomplete", async () => {
+    const events: Array<{ type: string; data: unknown }> = [];
+    const provider = createCursorProvider({
+      apiKey: "k",
+      agentFactory: factory([{ type: "tool_call", ...ids, call_id: "x", name: "shell", status: "running", args: {} }], { status: "error" }),
+    });
+    await expect(provider.run(req, fakeCtx(events))).rejects.toThrow(/failed/);
+    const ends = events.filter((e) => e.type === "span.end").map((e) => e.data as Record<string, unknown>);
+    expect(ends.find((d) => d["name"] === "tool shell")!["status"]).toBe("incomplete");
+    expect(ends.find((d) => d["kind"] === "turn")!["status"]).toBe("error");
+    expect(ends.find((d) => d["kind"] === "invoke_agent")!["status"]).toBe("error");
+  });
 });

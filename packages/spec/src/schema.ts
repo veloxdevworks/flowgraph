@@ -1930,6 +1930,18 @@ export const RuntimeSchema = z.object({
     .optional(),
   /** Graph-wide defaults for every agent node's `with.context`. */
   context: RuntimeContextSchema.optional(),
+  /**
+   * What agent spans keep. `agentContent: false` drops tool args and results
+   * and thinking text from every agent span in this graph's event log; span
+   * names, timings, status and usage are still recorded. Default: kept,
+   * capped and redacted.
+   */
+  telemetry: z
+    .object({
+      agentContent: z.boolean().optional(),
+    })
+    .strict()
+    .optional(),
   secrets: z
     .object({
       redact: z

@@ -251,6 +251,12 @@ export const agentNode = defineNode<Config>({
               if (!provider.capabilities.callAccounting) reportedUsage = sumUsage(reportedUsage, data as TokenUsage);
               return; // The accounting layer owns usage events; result.usage is a fallback.
             }
+            if (type === "span.end" && buildCtx.agentSpanContent === false && data && typeof data === "object" && "content" in data) {
+              // runtime.telemetry.agentContent: false keeps the span, not what it carried.
+              const { content: _dropped, ...rest } = data as Record<string, unknown>;
+              void _dropped;
+              data = rest;
+            }
             ctx.emit(`agent.${type}` as import("../events.js").EventType, data);
           },
           replay: {

@@ -13,8 +13,10 @@ import type {
   AgentStep,
   TokenUsage,
   ToolSpec,
+  AgentSpanUsage,
 } from "@flowgraph/core";
-import { assertSandboxHost, assertSandboxPath, currentEnvironment, effectiveModel, loadImageAttachments, sandboxesOf, type ResolvedSandbox } from "@flowgraph/core";
+import { agentSpans, assertSandboxHost, assertSandboxPath, currentEnvironment, effectiveModel, loadImageAttachments, sandboxesOf, type ResolvedSandbox } from "@flowgraph/core";
+import { ClaudeSpanTracker, claudeSpanUsage } from "./spans.js";
 
 const DEFAULT_API_KEY_ENV = "ANTHROPIC_API_KEY";
 
@@ -452,10 +454,18 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
       if (model) {
         queryOptions["model"] = model;
       }
+      // Agent spans for this call. The CLI's own OTel (when the host turns it
+      // on) joins the trace under the invoke_agent span through TRACEPARENT:
+      // the SDK only injects one when an OTel span is active, and flowgraph's
+      // spans never are, so it is set here. `env` replaces the inherited
+      // environment in the TypeScript SDK, so it starts from that environment.
+      const spans = agentSpans(ctx, { provider: name, model });
+      const tracker = new ClaudeSpanTracker(spans);
       const apiKey = resolveApiKey(options);
-      if (apiKey) {
-        queryOptions["env"] = claudeChildEnv(apiKey);
-      }
+      queryOptions["env"] = {
+        ...(apiKey ? claudeChildEnv(apiKey) : { ...process.env }),
+        TRACEPARENT: spans.traceparent(),
+      };
       // `thinking` replaces the deprecated `maxThinkingTokens`, which is never sent.
       const thinking = claudeThinkingConfig(req.thinking, options.thinking);
       if (thinking) {
@@ -531,6 +541,9 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
       let structured: unknown;
       let usage: TokenUsage | undefined;
       let stopReason: AgentResult["stopReason"] = "done";
+      let callError: string | undefined;
+      let resultAttrs: Record<string, unknown> = {};
+      let resultUsage: AgentSpanUsage | undefined;
 
       try {
         for await (const message of deps.query({ prompt: await claudePrompt(req, ctx), options: queryOptions })) {
@@ -538,6 +551,12 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
           const type = message["type"];
           if (type === "assistant") {
             ctx.emit("step", message);
+            for (const use of tracker.assistant(message)) {
+              // flowgraph's own tools report their calls from their handlers.
+              if (use.name.startsWith("mcp__flowgraph-tools__")) continue;
+              steps.push({ type: "tool_call", tool: use.name, args: use.input });
+              ctx.emit("tool.call", { tool: use.name, args: use.input, callId: use.id });
+            }
           } else if (type === "stream_event") {
             const event = message["event"];
             if (isRecord(event) && event["type"] === "content_block_delta") {
@@ -551,16 +570,34 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
             if (Array.isArray(content)) {
               for (const block of content) {
                 if (isRecord(block) && block["type"] === "tool_result") {
-                  const toolName = typeof block["tool_use_id"] === "string" ? block["tool_use_id"] : "tool";
-                  const result = block["content"];
+                  const { name: toolName, result, isError } = tracker.toolResult(block);
+                  if (toolName.startsWith("mcp__flowgraph-tools__")) continue;
                   steps.push({ type: "tool_result", tool: toolName, result });
-                  ctx.emit("tool.result", { tool: toolName, result });
+                  ctx.emit("tool.result", {
+                    tool: toolName,
+                    result,
+                    callId: block["tool_use_id"],
+                    ...(isError ? { isError: true } : {}),
+                  });
                 }
               }
             }
           }
 
+          else if (type !== "result") tracker.other(message);
+
           const parsed = extractResultMessage(message);
+          if (type === "result") {
+            resultAttrs = {
+              ...(typeof message["num_turns"] === "number" ? { "flowgraph.turns": message["num_turns"] } : {}),
+              ...(typeof message["duration_ms"] === "number" ? { "claude.duration_ms": message["duration_ms"] } : {}),
+              ...(typeof message["duration_api_ms"] === "number" ? { "claude.duration_api_ms": message["duration_api_ms"] } : {}),
+              ...(typeof message["total_cost_usd"] === "number" ? { "flowgraph.cost_usd": message["total_cost_usd"] } : {}),
+              ...(typeof message["session_id"] === "string" ? { "claude.session_id": message["session_id"] } : {}),
+            };
+            const raw = claudeSpanUsage(message["usage"]);
+            if (raw) resultUsage = { ...raw, ...(typeof message["total_cost_usd"] === "number" ? { costUSD: message["total_cost_usd"] } : {}) };
+          }
           if (parsed) {
             if (parsed.error) {
               stopReason = "error";
@@ -572,8 +609,23 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
             stopReason = parsed.stopReason ?? "done";
           }
         }
+      } catch (err) {
+        callError = err instanceof Error ? err.message : String(err);
+        throw err;
       } finally {
         ctx.signal?.removeEventListener("abort", onAbort);
+        tracker.closeTurns(callError ? "error" : "ok");
+        spans.finish({
+          status: callError ? "error" : "ok",
+          ...(callError ? { error: callError } : {}),
+          ...(resultUsage ? { usage: resultUsage } : {}),
+          attrs: {
+            ...resultAttrs,
+            ...(resultUsage?.inputTokens !== undefined ? { "gen_ai.usage.input_tokens": resultUsage.inputTokens } : {}),
+            ...(resultUsage?.outputTokens !== undefined ? { "gen_ai.usage.output_tokens": resultUsage.outputTokens } : {}),
+            "flowgraph.traceparent": spans.traceparent(),
+          },
+        });
       }
 
       let output: unknown;
