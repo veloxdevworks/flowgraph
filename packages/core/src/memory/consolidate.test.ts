@@ -52,6 +52,25 @@ describe("consolidation", () => {
     expect(await memory.get("lesson/summary", { scopes: ["graph"] })).toBeNull();
   });
 
+  it("Undo Merge keeps a summary edited after the merge, even when the edit keeps its source attr", async () => {
+    const { memory } = await seeded(3);
+    await consolidateMemory(memory, { scope: "graph", prefix: "lesson/", summaryKey: "summary/lessons", summary: "s" });
+    await memory.put("graph", "summary/lessons", "s, plus a later edit", { attrs: { source: CONSOLIDATION_SOURCE, consolidatedFrom: 3 } });
+    const u = await undoConsolidation(memory, "graph", "summary/lessons");
+    expect(u.restored).toHaveLength(3);
+    expect(u.summaryRemoved).toBe(false);
+    expect(await memory.get("summary/lessons", { scopes: ["graph"] })).toMatchObject({ value: "s, plus a later edit" });
+  });
+
+  it("Undo Merge removes the summary when given the version the merge wrote", async () => {
+    const { memory } = await seeded(2);
+    const r = await consolidateMemory(memory, { scope: "graph", prefix: "lesson/", summaryKey: "summary/lessons", summary: "s", grace: 1 });
+    // Originals swept: nothing records the summary version except the result.
+    await new Promise((res) => setTimeout(res, 5));
+    const u = await undoConsolidation(memory, "graph", "summary/lessons", { summaryVersion: r.version });
+    expect(u.summaryRemoved).toBe(true);
+  });
+
   it("marks only the listed items still at the version the summary read", async () => {
     const { memory } = await seeded(3);
     const read = await consolidationCandidates(memory, "graph", "lesson/", "lesson/summary");

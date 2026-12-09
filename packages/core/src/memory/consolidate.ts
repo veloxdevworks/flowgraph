@@ -17,6 +17,12 @@ export const CONSOLIDATION_SOURCE = "consolidation";
 export const CONSOLIDATED_INTO_ATTR = "consolidatedInto";
 /** Attr on an original holding its expiry before consolidation (null = none), restored by undo. */
 export const CONSOLIDATED_EXPIRES_ATTR = "consolidatedExpiresAt";
+/**
+ * Attr on an original holding the summary version this consolidation wrote.
+ * Undo removes the summary only while it is still at that version, so an edit
+ * made after the merge is never deleted.
+ */
+export const CONSOLIDATED_SUMMARY_VERSION_ATTR = "consolidatedSummaryVersion";
 export const CONSOLIDATION_DEFAULT_GRACE = "7d";
 /** Items one consolidation reads (the search cap). Run it again to merge more. */
 export const CONSOLIDATION_MAX_ITEMS = 200;
@@ -120,7 +126,12 @@ export async function consolidateMemory(memory: ScopedMemory, opts: ConsolidateO
   for (const { item, version } of targets) {
     try {
       await memory.put(opts.scope, item.key, item.value, {
-        attrs: { ...item.attrs, [CONSOLIDATED_INTO_ATTR]: opts.summaryKey, [CONSOLIDATED_EXPIRES_ATTR]: item.expiresAt ?? null },
+        attrs: {
+          ...item.attrs,
+          [CONSOLIDATED_INTO_ATTR]: opts.summaryKey,
+          [CONSOLIDATED_EXPIRES_ATTR]: item.expiresAt ?? null,
+          [CONSOLIDATED_SUMMARY_VERSION_ATTR]: out.version,
+        },
         ttl: graceMs,
         ...(version !== undefined ? { ifVersion: version } : {}),
       });
@@ -146,30 +157,45 @@ export interface UndoConsolidationResult {
 
 /**
  * Reverse a consolidation while its originals are still in their grace period.
- * Originals already swept cannot come back; the summary stays when it was
- * written again after the consolidation (someone kept using it).
+ * Originals already swept cannot come back. The summary is removed only while
+ * it is still at the version the consolidation wrote (recorded on the
+ * originals, or passed as `summaryVersion` from the consolidation result): a
+ * summary edited or rewritten since stays.
  */
 export async function undoConsolidation(
   memory: ScopedMemory,
   scope: MemoryScopeName,
   summaryKey: string,
-  opts: { allowOrg?: boolean | undefined } = {},
+  opts: { allowOrg?: boolean | undefined; summaryVersion?: number | undefined } = {},
 ): Promise<UndoConsolidationResult> {
   checkScope(scope, opts.allowOrg);
   const marked = await memory.search({ scopes: [scope], attrs: { [CONSOLIDATED_INTO_ATTR]: summaryKey }, limit: CONSOLIDATION_MAX_ITEMS });
   const restored: string[] = [];
   const now = Date.now();
+  let writtenVersion = opts.summaryVersion;
   for (const item of marked) {
-    const { [CONSOLIDATED_INTO_ATTR]: _into, [CONSOLIDATED_EXPIRES_ATTR]: prevExpiry, ...attrs } = item.attrs ?? {};
+    const {
+      [CONSOLIDATED_INTO_ATTR]: _into,
+      [CONSOLIDATED_EXPIRES_ATTR]: prevExpiry,
+      [CONSOLIDATED_SUMMARY_VERSION_ATTR]: summaryVersion,
+      ...attrs
+    } = item.attrs ?? {};
+    if (writtenVersion === undefined && typeof summaryVersion === "number") writtenVersion = summaryVersion;
     const ttl = typeof prevExpiry === "number" ? Math.max(1, prevExpiry - now) : null;
     await memory.put(scope, item.key, item.value, { attrs, ttl, ifVersion: item.version });
     restored.push(item.key);
   }
   const summary = await memory.get(summaryKey, { scopes: [scope] });
   let summaryRemoved = false;
-  if (summary && summary.attrs?.["source"] === CONSOLIDATION_SOURCE) {
-    await memory.delete(scope, summaryKey, { ifVersion: summary.version });
-    summaryRemoved = true;
+  // Without the version the consolidation wrote there is no safe guard: keep the summary.
+  if (summary && summary.attrs?.["source"] === CONSOLIDATION_SOURCE && writtenVersion !== undefined && summary.version === writtenVersion) {
+    try {
+      await memory.delete(scope, summaryKey, { ifVersion: writtenVersion });
+      summaryRemoved = true;
+    } catch (err) {
+      // Edited between the read and the delete: it stays.
+      if (!(err instanceof MemoryError && err.code === "MEMORY_VERSION_CONFLICT")) throw err;
+    }
   }
   return { restored: restored.sort(), summaryRemoved };
 }
