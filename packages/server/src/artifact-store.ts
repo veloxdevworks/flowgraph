@@ -77,8 +77,13 @@ export async function putBlob(
         body.off("close", onClose);
         if (err) {
           body.pause();
-          out.destroy();
-          reject(err);
+          // Reject only once the file is closed: a stream destroyed before its open finished
+          // still creates the file, after the `rm` below would have run.
+          if (out.closed) reject(err);
+          else {
+            out.once("close", () => reject(err));
+            out.destroy();
+          }
         } else resolve();
       };
       const onData = (chunk: Buffer | string) => {
