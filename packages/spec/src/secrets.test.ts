@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { GraphSpecSchema, RuntimeSchema } from "./index.js";
+import { GraphSpecSchema, RuntimeSchema, declaredSecretNames, secretDeclarations } from "./index.js";
 
 const base = {
   apiVersion: "flowgraph/v1",
@@ -33,6 +33,29 @@ describe("top-level secrets", () => {
     const r = GraphSpecSchema.safeParse({ ...base, secrets: ["A", "B", "A"] });
     expect(r.success).toBe(false);
     expect(r.error?.issues[0]?.path).toEqual(["secrets", 2]);
+    expect(r.error?.issues[0]?.message).toBe('Secret "A" is declared more than once');
+  });
+
+  it("accepts declarations with metadata next to bare names", () => {
+    const parsed = GraphSpecSchema.parse({
+      ...base,
+      secrets: ["A", { name: "TEAMS_WEBHOOK_URL", description: "Teams channel webhook", required: false, org: "TEAMS_PLANNING" }],
+    });
+    expect(secretDeclarations(parsed.secrets)).toEqual([
+      { name: "A", required: true, org: "A" },
+      { name: "TEAMS_WEBHOOK_URL", description: "Teams channel webhook", required: false, org: "TEAMS_PLANNING" },
+    ]);
+    expect(declaredSecretNames(parsed.secrets)).toEqual(["A", "TEAMS_WEBHOOK_URL"]);
+  });
+
+  it("rejects a value or unknown key in a declaration", () => {
+    const r = GraphSpecSchema.safeParse({ ...base, secrets: [{ name: "A", value: "hunter2" }] });
+    expect(r.success).toBe(false);
+  });
+
+  it("rejects a name declared twice across forms", () => {
+    const r = GraphSpecSchema.safeParse({ ...base, secrets: ["A", { name: "A" }] });
+    expect(r.success).toBe(false);
     expect(r.error?.issues[0]?.message).toBe('Secret "A" is declared more than once');
   });
 
