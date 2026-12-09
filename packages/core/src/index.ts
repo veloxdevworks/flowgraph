@@ -262,7 +262,8 @@ export {
 } from "./context.js";
 export type { RunContext, NodeRunContext, RunConfig, Logger, InterruptKind } from "./context.js";
 
-export type { McpHub, McpToolInfo, McpToolAnnotations } from "./mcp/types.js";
+export type { McpHub, McpToolInfo, McpToolAnnotations, McpServerLaunch, McpServerDefsForLaunch } from "./mcp/types.js";
+export { launchConfigFromDef, withLaunchConfigs } from "./mcp/types.js";
 export { acquireThreadRun, inspectThreadRun, releaseThreadRun, defaultThreadRunOwner, type ThreadRunClaim, type ThreadRunCoordinator, type ThreadRunOwner, type ThreadRunInfo } from "./checkpoint/execution-claim.js";
 export { expandMcpTools, requireMcpHub, mcpToolName, parseMcpToolName, isMcpToolRef } from "./mcp/expand.js";
 export type { McpToolRef } from "./mcp/expand.js";
@@ -323,6 +324,9 @@ export {
   cliVendorForProviderKind,
   apiKeyEnvForProviderKind,
   hasApiKey,
+  cliProviderCapabilities,
+  cliFallbackOptions,
+  CLAUDE_CLI_BUILTIN_TOOLS,
   normalizeTools,
   expandSkillTools,
   skillToolSpec,
@@ -339,6 +343,7 @@ export type { ModelSource } from "./providers/model-choice.js";
 export { agentOutputProblem, validateAgentOutput } from "./runtime/agent-output.js";
 export { loadImageAttachments, type LoadedImage } from "./providers/images.js";
 export { DEFAULT_IMAGE_TOKENS, unsupportedThinking, type AgentThinking } from "./providers/types.js";
+export { providerConfigDiagnostics, offlineProviderValidations, type ProviderValidation } from "./providers/diagnostics.js";
 export type {
   ProviderAdapter,
   ProviderPlugin,

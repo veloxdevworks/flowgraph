@@ -83,6 +83,7 @@ export {
   CursorRuntimeSchema,
   CliVendorSchema,
   CliProviderConfigSchema,
+  CliFallbackSchema,
   DeepAgentsProviderConfigSchema,
   PluginProviderConfigSchema,
   CoreProviderConfigSchema,

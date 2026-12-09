@@ -44,6 +44,18 @@ export interface ProviderCapabilities {
    * node with a sandbox profile is refused (SANDBOX_UNSUPPORTED).
    */
   sandboxProfiles?: boolean;
+  /**
+   * How the adapter reaches its model: a vendor SDK or HTTP API, or a local
+   * agent CLI (Claude Code, Cursor Agent, Codex, Grok Build). Hosts show it in
+   * settings and the run log; lint uses it to say why a setting is ignored.
+   */
+  path?: "sdk" | "api" | "cli";
+  /**
+   * Run a node whose sandbox profile or `with.thinking` fields the adapter
+   * cannot honor, without them, instead of refusing it. Lint warns on each
+   * ignored setting. A local CLI provider sets this unless it is `strict`.
+   */
+  bestEffort?: boolean;
 }
 
 /** Per-node reasoning control (`with.thinking`). */

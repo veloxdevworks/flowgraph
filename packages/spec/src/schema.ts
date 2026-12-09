@@ -1465,6 +1465,21 @@ export const LangChainVendorSchema = z.enum([
   "bedrock",
 ]);
 
+/**
+ * How a provider runs when the host falls back to a local agent CLI (no API key,
+ * the CLI on PATH). Ignored on the SDK/API path.
+ */
+export const CliFallbackSchema = z
+  .object({
+    /** Refuse nodes with a sandbox profile or `with.thinking` fields the CLI cannot honor, instead of running them without. */
+    strict: z.boolean().optional(),
+    /** Wall-clock limit for one CLI call in ms (default 300000; 0 = none beyond the node's own timeout). */
+    timeoutMs: z.number().int().nonnegative().optional(),
+    /** Override binary name/path. */
+    binary: z.string().optional(),
+  })
+  .strict();
+
 export const LangChainProviderConfigSchema = z.object({
   kind: z.literal("langchain"),
   vendor: LangChainVendorSchema,
@@ -1473,6 +1488,7 @@ export const LangChainProviderConfigSchema = z.object({
   baseUrl: z.string().optional(),
   apiKeyEnv: z.string().optional(),
   region: z.string().optional(),
+  cliFallback: CliFallbackSchema.optional(),
 });
 
 export const ClaudePermissionModeSchema = z.enum([
@@ -1504,6 +1520,7 @@ export const ClaudeProviderConfigSchema = z.object({
   /** Default reasoning control for this provider's nodes; `with.thinking` overrides it. */
   thinking: ClaudeThinkingDefaultsSchema.optional(),
   options: AgentProviderOptionsSchema.optional(),
+  cliFallback: CliFallbackSchema.optional(),
 });
 
 export const CursorRuntimeSchema = z.enum(["local", "cloud"]);
@@ -1518,6 +1535,7 @@ export const CursorProviderConfigSchema = z.object({
   /** Follow-up turns spent repairing output that fails `with.schema` (0–2, default 2). */
   outputRepairs: z.number().int().min(0).max(2).optional(),
   options: AgentProviderOptionsSchema.optional(),
+  cliFallback: CliFallbackSchema.optional(),
 });
 
 export const CliVendorSchema = z.enum(["claude", "cursor", "codex", "grok"]);
@@ -1530,6 +1548,10 @@ export const CliProviderConfigSchema = z.object({
   cwd: z.string().optional(),
   /** Override binary name/path (defaults: claude, cursor-agent, codex, grok). */
   binary: z.string().optional(),
+  /** Refuse nodes with a sandbox profile or `with.thinking` fields the CLI cannot honor, instead of running them without. */
+  strict: z.boolean().optional(),
+  /** Wall-clock limit for one CLI call in ms (default 300000; 0 = none beyond the node's own timeout). */
+  timeoutMs: z.number().int().nonnegative().optional(),
   options: z.record(z.unknown()).optional(),
 });
 

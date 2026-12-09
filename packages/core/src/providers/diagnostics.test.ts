@@ -186,4 +186,42 @@ describe("provider option diagnostics", () => {
     expect(diags).toContainEqual(expect.objectContaining({ code: "PROVIDER_CONFIG_ERROR", severity: "error", message: "option 'foo' is not supported" }));
     expect(diags).toContainEqual(expect.objectContaining({ code: "PROVIDER_MODEL_UNKNOWN", severity: "warning" }));
   });
+
+  it("lint warns on what a local CLI provider ignores, and errors when it is strict", () => {
+    const node = {
+      id: "agent",
+      type: "agent",
+      provider: "local",
+      sandbox: { read: ["."] },
+      with: {
+        prompt: "Hi",
+        thinking: { effort: "high", budgetTokens: 1000 },
+        tools: [{ builtin: ["Read", "Frobnicate"] }, { function: "lookup" }, { mcp: "atlassian" }],
+      },
+    };
+    const loose = validateSpec(graph([node], { providers: { local: { kind: "cli", vendor: "claude" } } }));
+    const pick = (diags: typeof loose) => diags.filter((d) => d.path?.startsWith("nodes.agent")).map((d) => [d.code, d.severity, d.path]);
+    expect(pick(loose)).toEqual(expect.arrayContaining([
+      ["SANDBOX_NOT_ENFORCED", "warning", "nodes.agent.sandbox"],
+      ["PROVIDER_SETTING_IGNORED", "warning", "nodes.agent.with.thinking.budgetTokens"],
+      ["PROVIDER_TOOLS_UNSUPPORTED", "warning", "nodes.agent.with.tools"],
+    ]));
+    expect(loose.find((d) => d.code === "SANDBOX_NOT_ENFORCED")?.message).toMatch(/will run without the sandbox/);
+    expect(loose.find((d) => d.code === "PROVIDER_TOOLS_UNSUPPORTED")?.message).toMatch(/Frobnicate, lookup/);
+    expect(pick(loose).filter(([, severity]) => severity === "error")).toEqual([]);
+
+    const strict = validateSpec(graph([node], { providers: { local: { kind: "cli", vendor: "claude", strict: true } } }));
+    expect(pick(strict)).toEqual(expect.arrayContaining([
+      ["SANDBOX_UNSUPPORTED", "error", "nodes.agent.sandbox"],
+      ["PROVIDER_CONFIG_ERROR", "error", "nodes.agent.with.thinking.budgetTokens"],
+    ]));
+  });
+
+  it("lint fails image input on a provider without it, and accepts it on claude", () => {
+    const node = { id: "agent", type: "agent", provider: "p", with: { prompt: "Describe", images: ["shot.png"] } };
+    const cli = validateSpec(graph([node], { providers: { p: { kind: "cli", vendor: "claude" } } }));
+    expect(cli.find((d) => d.code === "PROVIDER_IMAGE_INPUT_UNSUPPORTED")?.severity).toBe("error");
+    const sdk = validateSpec(graph([node], { providers: { p: { kind: "claude" } } }));
+    expect(sdk.some((d) => d.code === "PROVIDER_IMAGE_INPUT_UNSUPPORTED")).toBe(false);
+  });
 });

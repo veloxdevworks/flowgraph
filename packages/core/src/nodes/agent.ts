@@ -15,7 +15,7 @@ import { getTool, providerFor, providerNamesFor } from "../providers/registry.js
 import { modelRequest } from "../providers/model-choice.js";
 import { normalizeTools, expandSkillTools, mergeTools, type ToolRef, type ToolWiring } from "../providers/tools.js";
 import { expandMcpTools, requireMcpHub } from "../mcp/expand.js";
-import { unsupportedThinking, type AgentRequest, type AgentResult, type ProviderRunContext, type TokenUsage } from "../providers/types.js";
+import { unsupportedThinking, type AgentRequest, type AgentResult, type AgentThinking, type ProviderRunContext, type TokenUsage } from "../providers/types.js";
 import { askHuman, askHumanTool, legacyAskHuman } from "../providers/ask-human.js";
 import { checkSandboxToolCall, checkToolCall, reportToolResult } from "../providers/governance.js";
 import { loadResolvedAgent } from "./agent-runner.js";
@@ -81,7 +81,12 @@ export const agentNode = defineNode<Config>({
           );
         }
         const sandboxStack = sandboxesOf(ctx);
-        if (sandboxStack.length > 0 && !provider.capabilities.sandboxProfiles) {
+        if (sandboxStack.length > 0 && !provider.capabilities.sandboxProfiles && provider.capabilities.bestEffort) {
+          // Best-effort providers (a local agent CLI) run the node unsandboxed; lint warned about it.
+          ctx.logger.warn(
+            `agent node "${ctx.nodeId}": provider "${providerName}" cannot enforce ${sandboxStack.at(-1)!.label}; running the node without the sandbox`,
+          );
+        } else if (sandboxStack.length > 0 && !provider.capabilities.sandboxProfiles) {
           throw new SandboxDeniedError(
             `agent node "${ctx.nodeId}": provider "${providerName}" runs tools of its own that ${sandboxStack.at(-1)!.label} cannot check, so the node cannot run under it`,
             "SANDBOX_UNSUPPORTED",
@@ -165,7 +170,16 @@ export const agentNode = defineNode<Config>({
         };
 
         const unsupported = unsupportedThinking(req.thinking, provider.capabilities);
-        if (unsupported.length > 0) {
+        if (unsupported.length > 0 && provider.capabilities.bestEffort && req.thinking) {
+          ctx.logger.warn(
+            `agent node "${String(nodeSpec["id"])}": provider "${providerName}" ignores with.thinking.${unsupported.join(", with.thinking.")}`,
+          );
+          const kept = Object.fromEntries(
+            Object.entries(req.thinking).filter(([key]) => !unsupported.includes(key as keyof AgentThinking)),
+          ) as AgentThinking;
+          if (Object.keys(kept).length > 0) req.thinking = kept;
+          else delete req.thinking;
+        } else if (unsupported.length > 0) {
           throw Object.assign(
             new Error(`agent node "${String(nodeSpec["id"])}": provider "${providerName}" does not support with.thinking.${unsupported.join(", with.thinking.")}`),
             { code: "PROVIDER_THINKING_UNSUPPORTED", retryable: false },

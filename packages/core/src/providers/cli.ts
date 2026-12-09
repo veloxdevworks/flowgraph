@@ -1,19 +1,30 @@
 /**
  * Local CLI agent provider — shells out to Claude Code / Cursor / Codex / Grok.
  *
- * v1 is single-shot (prompt → text response). Tool-calling and streaming are
- * left to the installed CLI's own agent loop; flowgraph does not mediate tools.
+ * Single-shot (prompt → text response). Tool calls run in the CLI's own agent
+ * loop; flowgraph does not mediate them. What the CLI can take is passed on:
+ * effort (Claude, Codex, Grok), builtin tools as an allow-list and the graph's
+ * MCP servers (Claude). What it cannot honor (a sandbox profile, the other
+ * `with.thinking` fields) is ignored with a lint warning, unless the provider
+ * is `strict`, which refuses those nodes instead.
  */
 
 import { execFile as execFileCb } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { promisify } from "node:util";
+import type { McpServerLaunch } from "../mcp/types.js";
 import { currentEnvironment } from "../environment.js";
 import {
   defineProvider,
   type AgentRequest,
   type AgentResult,
+  type AgentThinking,
   type ProviderAdapter,
+  type ProviderCapabilities,
   type ProviderRunContext,
+  type ToolSpec,
 } from "./types.js";
 import { effectiveModel } from "./model-choice.js";
 
@@ -49,8 +60,18 @@ export interface CliProviderOptions {
   cwd?: string;
   /** Override the binary name/path (defaults per vendor). */
   binary?: string;
-  /** Wall-clock limit for one CLI invocation (default five minutes). */
+  /**
+   * Wall-clock limit for one CLI invocation (default five minutes). 0 means no
+   * limit of its own; the node's `timeout` and run cancellation still apply.
+   */
   timeoutMs?: number;
+  /**
+   * Refuse nodes whose sandbox profile or `with.thinking` fields the CLI cannot
+   * honor (the behavior before best-effort). Default false: run them without.
+   */
+  strict?: boolean;
+  /** Extra environment for the CLI process (for example a token such as XAI_API_KEY). */
+  env?: Record<string, string>;
   /** Injected for tests. */
   execFileFn?: typeof execFile;
   /** Injected for tests. */
@@ -102,6 +123,23 @@ export function apiKeyEnvForProviderKind(kind: string, vendor?: string): string 
     }
   }
   return undefined;
+}
+
+/**
+ * CLI settings for a `providers:` entry: top-level on `kind: cli`, under
+ * `cliFallback` on the kinds a host may run through a local CLI.
+ */
+export function cliFallbackOptions(cfg: unknown): { strict?: boolean; timeoutMs?: number; binary?: string } {
+  if (!cfg || typeof cfg !== "object") return {};
+  const c = cfg as Record<string, unknown>;
+  const raw = c["kind"] === "cli" ? c : c["cliFallback"];
+  const src = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
+  const out: { strict?: boolean; timeoutMs?: number; binary?: string } = {};
+  if (typeof src["strict"] === "boolean") out.strict = src["strict"];
+  if (typeof src["timeoutMs"] === "number") out.timeoutMs = src["timeoutMs"];
+  const binary = src["binary"] ?? (c["kind"] !== "cli" ? c["binary"] : undefined);
+  if (typeof binary === "string" && binary) out.binary = binary;
+  return out;
 }
 
 export function hasApiKey(envName: string | undefined, env: NodeJS.ProcessEnv = currentEnvironment()): boolean {
@@ -184,13 +222,72 @@ async function isCursorAgentBinary(
   }
 }
 
-function buildArgs(vendor: CliVendor, prompt: string, model?: string): string[] {
+/** Claude Code builtin tools that `--allowedTools` can name. */
+export const CLAUDE_CLI_BUILTIN_TOOLS = [
+  "Read",
+  "Edit",
+  "Write",
+  "Bash",
+  "Glob",
+  "Grep",
+  "WebSearch",
+  "WebFetch",
+  "NotebookEdit",
+  "TodoWrite",
+  "Task",
+] as const;
+
+/** The `with.thinking` fields each CLI maps onto a flag. */
+const CLI_THINKING: Record<CliVendor, Array<keyof AgentThinking>> = {
+  claude: ["effort"],
+  codex: ["effort"],
+  grok: ["effort"],
+  cursor: [],
+};
+
+/**
+ * What a local CLI provider for `vendor` supports. Flowgraph tools (functions,
+ * skills, nodes) never reach a CLI; Claude also takes builtin tools and MCP
+ * servers. Used by the adapter and by offline lint.
+ */
+export function cliProviderCapabilities(
+  vendor: CliVendor,
+  opts: { strict?: boolean | undefined; model?: string | undefined } = {},
+): ProviderCapabilities {
+  return {
+    path: "cli",
+    toolCalling: false,
+    structuredOutput: false,
+    streaming: false,
+    imageInput: false,
+    mcp: vendor === "claude",
+    ...(vendor === "claude" ? { builtinTools: [...CLAUDE_CLI_BUILTIN_TOOLS] } : {}),
+    thinking: [...CLI_THINKING[vendor]],
+    sandboxProfiles: false,
+    bestEffort: opts.strict !== true,
+    ...(opts.model ? { models: [opts.model] } : {}),
+  };
+}
+
+interface CliCallOptions {
+  model?: string | undefined;
+  effort?: AgentThinking["effort"];
+  allowedTools?: string[];
+  mcpConfigPath?: string | undefined;
+}
+
+function buildArgs(vendor: CliVendor, prompt: string, call: CliCallOptions = {}): string[] {
+  const { model, effort } = call;
   switch (vendor) {
     case "claude": {
-      // `-p` skips Claude's workspace-trust dialog. `dontAsk` skips leftover
-      // permission prompts — there is no TTY after flowgraph hands off.
+      // `-p` skips Claude's workspace-trust dialog. `dontAsk` denies any tool
+      // not pre-approved — there is no TTY after flowgraph hands off — so the
+      // node's builtin and MCP tools go in `--allowedTools`.
       const args = ["-p", prompt, "--output-format", "json", "--permission-mode", "dontAsk"];
       if (model) args.push("--model", model);
+      if (effort) args.push("--effort", effort);
+      if (call.allowedTools?.length) args.push("--allowedTools", call.allowedTools.join(","));
+      if (call.mcpConfigPath) args.push("--mcp-config", call.mcpConfigPath, "--strict-mcp-config");
       return args;
     }
     case "cursor": {
@@ -203,14 +300,45 @@ function buildArgs(vendor: CliVendor, prompt: string, model?: string): string[] 
     case "codex": {
       const args = ["exec", "--skip-git-repo-check", prompt];
       if (model) args.push("-m", model);
+      // Codex tops out at xhigh.
+      if (effort) args.push("-c", `model_reasoning_effort="${effort === "max" ? "xhigh" : effort}"`);
       return args;
     }
     case "grok": {
       const args = ["-p", prompt];
       if (model) args.push("-m", model);
+      if (effort) args.push("--effort", effort);
       return args;
     }
   }
+}
+
+/** `--allowedTools` entries for a Claude CLI call: builtins by name, MCP tools as mcp__server__tool. */
+function claudeAllowedTools(tools: ToolSpec[], mcpServers: ReadonlySet<string>): string[] {
+  const builtins = new Set<string>(CLAUDE_CLI_BUILTIN_TOOLS);
+  const out: string[] = [];
+  for (const tool of tools) {
+    if ((tool.kind === "builtin" || tool.kind === "function") && builtins.has(tool.name)) {
+      out.push(tool.name);
+    } else if (tool.kind === "mcp" && tool.ref) {
+      const slash = tool.ref.indexOf("/");
+      const server = slash < 0 ? tool.ref : tool.ref.slice(0, slash);
+      if (mcpServers.has(server)) out.push(`mcp__${server}__${tool.ref.slice(slash + 1)}`);
+    }
+  }
+  return [...new Set(out)];
+}
+
+/** Claude's `--mcp-config` document for the servers a node's tools use. */
+function claudeMcpConfig(servers: Record<string, McpServerLaunch>): string {
+  const mcpServers: Record<string, unknown> = {};
+  for (const [name, launch] of Object.entries(servers)) {
+    mcpServers[name] =
+      launch.type === "stdio"
+        ? { type: "stdio", command: launch.command, args: launch.args ?? [], ...(launch.env ? { env: launch.env } : {}) }
+        : { type: "http", url: launch.url, ...(launch.headers ? { headers: launch.headers } : {}) };
+  }
+  return JSON.stringify({ mcpServers });
 }
 
 function parseCliStdout(vendor: CliVendor, stdout: string): unknown {
@@ -278,18 +406,13 @@ export function createCliProvider(options: CliProviderOptions): ProviderAdapter 
   const runExec = options.execFileFn ?? execFile;
   const detectFn = options.detectFn;
   const timeoutMs = options.timeoutMs ?? DEFAULT_CLI_TIMEOUT_MS;
-  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) {
-    throw new Error("CLI timeoutMs must be a positive finite number");
+  if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
+    throw new Error("CLI timeoutMs must be 0 (no limit) or a positive finite number");
   }
 
   return defineProvider({
     name: options.name,
-    capabilities: {
-      toolCalling: false,
-      structuredOutput: false,
-      streaming: false,
-      ...(options.model ? { models: [options.model] } : {}),
-    },
+    capabilities: cliProviderCapabilities(vendor, { strict: options.strict, model: options.model }),
 
     async run(req: AgentRequest, ctx: ProviderRunContext): Promise<AgentResult> {
       const detected = await detectLocalCli(vendor, {
@@ -309,10 +432,56 @@ export function createCliProvider(options: CliProviderOptions): ProviderAdapter 
         prompt = `${prompt}\n\nRespond with JSON matching this schema:\n${JSON.stringify(req.schema)}`;
       }
       const model = effectiveModel(req, options.model);
-      const args = buildArgs(vendor, prompt, model);
+      const effort = CLI_THINKING[vendor].includes("effort") ? req.thinking?.effort : undefined;
+
+      // Tools: Claude takes builtins and MCP servers; nothing else reaches a CLI.
+      const call: CliCallOptions = { model, effort };
+      let tempDir: string | undefined;
+      const passed: string[] = [];
+      const dropped: string[] = [];
+      if (vendor === "claude") {
+        const launches: Record<string, McpServerLaunch> = {};
+        for (const tool of req.tools) {
+          if (tool.kind !== "mcp" || !tool.ref) continue;
+          const server = tool.ref.split("/")[0]!;
+          if (server in launches) continue;
+          const launch = ctx.node.mcp?.launchConfig?.(server);
+          if (launch) launches[server] = launch;
+        }
+        call.allowedTools = claudeAllowedTools(req.tools, new Set(Object.keys(launches)));
+        if (Object.keys(launches).length > 0) {
+          // A file, not argv: server headers and env can carry secrets.
+          tempDir = await mkdtemp(join(tmpdir(), "flowgraph-cli-mcp-"));
+          call.mcpConfigPath = join(tempDir, "mcp.json");
+          await writeFile(call.mcpConfigPath, claudeMcpConfig(launches), { mode: 0o600 });
+        }
+        const allowed = new Set(call.allowedTools);
+        for (const tool of req.tools) {
+          const asClaude = tool.kind === "mcp" && tool.ref
+            ? `mcp__${tool.ref.split("/")[0]}__${tool.ref.slice(tool.ref.indexOf("/") + 1)}`
+            : tool.name;
+          (allowed.has(asClaude) ? passed : dropped).push(tool.name);
+        }
+      } else {
+        dropped.push(...req.tools.map((t) => t.name));
+      }
+      if (dropped.length > 0) {
+        ctx.node.logger.warn(
+          `[cli:${vendor}] provider "${options.name}" cannot give the CLI these tools: ${dropped.join(", ")}`,
+        );
+      }
+      const args = buildArgs(vendor, prompt, call);
       const cwd = ctx.node.workspace ?? options.cwd;
 
-      ctx.emit("step", { provider: options.name, vendor, binary, model });
+      ctx.emit("step", {
+        provider: options.name,
+        path: "cli",
+        vendor,
+        binary,
+        model,
+        ...(effort ? { effort } : {}),
+        ...(passed.length ? { tools: passed } : {}),
+      });
 
       try {
         const execution = runExec(binary, args, {
@@ -320,7 +489,7 @@ export function createCliProvider(options: CliProviderOptions): ProviderAdapter 
           maxBuffer: 20 * 1024 * 1024,
           timeout: timeoutMs,
           signal: ctx.signal,
-          env: currentEnvironment(),
+          env: { ...currentEnvironment(), ...options.env },
         });
         // The prompt is in argv. Leaving execFile's stdin pipe open makes
         // non-interactive CLIs wait forever for additional input.
@@ -349,11 +518,13 @@ export function createCliProvider(options: CliProviderOptions): ProviderAdapter 
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         const detail = (err as { killed?: boolean; signal?: string })?.killed && (err as { signal?: string }).signal === "SIGTERM"
-          ? `timed out after ${timeoutMs}ms: ${msg}`
+          ? `timed out after ${timeoutMs}ms (set timeoutMs on the provider to change it): ${msg}`
           : msg;
         throw new Error(`Local CLI provider "${options.name}" (${binary}) failed: ${detail}`, {
           cause: err,
         });
+      } finally {
+        if (tempDir) await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
       }
     },
   });
