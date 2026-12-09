@@ -12,6 +12,7 @@ import { buildUsageCommand } from "./usage-command.js";
 import { buildMemoryCommand } from "./memory-command.js";
 import { buildThreadCommand } from "./thread-command.js";
 import { buildSkillsCommand } from "./skills-command.js";
+import { buildFlowCommand } from "./flow-command.js";
 import { continuationMailbox, awaitAutomaticContinuations } from "./run-continuations.js";
 import { abortOnSignals } from "./run-signal.js";
 import { checkpointerOption, CLI_MEMORY_BACKENDS, formatInterruptReason, promptResolver, serializePendingInterrupts } from "./interrupts.js";
@@ -19,6 +20,7 @@ import { mcpHubForRun, closeMcpHub, loginMcpServer, mcpOAuthStatus, logoutMcpSer
 import { buildProviders } from "./providers.js";
 import { registerLocalTools } from "./local-tools.js";
 import { loadDotenvFromCwd } from "./env.js";
+import { checkGraphSource, graphChangedMessage, graphSourceHash, recordGraphSource, resolveCliGraphRef } from "./graph-source.js";
 import { loadTargetsFile, placementCompileOptions, placementLines } from "./placement.js";
 import { templateFor, listTemplates } from "./templates.js";
 import { migrateSpec } from "./migrate.js";
@@ -137,6 +139,7 @@ const program = new Command()
   .version("0.1.0");
 
 program.addCommand(buildSkillsCommand());
+program.addCommand(buildFlowCommand());
 program.addCommand(buildThreadCommand());
 program.addCommand(buildUsageCommand());
 program.addCommand(buildMemoryCommand());
@@ -178,7 +181,8 @@ program
   .option("--preflight", "Also check skill env deps")
   .option("--strict", "Treat warnings as errors")
   .option("--format <format>", "Output format: pretty|json", "pretty")
-  .action(async (graphPath: string, opts: { preflight?: boolean; strict?: boolean; format?: string }) => {
+  .action(async (graphRef: string, opts: { preflight?: boolean; strict?: boolean; format?: string }) => {
+    const graphPath = await resolveCliGraphRef(graphRef, process.cwd());
     const cwd = path.dirname(path.resolve(process.cwd(), graphPath));
     const { spec, diagnostics: loadDiags } = await loadGraph(path.resolve(process.cwd(), graphPath), { cwd });
     const allDiags = [...loadDiags];
@@ -271,6 +275,7 @@ program
   ) => {
     const cwd = opts.cwd ?? process.cwd();
     loadDotenvFromCwd(cwd);
+    graphPath = await resolveCliGraphRef(graphPath, cwd);
 
     const { spec, diagnostics: loadDiags } = await loadGraph(graphPath, { cwd });
     if (!spec) {
@@ -371,6 +376,7 @@ program
       : spec.runtime?.workspace ? resolveGraphWorkspace(spec, graphDir) : path.resolve(cwd));
     const localTools = await registerLocalTools(spec, cwd, { workspace: executionWorkspace });
     for (const w of localTools.warnings) {if(opts.json)console.error(w);else printWarning(w);}
+    const sourceHash = await graphSourceHash(spec, graphDir);
     let placement: Awaited<ReturnType<typeof placementCompileOptions>> | undefined;
     if (opts.targets) {
       const targets = await loadTargetsFile(opts.targets, cwd);
@@ -423,11 +429,14 @@ program
     const policy = opts.onInterrupt ?? "fail";
     const runOpts: RunOptions = { input: rawInput, onInterrupt: policy };
     if (opts.thread !== undefined) runOpts.threadId = opts.thread;
+    // Record the graph this thread starts on, so `flowgraph resume` can tell when it changed.
+    if (opts.thread?.trim()) await recordGraphSource(executionWorkspace, opts.thread, path.resolve(cwd, graphPath), sourceHash);
     if (policy === "prompt") runOpts.resolveInterrupt = promptResolver;
     let result;
     try {
       result = await withCtrlC(opts.json, async (signal) => {
         const initial = await compiled.run({ ...runOpts, signal });
+        if (!opts.thread?.trim() && initial.threadId) await recordGraphSource(executionWorkspace, initial.threadId, path.resolve(cwd, graphPath), sourceHash);
         if (!opts.json && initial.status === "interrupted" && webhookUrlFromInterrupts(initial.interrupts)) reportInterrupts(initial.interrupts, initial.threadId);
         return awaitAutomaticContinuations(initial, continuations, (threadId) => compiled.getState(threadId, { applyWaitTimeouts: false }), signal);
       });
@@ -449,6 +458,7 @@ program
   .option("--resume <json>", "Resume value passed to the interrupt (JSON). When several interrupts are pending, a map keyed by interrupt id")
   .option("--from <checkpointId>", "Resume from a historical checkpoint id")
   .option("--replay-workspace <dir>", "Separate output workspace for historical side effects")
+  .option("--require-same-graph", "Refuse to resume when the graph or a file it uses changed since the thread started")
   .option("--stream", "Stream events to stdout")
   .option("--json", "Emit events as JSONL on stdout")
   .option("--on-interrupt <policy>", "HITL policy if it interrupts again: prompt|fail|approve|webhook", "fail")
@@ -464,6 +474,7 @@ program
       resume?: string;
       from?: string;
       replayWorkspace?: string;
+      requireSameGraph?: boolean;
       stream?: boolean;
       json?: boolean;
       onInterrupt?: "prompt" | "fail" | "approve" | "webhook";
@@ -475,6 +486,7 @@ program
   ) => {
     const cwd = opts.cwd ?? process.cwd();
     loadDotenvFromCwd(cwd);
+    graphPath = await resolveCliGraphRef(graphPath, cwd);
     const { spec, diagnostics: loadDiags } = await loadGraph(graphPath, { cwd });
     if (!spec) {
       printDiagnostics(loadDiags, graphPath);
@@ -537,6 +549,15 @@ program
       : spec.runtime?.workspace ? resolveGraphWorkspace(spec, graphDir) : path.resolve(cwd));
     const localTools = await registerLocalTools(spec, cwd, { workspace: executionWorkspace });
     for (const w of localTools.warnings) {if(opts.json)console.error(w);else printWarning(w);}
+    const sourceHash = await graphSourceHash(spec, graphDir);
+    const sourceCheck = await checkGraphSource(executionWorkspace, opts.thread, sourceHash);
+    if (sourceCheck.status === "changed" && !opts.list) {
+      const message = graphChangedMessage(opts.thread, sourceCheck);
+      if (opts.requireSameGraph) {
+        throw Object.assign(new Error(message.replace("Resuming on the current graph; a node it no longer has cannot continue.", "Restore the graph or resume without --require-same-graph.")), { code: "GRAPH_CHANGED_SINCE_START", exitCode: 2 });
+      }
+      if (opts.json) console.error(message); else printWarning(message);
+    }
     const continuations = continuationMailbox();
     const compiled = await compileGraph(spec, {
       hostName: "flowgraph CLI",
@@ -583,6 +604,8 @@ program
     }
 
     if (!opts.json && !opts.stream) printBanner(`Resuming ${spec.metadata.name} (thread ${opts.thread})`);
+    // From here the thread runs on this graph; later resumes compare against it.
+    if (sourceCheck.status !== "same" && !opts.from) await recordGraphSource(executionWorkspace, opts.thread, path.resolve(cwd, graphPath), sourceHash);
 
     const policy = opts.onInterrupt ?? "fail";
     const resumeOpts: ResumeOptions = { threadId: opts.thread, resume: resumeValue, onInterrupt: policy, ...(opts.replayWorkspace?{replayWorkspace:path.resolve(cwd,opts.replayWorkspace)}:{}) };

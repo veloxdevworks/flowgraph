@@ -10,6 +10,7 @@ import { readFile } from "node:fs/promises";
 import * as path from "node:path";
 import type { GraphSpec, NodeSpec } from "@flowgraph/spec";
 import { loadGraph } from "../loader.js";
+import { graphFile } from "./graph-files.js";
 import { resolveAgentPath } from "../agent-resolver.js";
 import { loadAgentDef } from "../agents/loader.js";
 
@@ -97,9 +98,9 @@ async function bundleNodeRef(
       blockers.push(...prefixNotes(`${opts.pathPrefix}${node.id}/`, childBundled.blockers));
     } else if (typeof node.uses === "string" && node.uses.trim()) {
       const ref = opts.subgraphAliases[node.uses] ?? node.uses;
-      const resolvedPath = path.resolve(opts.cwd, ref);
-      const childCwd = path.dirname(resolvedPath);
       const loaded = await loadGraph(ref, { cwd: opts.cwd });
+      // A flow reference loads a file elsewhere; resolve the child's own refs from there.
+      const childCwd = path.dirname((loaded.spec && graphFile(loaded.spec)) ?? path.resolve(opts.cwd, ref));
       if (!loaded.spec) {
         blockers.push(
           `node "${opts.pathPrefix}${node.id}" (subgraph uses: ${node.uses}): could not load "${ref}" — ${loaded.diagnostics.map((d) => d.message).join("; ")}`,

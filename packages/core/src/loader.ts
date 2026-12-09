@@ -24,6 +24,7 @@ import { walkNodes } from "./discover-skills.js";
 import { withUnresolvedImports } from "./runtime/load-imports.js";
 import { registry, type NodeRegistry } from "./registry.js";
 import { setGraphFile, subgraphAliases } from "./runtime/graph-files.js";
+import { FlowError, resolveFlowRef } from "./flows/refs.js";
 import "./nodes/index.js";
 import { offlineProviderValidations, providerConfigDiagnostics } from "./providers/diagnostics.js";
 import { secretReferenceDiagnostics } from "./runtime/secret-declarations.js";
@@ -89,7 +90,19 @@ async function loadGraphFile(
   cache: Map<string, Promise<LoadResult>>,
   parent?: ParentContext,
 ): Promise<LoadResult> {
-  const requested = path.resolve(opts.cwd ?? process.cwd(), filePath);
+  let requested = path.resolve(opts.cwd ?? process.cwd(), filePath);
+  // A versioned flow (folder, flow.yaml, `@<version>`) loads the graph file it names.
+  if (mayNameFlow(requested)) {
+    try {
+      const flow = await resolveFlowRef(requested);
+      if (flow) requested = flow.graphPath;
+    } catch (err) {
+      if (err instanceof FlowError) {
+        return { spec: null, diagnostics: [{ severity: "error", code: err.code, message: err.message.slice(err.code.length + 2) }] };
+      }
+      throw err;
+    }
+  }
   const resolved = await fs.realpath(requested).catch(() => requested);
   const ancestors = new Set(opts.seen);
   if (ancestors.has(resolved)) {
@@ -185,6 +198,11 @@ async function readGraph(resolved: string, seen: Set<string>, cache: Map<string,
 /** A file subgraph's diagnostics name its file; ones from deeper files keep theirs. */
 function inFile(diagnostics: Diagnostic[], file: string): Diagnostic[] {
   return diagnostics.map((d) => (d.file ? d : { ...d, file }));
+}
+
+/** Cheap check before touching the disk: graph files end in .yaml/.yml; flows do not (or are flow.yaml). */
+function mayNameFlow(p: string): boolean {
+  return path.basename(p) === "flow.yaml" || /@(v?\d+|current|draft\/[a-z][a-z0-9-]*)$/.test(p) || !/\.ya?ml$/.test(p);
 }
 
 function isGraphFileRef(ref: string): boolean {

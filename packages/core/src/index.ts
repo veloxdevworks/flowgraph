@@ -290,6 +290,18 @@ export { preflightGraphSkills, preflightGraphAgents, preflightGraphRequires } fr
 export type { PreflightGraphOptions, PreflightGraphResult } from "./preflight-graph.js";
 export { bundleGraphForRemote } from "./runtime/bundle-graph.js";
 export type { BundleResult, BundleGraphOptions } from "./runtime/bundle-graph.js";
+export {
+  canonicalJson,
+  hashGraphSpec,
+  fingerprintGraphSource,
+  graphSourceRecordPath,
+  writeGraphSourceRecord,
+  readGraphSourceRecord,
+} from "./runtime/graph-source.js";
+export type { GraphSourceFingerprint, GraphSourceRecord } from "./runtime/graph-source.js";
+
+// Versioned flows — flow.yaml, drafts and frozen versions
+export * from "./flows/index.js";
 
 // Hooks — lifecycle interception (mutate/veto/route/retry/interrupt)
 export { createHookBus } from "./hooks/bus.js";
