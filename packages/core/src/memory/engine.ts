@@ -8,8 +8,11 @@
  */
 import { createHash } from "node:crypto";
 import { DEFAULT_REDACT_PATTERNS } from "../secrets.js";
+import { containsKnownSecret } from "../runtime/secret-redaction.js";
 import { scopeOfTuple, tupleKey } from "./scope.js";
 import {
+  MEMORY_PINNED_ATTR,
+  MEMORY_READ_TOUCH_MS,
   MemoryError,
   MEMORY_APPEND_DEFAULT_MAX,
   MEMORY_APPEND_MAX_CAP,
@@ -50,8 +53,13 @@ export interface MemoryTable {
   /** Delete expired rows in exactly this tuple. */
   removeExpired(t: MemoryTuple, now: number): void;
   usage(t: MemoryTuple, now: number): { items: number; bytes: number };
-  /** Least recently updated live rows in this tuple, oldest first. */
+  /**
+   * Least recently used live rows in this tuple (by the later of update and
+   * last read), oldest first. Pinned rows (attr `pinned: true`) are never returned.
+   */
   oldest(t: MemoryTuple, limit: number, excludeKey: string, now: number): MemoryRow[];
+  /** Record that these rows were read at `now` (backends that track reads). */
+  touchRead?(ids: readonly number[], now: number): void;
   /** Live rows in this tuple, most recently updated first, filtered by key prefix. */
   list(t: MemoryTuple, prefix: string | undefined, now: number, limit?: number): MemoryRow[];
   /**
@@ -83,18 +91,33 @@ export interface MemoryTable {
 
 /** {@link MemoryTable} with every method returning a promise (network databases). */
 export type AsyncMemoryTable = {
-  [K in keyof MemoryTable]: (...args: Parameters<MemoryTable[K]>) => Promise<ReturnType<MemoryTable[K]>>;
-};
+  [K in Exclude<keyof MemoryTable, "touchRead">]: (
+    ...args: Parameters<MemoryTable[K]>
+  ) => Promise<ReturnType<MemoryTable[K]>>;
+} & { touchRead?: (ids: readonly number[], now: number) => Promise<void> };
+
+/** Rows a read should mark as used: never marked, or last marked over MEMORY_READ_TOUCH_MS ago. */
+export function staleReads(rows: readonly MemoryRow[], now: number): number[] {
+  return rows.filter((r) => r.lastReadAt !== undefined && (r.lastReadAt ?? 0) < now - MEMORY_READ_TOUCH_MS).map((r) => r.id);
+}
+
+/** True for a row pinned by its attrs. */
+export function isPinnedRow(row: Pick<MemoryRow, "attrs">): boolean {
+  return row.attrs?.[MEMORY_PINNED_ATTR] === true;
+}
 
 /** One table call requested by the write program. */
 interface TableCall {
-  method: keyof MemoryTable;
+  method: ProgramMethod;
   args: unknown[];
 }
 
+/** Table methods the write program calls (every required one). */
+type ProgramMethod = Exclude<keyof MemoryTable, "touchRead">;
+
 type Program<R> = Generator<TableCall, R, unknown>;
 
-function* call<K extends keyof MemoryTable>(method: K, ...args: Parameters<MemoryTable[K]>): Program<ReturnType<MemoryTable[K]>> {
+function* call<K extends ProgramMethod>(method: K, ...args: Parameters<MemoryTable[K]>): Program<ReturnType<MemoryTable[K]>> {
   return (yield { method, args }) as ReturnType<MemoryTable[K]>;
 }
 
@@ -208,6 +231,7 @@ const MEMORY_SECRET_PATTERNS: RegExp[] = [
 
 export function containsSecret(text: string): boolean {
   return (
+    containsKnownSecret(text) ||
     MEMORY_SECRET_PATTERNS.some((re) => re.test(text)) ||
     DEFAULT_REDACT_PATTERNS.some((re) => new RegExp(re.source, re.flags.replace("g", "")).test(text))
   );
@@ -471,11 +495,19 @@ function* writeProgram(op: MemoryWriteOp): Program<MemoryWriteResult> {
     }
   }
 
+  const previous = op.capturePrevious
+    ? {
+        previous: existing
+          ? { value: existing.value, attrs: existing.attrs ?? {}, expiresAt: existing.expiresAt, version: existing.version }
+          : null,
+      }
+    : {};
+
   if (op.kind === "delete") {
     if (existing) yield* call("remove", existing.id);
     const result = { version: 0, value: null };
     if (opKey) yield* call("opPut", opKey, result, now, fingerprint);
-    return { ...result, deduped: false, evicted: 0, ...(reportLegacyAbsent ? { legacyAbsent: true } : {}) };
+    return { ...result, deduped: false, evicted: 0, ...previous, ...(reportLegacyAbsent ? { legacyAbsent: true } : {}) };
   }
 
   const value = nextValue(op, existing?.value, existing !== undefined);
@@ -500,6 +532,7 @@ function* writeProgram(op: MemoryWriteOp): Program<MemoryWriteResult> {
 
   let expiresAt: number | null;
   if (scope === "subject") expiresAt = now + (op.subjectTtlMs ?? MEMORY_SUBJECT_DEFAULT_TTL_MS);
+  else if (op.clearTtl) expiresAt = null;
   else if (op.ttlMs !== undefined) expiresAt = now + op.ttlMs;
   else if (op.kind === "put") expiresAt = null;
   else expiresAt = existing?.expiresAt ?? null;
@@ -536,6 +569,14 @@ function* writeProgram(op: MemoryWriteOp): Program<MemoryWriteResult> {
         total -= v.bytes;
         evicted += 1;
       }
+    }
+    // Pinned rows are never evicted: if they alone fill the scope, refuse the write.
+    if (liveItems > limits.itemsPerScope || total > limits.bytesPerScope) {
+      throw new MemoryError(
+        "MEMORY_SCOPE_FULL",
+        `${scope} scope is full of pinned items (${liveItems} items, ${total} bytes); unpin or delete some first`,
+        { scope, items: liveItems, bytes: total, pinned: true },
+      );
     }
   }
 
@@ -581,7 +622,7 @@ function* writeProgram(op: MemoryWriteOp): Program<MemoryWriteResult> {
 
   const result = { version, value };
   if (opKey) yield* call("opPut", opKey, result, now, fingerprint);
-  return { ...result, deduped: false, evicted, ...(reportLegacyAbsent ? { legacyAbsent: true } : {}) };
+  return { ...result, deduped: false, evicted, ...previous, ...(reportLegacyAbsent ? { legacyAbsent: true } : {}) };
 }
 
 /** Filter rows by attrs equality; shared by backends. */
@@ -654,7 +695,21 @@ export class EngineMemoryBackend implements MemoryBackend {
     assertStorableText("memory scope", tuple);
     assertStorableText("memory key", key);
     const row = this.table.find(tuple, key);
-    return row && !isExpired(row, now) ? row : null;
+    if (!row || isExpired(row, now)) return null;
+    this.touch([row], now);
+    return row;
+  }
+
+  /** Mark rows as read (throttled); a failure here never fails the read. */
+  protected touch(rows: readonly MemoryRow[], now: number): void {
+    if (!this.table.touchRead) return;
+    const ids = staleReads(rows, now);
+    if (ids.length === 0) return;
+    try {
+      this.transaction(() => this.table.touchRead!(ids, now));
+    } catch {
+      /* best effort */
+    }
   }
 
   async list(tuple: MemoryTuple, opts: MemoryListOptions = {}): Promise<MemoryRow[]> {
@@ -663,9 +718,14 @@ export class EngineMemoryBackend implements MemoryBackend {
     assertStorableText("search prefix and attrs", [opts.prefix, opts.attrs]);
     const now = opts.now ?? Date.now();
     const limit = opts.limit !== undefined ? Math.max(0, opts.limit) : undefined;
-    if (!opts.attrs || Object.keys(opts.attrs).length === 0) return this.table.list(tuple, opts.prefix, now, limit);
-    const rows = this.table.list(tuple, opts.prefix, now).filter((r) => matchesAttrs(r, opts.attrs));
-    return limit !== undefined ? rows.slice(0, limit) : rows;
+    let rows: MemoryRow[];
+    if (!opts.attrs || Object.keys(opts.attrs).length === 0) rows = this.table.list(tuple, opts.prefix, now, limit);
+    else {
+      rows = this.table.list(tuple, opts.prefix, now).filter((r) => matchesAttrs(r, opts.attrs));
+      if (limit !== undefined) rows = rows.slice(0, limit);
+    }
+    this.touch(rows, now);
+    return rows;
   }
 
   async similarSubjects(q: MemorySimilarQuery): Promise<MemorySimilarGroup[]> {
@@ -721,7 +781,17 @@ export class AsyncEngineMemoryBackend implements MemoryBackend {
     assertStorableText("memory scope", tuple);
     assertStorableText("memory key", key);
     const row = await this.reader.find(tuple, key);
-    return row && !isExpired(row, now) ? row : null;
+    if (!row || isExpired(row, now)) return null;
+    await this.touch([row], now);
+    return row;
+  }
+
+  /** Mark rows as read (throttled); a failure here never fails the read. */
+  protected async touch(rows: readonly MemoryRow[], now: number): Promise<void> {
+    if (!this.reader.touchRead) return;
+    const ids = staleReads(rows, now);
+    if (ids.length === 0) return;
+    await this.reader.touchRead(ids, now).catch(() => {});
   }
 
   async list(tuple: MemoryTuple, opts: MemoryListOptions = {}): Promise<MemoryRow[]> {
@@ -730,9 +800,14 @@ export class AsyncEngineMemoryBackend implements MemoryBackend {
     assertStorableText("search prefix and attrs", [opts.prefix, opts.attrs]);
     const now = opts.now ?? Date.now();
     const limit = opts.limit !== undefined ? Math.max(0, opts.limit) : undefined;
-    if (!opts.attrs || Object.keys(opts.attrs).length === 0) return this.reader.list(tuple, opts.prefix, now, limit);
-    const rows = (await this.reader.list(tuple, opts.prefix, now)).filter((r) => matchesAttrs(r, opts.attrs));
-    return limit !== undefined ? rows.slice(0, limit) : rows;
+    let rows: MemoryRow[];
+    if (!opts.attrs || Object.keys(opts.attrs).length === 0) rows = await this.reader.list(tuple, opts.prefix, now, limit);
+    else {
+      rows = (await this.reader.list(tuple, opts.prefix, now)).filter((r) => matchesAttrs(r, opts.attrs));
+      if (limit !== undefined) rows = rows.slice(0, limit);
+    }
+    await this.touch(rows, now);
+    return rows;
   }
 
   async similarSubjects(q: MemorySimilarQuery): Promise<MemorySimilarGroup[]> {

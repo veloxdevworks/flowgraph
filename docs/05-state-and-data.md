@@ -331,7 +331,29 @@ Because state lives entirely in channels, it is exactly what the checkpointer pe
 - Secrets are never in state, so checkpoints are safe to persist and inspect.
 - `messages` channels grow over a run; for long agent loops, prefer the agent node's internal context management over stuffing everything into a graph channel.
 
-## 8. Long-term memory (`runtime.memory`)
+## 8. Memory: run memory and long-term memory (`runtime.memory`)
+
+There are two kinds of memory. **Run memory** (`scope: run`) is a key-value scratchpad for one thread: every node and agent in the thread can read and write it, it is checkpointed with the thread (so it resumes, forks and time-travels with it) and it goes away with the thread. It needs no configuration. **Long-term memory** (every other scope) outlives the thread and needs `runtime.memory`. A run can `promote` what it learned from run memory into a long-term scope.
+
+### Run memory
+
+```yaml
+- id: note-plan
+  type: memory
+  with: { op: put, scope: run, key: plan, value: "{{ state.plan }}" }
+
+- id: keep-findings
+  type: memory
+  with: { op: promote, prefix: "finding/", scope: graph, remove: true }   # copy into long-term memory
+```
+
+Run memory takes the same operations and value rules as other scopes (`put`, `patch`, `increment`, `append`, `delete`, `ifVersion`, attrs, secret detection). Limits are fixed: 8 KB per item, 500 items and 256 KB per thread; a full run scope rejects writes (`MEMORY_SCOPE_FULL`). A node sees its own writes immediately and other nodes see them from the next step, like any state update. Writes are stored as operations and replayed in order, so two parallel branches (or map items) that `increment` or `append` the same key both count; a compare-and-set that loses to a parallel branch is dropped. An embedded subgraph starts from the parent's run memory and its changes come back with the subgraph node's update. A placed (remote) subgraph does not see run memory.
+
+Reads with no explicit scope check `run` first. In a graph without `runtime.memory`, a `memory` node that names no scope uses `run`, and agents may recall from and `remember` into `scopes: [run]`; naming a long-term scope there is a `MEMORY_NOT_CONFIGURED` error. Run memory is kept in the reserved `__memory` channel; `getState(threadId).runMemory` returns it (key → `{ value, attrs, version, createdAt, updatedAt, writtenBy }`). Run memory writes do not emit `memory.write` (that event is for long-term memory).
+
+`promote` copies the run items named by `key` or `prefix` into `scope` (any long-term scope), merging the item's attrs with the node's `attrs`, and with `remove: true` deletes them from run memory. It returns `{ scope, promoted: [{ key, version }] }`.
+
+### Long-term memory
 
 Checkpointed state lives for one thread. **Memory** persists across threads and runs: learned fixes, counters, preferences, notes about an incident. It lives in the same database as the checkpointer (a `.flowgraph/checkpoints.db` sqlite file, or the Postgres database), in `fg_memory_*` tables.
 
@@ -364,10 +386,15 @@ Every item lives in one scope. The run's handle is pre-bound to its org, project
 | `org` | every graph in the org | `FLOWGRAPH_ORG` → `memory.org` in `.flowgraph/config.yaml` or `~/.config/flowgraph/config.yaml` → `local` |
 | `project` | every graph in the project | `FLOWGRAPH_PROJECT` → `memory.project` → normalized git origin (`github.com/acme/web`) → `path:<hash>` (with a notice) |
 | `graph` | runs of this graph (`metadata.name`) in the project | — |
-| `user` | this user's runs of this graph | `FLOWGRAPH_USER` → `memory.user` → `git config user.email` → OS username |
+| `agent` | every flow in the org that uses the same agent definition (`AGENT.md` `name`) | only on agent nodes with `with.agent` |
+| `user` (deprecated) | this user's runs of this graph | `FLOWGRAPH_USER` → `memory.user` → `git config user.email` → OS username |
 | `subject` | runs about the same subject in the project, across graphs | rendered from `runtime.memory.subject.key` at run start |
 
-Reads with no explicit scope check **user → subject → graph → project → org** and return the first hit. A thread's scope is bound when it starts; `resume` and `continue` reuse that binding even from a new process. The binding records the org, project, graph, user and (when the host supplies one) principal id; resuming or continuing the thread under a different identity, or starting a run on an existing thread id with a different identity or subject, fails with `MEMORY_SCOPE_MISMATCH` and leaves the binding unchanged. This includes a different user approving and resuming a paused HITL thread, and the same person resuming through a service principal; there is no delegated-resume opt-in yet. A stored principal id is only compared when the current identity also has one, so hosts are responsible for always supplying it. Embedded subgraphs use the root graph's scope.
+Reads with no explicit scope check **run → user → subject → graph → agent → project → org** and return the first hit.
+
+**User scope is deprecated.** It made two people running the same flow get different results. Naming it draws `MEMORY_USER_SCOPE_DEPRECATED`, an unscoped `memory` node write now goes to `graph`, and existing items stay readable until you move them with `flowgraph memory migrate-user <graph>` (your own items of that graph, into its graph scope; `--dry-run` lists them, and keys graph scope already holds are kept unless `--overwrite`).
+
+**Agent scope** is an agent definition's own memory: what it learned follows it into every flow, project and graph in the org that uses it. It exists only for an agent node that uses an `AGENT.md` (`with.agent`), and on that node's tool calls; elsewhere naming it is `MEMORY_SCOPE_UNAVAILABLE`. Rows are stored under the reserved project `@agent` with the agent's name as the graph, so no table changed (a run cannot be bound to project `@agent`). A thread's scope is bound when it starts; `resume` and `continue` reuse that binding even from a new process. The binding records the org, project, graph, user and (when the host supplies one) principal id; resuming or continuing the thread under a different identity, or starting a run on an existing thread id with a different identity or subject, fails with `MEMORY_SCOPE_MISMATCH` and leaves the binding unchanged. This includes a different user approving and resuming a paused HITL thread, and the same person resuming through a service principal; there is no delegated-resume opt-in yet. A stored principal id is only compared when the current identity also has one, so hosts are responsible for always supplying it. Embedded subgraphs use the root graph's scope.
 
 Subject keys come from run input, so they are a way to group memory, not an access boundary: anyone who can start a run in the project can name any subject. Keys starting with `sha256:` are reserved for `hash: true`.
 
@@ -377,7 +404,7 @@ Subject keys come from run input, so they are a way to group memory, not an acce
 - id: seen-before
   type: memory
   with:
-    op: get                      # get | search | put | patch | increment | append | delete
+    op: get                      # get | search | put | patch | increment | append | delete | promote | consolidate
     key: "fix/{{ state.errorSignature }}"
     scopes: [subject, graph]     # reads: optional, default precedence above
     output: { to: priorFix }     # → { key, scope, version, value, attrs } or null
@@ -392,7 +419,7 @@ Subject keys come from run input, so they are a way to group memory, not an acce
     by: 1
 ```
 
-`search` takes `prefix`, `attrs` (exact match on the item's indexed attributes) and `limit` (default 20, max 200). It walks the scopes narrowest first (user → subject → graph → project → org) and returns each key once — the narrowest copy wins — unless `ctx.memory.search(…, { dedupe: false })` is used. Writes accept `attrs` (≤ 8 scalar values), `ttl` ("7d"; ignored in subject scope, which uses the subject TTL), and `ifVersion` for compare-and-set (`0` = create only). `get` with `required: true` fails the node when the key is missing.
+`search` takes `prefix`, `attrs` (exact match on the item's indexed attributes) and `limit` (default 20, max 200). It walks the scopes narrowest first (run → user → subject → graph → project → org) and returns each key once — the narrowest copy wins — unless `ctx.memory.search(…, { dedupe: false })` is used. Writes accept `attrs` (≤ 8 scalar values), `ttl` ("7d"; ignored in subject scope, which uses the subject TTL), and `ifVersion` for compare-and-set (`0` = create only). `get` with `required: true` fails the node when the key is missing.
 
 ### `ctx.memory` in code
 
@@ -405,9 +432,11 @@ registerFunction("learnFix", async (input, ctx) => {
 });
 ```
 
-`ctx.memory` exists only when the graph declares `runtime.memory`. `increment`, `patch`, `append` and `delete` are atomic in the database; `update(scope, key, fn)` is a compare-and-set loop. Writes are **replay-safe**: a node that writes and is then retried or resumed (for example after `ctx.interrupt`) does not apply the same write twice. The replay id is the write itself — scope, key, operation and canonical arguments (object key order does not matter) — plus how many times that same write has already run in this attempt. A retry may reorder those writes, skip one or insert one; an `increment` or `append` that already ran is left as it was, and a write the retry adds runs once. Two identical writes in one attempt both run, and a retry of both still runs them once each. `update` dedupes on the scope and key, so a replay whose computed value changed still counts once. A top-level node uses its own id. A node under another node includes that path. A tool call's identity is its path (`tool:<n>` under the caller, the same path tool replay uses) plus the tool name and a hash of the arguments, so two calls do not share an occurrence count, and a later call at the same index with different arguments does not take an earlier call's result. A resume that skips a cached call still matches the call that runs again.
+`ctx.memory` exists only when the graph declares `runtime.memory`; it then reads and writes run memory too (`ctx.memory.put("run", …)`). Without `runtime.memory`, `memoryOf(ctx)` from `@flowgraph/core` returns a handle for run memory alone (`longTerm: false`; long-term scopes throw `MEMORY_NOT_CONFIGURED`). `increment`, `patch`, `append` and `delete` are atomic in the database; `update(scope, key, fn)` is a compare-and-set loop. Writes are **replay-safe**: a node that writes and is then retried or resumed (for example after `ctx.interrupt`) does not apply the same write twice. The replay id is the write itself — scope, key, operation and canonical arguments (object key order does not matter) — plus how many times that same write has already run in this attempt. A retry may reorder those writes, skip one or insert one; an `increment` or `append` that already ran is left as it was, and a write the retry adds runs once. Two identical writes in one attempt both run, and a retry of both still runs them once each. `update` dedupes on the scope and key, so a replay whose computed value changed still counts once. A top-level node uses its own id. A node under another node includes that path. A tool call's identity is its path (`tool:<n>` under the caller, the same path tool replay uses) plus the tool name and a hash of the arguments, so two calls do not share an occurrence count, and a later call at the same index with different arguments does not take an earlier call's result. A resume that skips a cached call still matches the call that runs again.
 
 In code, pass `idempotencyKey` when the payload is not stable across attempts (a timestamp, a fresh id) but the operation is. The key is bound to that operation's kind, scope and memory key. The first payload stored for that operation is the one a retry returns; a different payload does not write again. Reusing the key for a different kind, scope or memory key fails with `MEMORY_IDEMPOTENCY_CONFLICT` and writes nothing. A second call for the same operation in one attempt is a second write. The key is scoped to the node attempt (checkpoint thread and task), and it is a `ctx.memory` option, not a field of the `memory` node.
+
+Each committed write emits a `memory.write` event: `{ nodeId, op, scope, key, version, deduped }`, plus `tool: "remember"` when the agent's tool wrote it. It never carries the value, and a refused write emits nothing. Hosts use it to tell people that memory changed.
 
 Guards on every write: values must be JSON and within `itemBytes`; items that look like credentials (bearer tokens, `ghp_…`, `sk-…`, AWS keys, private keys) are refused with `MEMORY_SECRET_DETECTED`; a full scope evicts the oldest item or rejects (`MEMORY_SCOPE_FULL`).
 
@@ -476,6 +505,93 @@ memory:
 
 This gives the agent a `remember({ scope, key, value, attrs? })` tool. `scope` is required and limited to the listed scopes. Writes go through the same engine as the `memory` node — size and scope limits, secret detection, replay safety — and are attributed to the node. Errors come back to the model as `{ ok: false, error: "MEMORY_SECRET_DETECTED", … }` rather than failing the run. `keyPrefix` may not be empty. Allowing `org` or `project` scope draws a `MEMORY_AGENT_WRITES_WIDE` warning: whatever the model stores there — including text injected into its context — is recalled by every user and graph in that scope.
 
+`forget: true` adds a `forget({ scope, key })` tool that deletes one of the agent's own notes (a key under `keyPrefix`) in the same scopes. It counts toward `maxPerRun` with `remember`.
+
+### `search_memory` (`tools.search`)
+
+```yaml
+memory:
+  tools:
+    search: { scopes: [agent, graph], prefix: lesson/, limit: 10 }   # or search: true for the default scopes
+```
+
+Recall decides up front what the model sees; `search_memory({ prefix?, attrs?, scopes?, limit? })` lets it look things up during the run. It reads like `ctx.memory.search` (narrowest scope first, each key once), limited to the listed scopes and under the fixed `prefix`, at most `limit` items (default 10, max 50). Results come back as `{ ok, note, items: [{ key, scope, value, attrs, updatedAt }] }`, labelled as data, not instructions.
+
+### Memory defaults in `AGENT.md`
+
+An agent definition can carry `memory:` in its front-matter with the same fields as `with.memory` (`recall`, `agentWrites`, `tools`, `maxTokens`, `maxItems`). Every agent node that uses the definition starts from them, and each field the node sets in its own `with.memory` replaces the definition's. Without `runtime.memory` in the graph, only run-scope parts of these defaults work.
+
+### Sandbox profiles and memory
+
+A node under a [sandbox profile](./02-graph-spec.md#sandbox-what-a-node-may-reach) may use run memory, and long-term memory only in the scopes its profile lists:
+
+```yaml
+sandboxes:
+  triage:
+    read: [.]
+    memory: { read: [graph, agent, project], write: [agent] }   # omitted: run memory only
+```
+
+Writable scopes are readable too. Default reads skip scopes the profile does not allow; naming one, or writing outside `write`, is `MEMORY_SCOPE_FORBIDDEN` (returned to the model as a tool error by `remember`, `forget` and `search_memory`). Nested profiles all apply, as for paths.
+
+### Pinned items and eviction
+
+When a graph, agent or subject scope is full, the item used least recently goes first. "Used" means written or read: a `get`, a search or a recall marks an item as read (at most once an hour per item, best effort). An item with the attr `pinned: true` is never evicted and comes first in recall, ahead of nearer scopes. If pinned items alone fill a scope, a new key there fails with `MEMORY_SCOPE_FULL` instead of evicting them. Org and project scopes still reject when full, pinned or not.
+
+### Secrets
+
+Writes are refused with `MEMORY_SECRET_DETECTED` when the value, key or attrs look like a credential (well-known token shapes and `runtime.secrets.redact` patterns), and also when they contain a secret value the run has resolved (8 characters or more), even if it matches no pattern.
+
+### Undo and the org review queue
+
+A host can keep an undo journal and a review queue (`compileGraph(…, { memory: { backend, identity, review } })`). `openSqliteBackend` and `openPostgresBackend` return `review` stored next to memory; `createInMemoryReviewStore()` is the process-local one.
+
+- **Undo.** With a journal, every committed long-term write records the item as it was, and its `memory.write` event carries an `undoId`. `undoMemoryWrite(backend, review.journal, undoId)` puts the earlier value and attrs back (or deletes a key the write created). It fails with `MEMORY_UNDO_CONFLICT` when the item has changed since, and each entry is used once.
+- **Org proposals.** With a proposal store, the builtin `remember` and `forget` tools do not write to org scope directly. They queue a proposal, emit `memory.proposal`, and tell the model the change is waiting for review. Someone in the org applies it with `approveMemoryProposal(backend, review.proposals, id, by)` or drops it with `rejectMemoryProposal`. Every other write, including agent writes to other scopes and code calling `ctx.memory.put("org", …)`, applies at once and can be undone.
+- Undo entries and resolved proposals are swept after seven days (`MEMORY_REVIEW_RETENTION_MS`); pending proposals stay until someone resolves them.
+
+### Consolidation
+
+Memory that grows by small notes (`lesson/…`, `finding/…`) can be merged into one summary with the memory node's `consolidate` op, usually in a maintenance graph that asks a model to write the summary ([examples/memory-consolidation](../examples/memory-consolidation/)):
+
+```yaml
+- id: read
+  type: memory
+  with: { op: search, flow: triage, scopes: [graph], prefix: lesson/, limit: 200, output: { to: items } }
+# … an agent node writes state.summary from state.items …
+- id: merge
+  type: memory
+  with:
+    op: consolidate
+    flow: triage                 # another flow in this project; omit for this one
+    scope: graph                 # graph, agent (with agent: <name>), project, or org (needs allowOrg: true)
+    prefix: lesson/
+    key: lesson/summary
+    value: "{{ state.summary }}"
+    from: "{{ state.items }}"    # mark only these, and only if unchanged since the read
+    grace: 7d                    # default
+```
+
+The summary is written with attrs `source: consolidation` and `consolidatedFrom: <n>`. Each merged item is not deleted: it gets `consolidatedInto: <summary key>` and a TTL of `grace`, so recall, `search` and `search_memory` skip it at once and the sweep removes it after the grace period. Pinned items are never merged, and an item changed after the read is reported under `skipped`. The op returns `{ scope, key, version, consolidated, skipped, removeAfter }`. One run reads at most 200 items; run it again for more (the earlier summary is read and folded in).
+
+Until the grace period ends, `flowgraph memory unconsolidate <graph> --key lesson/summary [--flow triage]` (or `undoConsolidation` in code) puts the items back with their earlier expiry and removes the summary.
+
+`flow:` and `agent:` on `search` and `consolidate` point the node at another flow's graph memory or an agent's memory in the same org and project; sandbox limits still apply.
+
+### Memory on a server (`/v1/memory`)
+
+A server with durable memory (`FLOWGRAPH_MEMORY_BACKEND=sqlite` or `postgres`) serves it to other hosts. `createHttpMemoryClient({ baseUrl, token })` from `@flowgraph/core` returns a `backend` and `review` to pass to `compileGraph`, plus `undo`, `listProposals`, `approve` and `reject`.
+
+| Route | Purpose |
+|---|---|
+| `POST /v1/memory/get`, `/list`, `/write`, `/similar` | Backend reads and writes |
+| `POST /v1/memory/threads`, `GET /v1/memory/threads/:id` | Thread bindings |
+| `POST /v1/memory/undo/:id` | Undo a write (the server records an undo entry for each write) |
+| `GET`/`POST /v1/memory/proposals`, `GET /v1/memory/proposals/:id` | List or queue org proposals |
+| `POST /v1/memory/proposals/:id/approve`, `/reject` | Resolve a proposal |
+
+Every tuple must be in the caller's org, and user rows only the caller's own (`MEMORY_SCOPE_FORBIDDEN` otherwise). The server uses its own clock, caps limits at its defaults, records the caller as the writer, and keeps op ids per org. Any member of the org may approve or reject proposals; finer roles are not part of this release.
+
 ### `ctx.store` (LangGraph Store) compatibility
 
 `ctx.store` keeps working as a graph-scoped view onto the memory runtime: namespaces become key prefixes, so two graphs never see each other's `ctx.store` items.
@@ -499,6 +615,8 @@ The pre-v1 `runtime.store` YAML field was removed; use `runtime.memory` (or run 
 The server's runtime `checkpoint.backend` comes from its own config, not the uploaded graph. Who memory belongs to depends on the server's auth mode ([server README](../packages/server/README.md#auth)). With OIDC, each run writes as its caller (`org` from the token, `project` from a configured claim or `FLOWGRAPH_PROJECT`, `user` = the token subject), and only that caller can resume the thread. With the single shared token, or with auth off, every run on one server shares a single identity: `FLOWGRAPH_ORG` (required; with `FLOWGRAPH_MEMORY_BACKEND=postgres` or `sqlite` and no org the server refuses to start), `FLOWGRAPH_PROJECT` (default `local`) and `FLOWGRAPH_USER`. Either way, `ctx.store` in a server run is scoped to the same identity. On the default backend, a `runtime.memory` graph fails with `MEMORY_BACKEND_UNAVAILABLE` and a pointer to `FLOWGRAPH_MEMORY_BACKEND`. None of this applies to the CLI: local runs keep memory in the checkpoint file and never need the server. Plain graphs (no `runtime.memory`) keep the in-process `ctx.store`.
 
 > **Running more than one server replica?** Use `FLOWGRAPH_MEMORY_BACKEND=postgres`. With `sqlite`, each replica writes its own local file even when checkpoints are in a shared Postgres `DATABASE_URL`, so memory silently splits per replica: a run resumed on another replica, or the next run of the same graph, does not see what the first one wrote. Checkpoint thread deletion on that shared database re-checks the thread is still finished before removing it, so a replica that has marked the thread active is not swept by another replica. An active thread whose run stopped without recording a status is treated as abandoned once it has had no checkpoint for `activeTtl` (default 7 days); see [07 — Abandoned active threads](./07-runtime-and-execution.md#abandoned-active-threads).
+
+Hosts that show memory to the people who own it can list it with `browseMemoryItems(db, { org, scopes, project, graph, prefix, limit, offset })` from `@flowgraph/checkpoint-sqlite`: every live item across scopes and threads, newest first, each with its derived `scope`. It is a host API, not part of `ctx.memory`, which stays bound to one run.
 
 `compileGraph` never falls back to in-memory silently: `runtime.memory` without a durable host backend is a compile error, and `flowgraph validate` reports the same problem (`MEMORY_BACKEND_UNAVAILABLE`) before you run.
 

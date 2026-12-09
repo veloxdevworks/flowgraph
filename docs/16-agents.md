@@ -34,6 +34,9 @@ Prefer concrete suggestions over vague praise.
 | `name` | yes | Stable identifier shown in UIs |
 | `description` | no | Short summary for library listings |
 | `apiVersion` / `kind` | no | Optional metadata (`flowgraph/v1`, `Agent`) |
+| `memory` | no | Memory defaults for nodes that use this agent: `recall`, `agentWrites`, `tools`, `maxTokens`, `maxItems` (same shape as an agent node's `with.memory`; the node's own fields win). See [05 — Memory](./05-state-and-data.md#memory-defaults-in-agentmd) |
+
+An agent definition also has its own long-term memory, **agent scope**, keyed by `name` and shared by every flow in the org that uses it. Rename an agent and it starts with empty agent memory.
 
 The Markdown body **is** the system prompt. It supports the same expression templating as inline `system` / `prompt` (`{{ state.* }}`, `{{ input.* }}`, etc.).
 

@@ -13,6 +13,7 @@ import { attachSse } from "./sse.js";
 import { matchPath, PayloadTooLargeError, readJsonBody, sendJson } from "./util.js";
 import { ArtifactTooLargeError } from "../artifact-store.js";
 import { mintVoiceClientSecret, VoiceRequestError } from "../voice.js";
+import { handleMemoryRest } from "./memory-routes.js";
 
 export async function handleRest(
   req: IncomingMessage,
@@ -38,6 +39,8 @@ export async function handleRest(
     });
     return true;
   }
+
+  if (pathname.startsWith("/v1/memory/")) return handleMemoryRest(req, res, service, url, principal);
 
   if (method === "POST" && pathname === "/voice/client-secrets") {
     try {

@@ -19,6 +19,13 @@ import {
   type MemorySimilarQuery,
   type MemoryThreadBinding,
   type MemoryTuple,
+  type MemoryProposal,
+  type MemoryProposalStatus,
+  type MemoryProposalStore,
+  type MemoryScopeName,
+  type MemoryUndoEntry,
+  type MemoryUndoJournal,
+  MEMORY_REVIEW_RETENTION_MS,
 } from "@flowgraph/core";
 
 /** Anything that can run a query: the pool or one checked-out client. */
@@ -140,6 +147,43 @@ CREATE TABLE {s}.fg_thread_owners (
 );
 `,
   },
+  {
+    // Undo journal and the review queue for agent writes to org scope.
+    version: 6,
+    sql: `
+CREATE TABLE {s}.fg_memory_undo (
+  id         TEXT   COLLATE "C" NOT NULL PRIMARY KEY,
+  tuple      JSONB  NOT NULL,
+  scope      TEXT   NOT NULL,
+  key        TEXT   COLLATE "C" NOT NULL,
+  version    INTEGER NOT NULL,
+  previous   JSONB,
+  created_at BIGINT NOT NULL,
+  run_id     TEXT,
+  node_id    TEXT
+);
+CREATE INDEX fg_memory_undo_created ON {s}.fg_memory_undo (created_at);
+CREATE TABLE {s}.fg_memory_proposals (
+  id          TEXT   COLLATE "C" NOT NULL PRIMARY KEY,
+  org         TEXT   COLLATE "C" NOT NULL,
+  tuple       JSONB  NOT NULL,
+  scope       TEXT   NOT NULL,
+  key         TEXT   COLLATE "C" NOT NULL,
+  kind        TEXT   NOT NULL CHECK (kind IN ('put', 'delete')),
+  value       JSONB,
+  attrs       JSONB,
+  status      TEXT   NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+  created_at  BIGINT NOT NULL,
+  agent       TEXT,
+  node_id     TEXT,
+  run_id      TEXT,
+  dedupe_key  TEXT   UNIQUE,
+  resolved_at BIGINT,
+  resolved_by TEXT
+);
+CREATE INDEX fg_memory_proposals_org ON {s}.fg_memory_proposals (org, status, created_at DESC);
+`,
+  },
 ];
 
 const IDENT = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/;
@@ -218,6 +262,7 @@ interface RawRow {
   expires_at: string | number | null;
   written_by: string | null;
   written_by_run: string | null;
+  last_read_at?: string | number | null;
 }
 
 function fromRaw(r: RawRow): MemoryRow {
@@ -239,6 +284,7 @@ function fromRaw(r: RawRow): MemoryRow {
     expiresAt: r.expires_at === null ? null : Number(r.expires_at),
     writtenBy: r.written_by,
     writtenByRun: r.written_by_run,
+    lastReadAt: r.last_read_at === null || r.last_read_at === undefined ? null : Number(r.last_read_at),
   };
 }
 
@@ -307,6 +353,10 @@ class PostgresMemoryTable implements AsyncMemoryWriteTable {
   async remove(id: number) {
     await this.q(`DELETE FROM ${this.s}.fg_memory_items WHERE id = $1`, [id]);
   }
+  async touchRead(ids: readonly number[], now: number) {
+    if (ids.length === 0) return;
+    await this.q(`UPDATE ${this.s}.fg_memory_items SET last_read_at = $1 WHERE id = ANY($2::bigint[])`, [now, [...ids]]);
+  }
   async removeExpired(t: MemoryTuple, now: number) {
     await this.q(`DELETE FROM ${this.s}.fg_memory_items WHERE ${T} AND expires_at IS NOT NULL AND expires_at <= $7`, [...tp(t), now]);
   }
@@ -319,8 +369,10 @@ class PostgresMemoryTable implements AsyncMemoryWriteTable {
   }
   async oldest(t: MemoryTuple, limit: number, excludeKey: string, now: number) {
     const r = await this.q<RawRow>(
+      // Least recently used (written or read) first; pinned rows are never evicted.
       `SELECT * FROM ${this.s}.fg_memory_items WHERE ${T} AND key <> $7 AND ${live("$8")}
-        ORDER BY updated_at ASC, id ASC LIMIT $9`,
+        AND NOT (attrs @> '{"pinned": true}'::jsonb)
+        ORDER BY GREATEST(updated_at, COALESCE(last_read_at, 0)) ASC, id ASC LIMIT $9`,
       [...tp(t), excludeKey, now, limit],
     );
     return r.rows.map(fromRaw);
@@ -556,7 +608,12 @@ export async function maybeSweepPostgres(backend: PostgresMemoryBackend, interva
     );
     return true;
   });
-  return claimed ? backend.sweep(now) : 0;
+  if (!claimed) return 0;
+  let n = await backend.sweep(now);
+  const before = now - MEMORY_REVIEW_RETENTION_MS;
+  n += (await backend.pool.query(`DELETE FROM ${s}.fg_memory_undo WHERE created_at < $1`, [before])).rowCount ?? 0;
+  n += (await backend.pool.query(`DELETE FROM ${s}.fg_memory_proposals WHERE status <> 'pending' AND resolved_at < $1`, [before])).rowCount ?? 0;
+  return n;
 }
 
 /**
@@ -621,6 +678,128 @@ export async function createPostgresThreadOwnerRegistry(pool: Pool, opts: Postgr
       checkThreadOwnerArgs(threadId);
       const r = await pool.query<Raw>(select, [threadId]);
       return r.rows[0] ? rec(r.rows[0]) : undefined;
+    },
+  };
+}
+
+let reviewSeq = 0;
+const reviewId = (prefix: string) =>
+  `${prefix}_${Date.now().toString(36)}${(reviewSeq++ % 1296).toString(36).padStart(2, "0")}${Math.random().toString(36).slice(2, 8)}`;
+const num = (v: string | number | null): number | undefined => (v === null ? undefined : Number(v));
+
+/**
+ * Undo journal and org proposal store in the memory schema (memory schema 6),
+ * for `MemoryHostOptions.review`.
+ */
+export async function createPostgresMemoryReview(
+  pool: Pool,
+  opts: PostgresMemoryOptions = {},
+): Promise<{ journal: MemoryUndoJournal; proposals: MemoryProposalStore }> {
+  const schema = opts.schema ?? "public";
+  const s = quoteSchema(schema);
+  if (opts.migrate !== false) await migratePostgresMemorySchema(pool, schema);
+  type RawUndo = {
+    id: string; tuple: MemoryTuple; scope: string; key: string; version: number;
+    previous: MemoryUndoEntry["previous"]; created_at: string; run_id: string | null; node_id: string | null;
+  };
+  type RawProposal = {
+    id: string; tuple: MemoryTuple; scope: string; key: string; kind: "put" | "delete"; value: unknown; attrs: Record<string, unknown> | null;
+    status: MemoryProposalStatus; created_at: string; agent: string | null; node_id: string | null; run_id: string | null;
+    resolved_at: string | null; resolved_by: string | null;
+  };
+  const proposal = (r: RawProposal): MemoryProposal => ({
+    id: r.id,
+    tuple: r.tuple,
+    scope: r.scope as MemoryScopeName,
+    key: r.key,
+    kind: r.kind,
+    ...(r.kind === "put" ? { value: r.value } : {}),
+    ...(r.attrs !== null ? { attrs: r.attrs } : {}),
+    status: r.status,
+    createdAt: Number(r.created_at),
+    ...(r.agent !== null ? { agent: r.agent } : {}),
+    ...(r.node_id !== null ? { nodeId: r.node_id } : {}),
+    ...(r.run_id !== null ? { runId: r.run_id } : {}),
+    ...(r.resolved_at !== null ? { resolvedAt: num(r.resolved_at) } : {}),
+    ...(r.resolved_by !== null ? { resolvedBy: r.resolved_by } : {}),
+  });
+  return {
+    journal: {
+      async record(e) {
+        const id = reviewId("mu");
+        await pool.query(
+          `INSERT INTO ${s}.fg_memory_undo (id, tuple, scope, key, version, previous, created_at, run_id, node_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
+          [id, JSON.stringify(e.tuple), e.scope, e.key, e.version, e.previous === null ? null : JSON.stringify(e.previous),
+            e.createdAt, e.runId ?? null, e.nodeId ?? null],
+        );
+        return id;
+      },
+      async get(id) {
+        const r = (await pool.query<RawUndo>(`SELECT * FROM ${s}.fg_memory_undo WHERE id = $1`, [id])).rows[0];
+        if (!r) return undefined;
+        return {
+          id: r.id, tuple: r.tuple, scope: r.scope as MemoryScopeName, key: r.key, version: Number(r.version),
+          previous: r.previous ?? null, createdAt: Number(r.created_at),
+          ...(r.run_id !== null ? { runId: r.run_id } : {}),
+          ...(r.node_id !== null ? { nodeId: r.node_id } : {}),
+        };
+      },
+      async delete(id) {
+        await pool.query(`DELETE FROM ${s}.fg_memory_undo WHERE id = $1`, [id]);
+      },
+      async sweep(before) {
+        return (await pool.query(`DELETE FROM ${s}.fg_memory_undo WHERE created_at < $1`, [before])).rowCount ?? 0;
+      },
+    },
+    proposals: {
+      async propose({ dedupeKey, ...p }) {
+        const id = reviewId("mp");
+        const ins = await pool.query<{ id: string }>(
+          `INSERT INTO ${s}.fg_memory_proposals
+            (id, org, tuple, scope, key, kind, value, attrs, created_at, agent, node_id, run_id, dedupe_key)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+            ON CONFLICT (dedupe_key) DO NOTHING RETURNING id`,
+          [id, p.tuple.org, JSON.stringify(p.tuple), p.scope, p.key, p.kind,
+            p.kind === "put" ? JSON.stringify(p.value ?? null) : null,
+            p.attrs !== undefined ? JSON.stringify(p.attrs) : null,
+            p.createdAt, p.agent ?? null, p.nodeId ?? null, p.runId ?? null, dedupeKey ?? null],
+        );
+        if (ins.rows[0]) return ins.rows[0].id;
+        const seen = await pool.query<{ id: string }>(`SELECT id FROM ${s}.fg_memory_proposals WHERE dedupe_key = $1`, [dedupeKey]);
+        return seen.rows[0]!.id;
+      },
+      async get(id) {
+        const r = (await pool.query<RawProposal>(`SELECT * FROM ${s}.fg_memory_proposals WHERE id = $1`, [id])).rows[0];
+        return r ? proposal(r) : undefined;
+      },
+      async list(q) {
+        const r = await pool.query<RawProposal>(
+          `SELECT * FROM ${s}.fg_memory_proposals WHERE org = $1 AND ($2::text IS NULL OR status = $2)
+            ORDER BY created_at DESC, id ASC LIMIT $3`,
+          [q.org, q.status ?? null, q.limit ?? 100],
+        );
+        return r.rows.map(proposal);
+      },
+      async resolve(id, status, by, now) {
+        const r = await pool.query<RawProposal>(
+          `UPDATE ${s}.fg_memory_proposals SET status = $1, resolved_by = $2, resolved_at = $3
+            WHERE id = $4 AND status = 'pending' RETURNING *`,
+          [status, by, now, id],
+        );
+        return r.rows[0] ? proposal(r.rows[0]) : undefined;
+      },
+      async reopen(id, by, resolvedAt) {
+        const r = await pool.query(
+          `UPDATE ${s}.fg_memory_proposals SET status = 'pending', resolved_by = NULL, resolved_at = NULL
+            WHERE id = $1 AND status = 'approved' AND resolved_by = $2 AND resolved_at = $3`,
+          [id, by, resolvedAt],
+        );
+        return (r.rowCount ?? 0) > 0;
+      },
+      async sweep(before) {
+        return (await pool.query(`DELETE FROM ${s}.fg_memory_proposals WHERE status <> 'pending' AND resolved_at < $1`, [before])).rowCount ?? 0;
+      },
     },
   };
 }

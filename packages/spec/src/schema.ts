@@ -360,10 +360,16 @@ export const BaseWithSchema = z.object({
   output: OutputMappingSchema.optional(),
 });
 
-export const MemoryScopeSchema = z.enum(["org", "project", "graph", "user", "subject"], {
+/**
+ * `run` is the thread's own scratchpad: kept in checkpointed state, shared by
+ * every node of the thread, gone with the thread. The rest are long-term.
+ * `agent` is an agent definition's own memory, shared org-wide by every flow
+ * that uses it. `user` is deprecated (migrate it to graph).
+ */
+export const MemoryScopeSchema = z.enum(["run", "org", "project", "graph", "agent", "user", "subject"], {
   errorMap: (issue, ctx) =>
     issue.code === "invalid_enum_value"
-      ? { message: `must be one of org | project | graph | user | subject (got "${String(issue.received)}")` }
+      ? { message: `must be one of run | org | project | graph | agent | subject (got "${String(issue.received)}")` }
       : { message: ctx.defaultError },
 });
 
@@ -390,7 +396,7 @@ export const SimilarSubjectsSchema = z
 export const MemoryRecallBlockSchema = z
   .object({
     id: RecallIdSchema,
-    /** Scopes to read (default: user > subject > graph > project > org). */
+    /** Scopes to read (default: run > subject > graph > agent > project > org, plus legacy user). */
     scopes: z.array(MemoryScopeSchema).min(1).optional(),
     /** Key prefix (templates ok). */
     prefix: z.string().optional(),
@@ -424,6 +430,32 @@ export const AgentMemoryWritesSchema = z
     attrs: z.record(z.unknown()).optional(),
     /** Per-item TTL for non-subject writes, e.g. 90d. */
     ttl: DurationSchema.optional(),
+    /** Also give the model a `forget` tool that deletes its own notes (keys under keyPrefix) in these scopes. */
+    forget: z.boolean().optional(),
+  })
+  .strict();
+
+/** Memory tools the model may call on its own (beyond recall, which is automatic). */
+export const AgentMemoryToolsSchema = z
+  .object({
+    /**
+     * `search_memory`: look up memory by key prefix and attrs. true reads the
+     * default scopes; an object limits the scopes and sets a fixed prefix.
+     */
+    search: z
+      .union([
+        z.boolean(),
+        z
+          .object({
+            scopes: z.array(MemoryScopeSchema).min(1).optional(),
+            /** Fixed prefix put in front of whatever prefix the model asks for. */
+            prefix: z.string().optional(),
+            /** Max items per call (default 10, max 50). */
+            limit: z.number().int().min(1).max(50).optional(),
+          })
+          .strict(),
+      ])
+      .optional(),
   })
   .strict();
 
@@ -436,6 +468,8 @@ export const AgentMemorySchema = z
     recall: z.array(MemoryRecallBlockSchema).optional(),
     /** Enables the builtin `remember` tool. */
     agentWrites: AgentMemoryWritesSchema.optional(),
+    /** Builtin memory tools: `search_memory`. */
+    tools: AgentMemoryToolsSchema.optional(),
   })
   .strict();
 
@@ -757,21 +791,24 @@ export const FunctionWithSchema = BaseWithSchema.extend({
   input: relocatedField(NODE_INPUT_MOVED),
 });
 
-// memory node — read/write scoped durable memory (requires runtime.memory)
-export const MemoryOpSchema = z.enum(["get", "search", "put", "patch", "increment", "append", "delete"]);
+// memory node — read/write run memory and scoped long-term memory (long-term scopes need runtime.memory)
+export const MemoryOpSchema = z.enum(["get", "search", "put", "patch", "increment", "append", "delete", "promote", "consolidate"]);
 
 export const MemoryWithSchema = BaseWithSchema.extend({
   op: MemoryOpSchema,
   /**
-   * Target scope for writes. Omitted: user (or graph when the run has no user),
-   * with a MEMORY_SCOPE_IMPLICIT lint warning. Required for subject/project/org.
+   * Target scope for writes and promote. Omitted: run when the graph has no
+   * runtime.memory; otherwise graph, with a MEMORY_SCOPE_IMPLICIT lint warning.
+   * Required for subject/project/org and promote.
    */
   scope: MemoryScopeSchema.optional(),
-  /** Read scopes for get/search, in order. Default: user, subject, graph, project, org. */
+  /** Read scopes for get/search, in order. Default: run, user, subject, graph, project, org. */
   scopes: z.array(MemoryScopeSchema).min(1).optional(),
   key: z.string().optional(),
-  /** search: key prefix. */
+  /** search / promote: key prefix. */
   prefix: z.string().optional(),
+  /** promote: delete the run items once they are copied (default false). */
+  remove: z.boolean().optional(),
   /** put/patch: the value; append: the item. Templates are rendered. */
   value: z.unknown().optional(),
   attrs: z.record(z.unknown()).optional(),
@@ -787,8 +824,46 @@ export const MemoryWithSchema = BaseWithSchema.extend({
   limit: z.number().int().positive().max(200).optional(),
   /** get: fail the node when the key is absent. */
   required: z.boolean().optional(),
+  /** consolidate: how long the merged originals stay restorable before they are swept (default 7d). */
+  grace: DurationSchema.optional(),
+  /** consolidate: the items the summary covers (a search result or keys); only these are marked. Templates are rendered. */
+  from: z.unknown().optional(),
+  /** consolidate: allow org scope (every flow in the org reads it). */
+  allowOrg: z.boolean().optional(),
+  /** search / consolidate: another flow in this project whose graph-scope memory to use (maintenance graphs). */
+  flow: z.string().optional(),
+  /** search / consolidate: an agent definition's name whose agent-scope memory to use. */
+  agent: z.string().optional(),
 }).superRefine((v, ctx) => {
-  if (v.op !== "search" && !v.key) ctx.addIssue({ code: "custom", path: ["key"], message: `op "${v.op}" requires key` });
+  if (v.op === "promote") {
+    if (!v.key && v.prefix === undefined) ctx.addIssue({ code: "custom", path: ["key"], message: 'op "promote" requires key or prefix' });
+    if (v.key && v.prefix !== undefined) ctx.addIssue({ code: "custom", path: ["prefix"], message: 'op "promote" takes key or prefix, not both' });
+    if (v.scope === undefined || v.scope === "run") {
+      ctx.addIssue({ code: "custom", path: ["scope"], message: 'op "promote" requires scope: the long-term scope to copy run memory into' });
+    }
+    if (v.scopes !== undefined) ctx.addIssue({ code: "custom", path: ["scopes"], message: 'op "promote" reads run memory only; use scope for the target' });
+  } else if (v.op !== "search" && !v.key) ctx.addIssue({ code: "custom", path: ["key"], message: `op "${v.op}" requires key` });
+  if (v.op === "consolidate") {
+    if (!v.prefix) ctx.addIssue({ code: "custom", path: ["prefix"], message: 'op "consolidate" requires prefix: the items to merge' });
+    if (v.value === undefined) ctx.addIssue({ code: "custom", path: ["value"], message: 'op "consolidate" requires value: the summary' });
+    if (v.scope === undefined || v.scope === "run" || v.scope === "user" || v.scope === "subject") {
+      ctx.addIssue({ code: "custom", path: ["scope"], message: 'op "consolidate" requires scope: graph, agent, project or org' });
+    }
+    if (v.scope === "org" && v.allowOrg !== true) {
+      ctx.addIssue({ code: "custom", path: ["allowOrg"], message: 'consolidating org memory requires allowOrg: true' });
+    }
+  }
+  if (v.op !== "consolidate" && v.op !== "search") {
+    for (const f of ["flow", "agent"] as const) {
+      if (v[f] !== undefined) ctx.addIssue({ code: "custom", path: [f], message: `${f} applies to ops "search" and "consolidate" only` });
+    }
+  }
+  if (v.op !== "consolidate") {
+    for (const f of ["grace", "from", "allowOrg"] as const) {
+      if (v[f] !== undefined) ctx.addIssue({ code: "custom", path: [f], message: `${f} applies to op "consolidate" only` });
+    }
+  }
+  if (v.remove !== undefined && v.op !== "promote") ctx.addIssue({ code: "custom", path: ["remove"], message: 'remove applies to op "promote" only' });
   if ((v.op === "put" || v.op === "patch" || v.op === "append") && v.value === undefined) {
     ctx.addIssue({ code: "custom", path: ["value"], message: `op "${v.op}" requires value` });
   }
@@ -1292,6 +1367,14 @@ export const SandboxProfileSchema = z
     write: z.array(SandboxRootSchema).optional().describe("Writable roots; also readable"),
     commands: z.array(SandboxCommandSchema).optional().describe("Command patterns a node may run, e.g. \"git status\", \"pnpm test *\""),
     network: z.array(SandboxHostSchema).optional().describe("Network hosts, e.g. api.github.com, *.npmjs.org, or *"),
+    memory: z
+      .object({
+        read: z.array(MemoryScopeSchema).optional().describe("Long-term memory scopes the node may read"),
+        write: z.array(MemoryScopeSchema).optional().describe("Long-term memory scopes the node may write"),
+      })
+      .strict()
+      .optional()
+      .describe("Long-term memory the node may use; run memory is always allowed. Omitted: run memory only"),
     mcp: z
       .array(SandboxMcpGrantSchema)
       .optional()

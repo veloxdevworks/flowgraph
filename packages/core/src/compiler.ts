@@ -33,7 +33,8 @@ import {
 } from "./context.js";
 import type { NodeResult } from "./registry.js";
 import { createMapMemo, mapMemoGeneration, clearMapMemo } from "./runtime/map-memo.js";
-import { buildStateAnnotation, channelReducerAndDefault, reduceMapCollect, REPLAY_WORKSPACE_CHANNEL, WORKSPACE_CHANNEL, WORKSPACE_NODES_CHANNEL, ONCE_CHANNEL, MAP_COLLECT_CHANNEL, MAP_TASK_CHANNEL, SERVICES_CHANNEL, WORKTREES_CHANNEL, ISSUES_CHANNEL, RESERVED_STATE_CHANNELS } from "./runtime/state-annotation.js";
+import { buildStateAnnotation, channelReducerAndDefault, reduceMapCollect, REPLAY_WORKSPACE_CHANNEL, WORKSPACE_CHANNEL, WORKSPACE_NODES_CHANNEL, ONCE_CHANNEL, MAP_COLLECT_CHANNEL, MAP_TASK_CHANNEL, SERVICES_CHANNEL, WORKTREES_CHANNEL, ISSUES_CHANNEL, RESERVED_STATE_CHANNELS, RUN_MEMORY_CHANNEL } from "./runtime/state-annotation.js";
+import { createRunMemory, nodeMemory, RUN_MEMORY, type RunMemoryOp, type RunMemoryState } from "./memory/run-memory.js";
 import { canonicalWorkspace, savedWorkspace, workspaceDeclarations, assertWorkspaceDeclarations, workspaceError } from "./runtime/thread-workspace.js";
 import { FlowgraphMemorySaver } from "./checkpoint/memory-saver.js";
 import {
@@ -114,6 +115,8 @@ import { GRAPH_SANDBOXES, NODE_SANDBOX, assertSandboxSupported, nodeSandboxStack
 import { finishInterruptDeadline, preserveInterruptDeadline, seedInterruptDeadlines, interruptFingerprint } from "./runtime/interrupt-lifecycle.js";
 import { MemoryRuntime, MEMORY_RUNTIME, createEphemeralMemoryRuntime, LOCAL_MEMORY_IDENTITY, type RuntimeMemoryConfig } from "./memory/runtime.js";
 import { MemoryError, type MemoryBackend, type MemoryIdentity } from "./memory/types.js";
+import type { ScopedMemory } from "./memory/handle.js";
+import type { MemoryReviewHooks } from "./memory/review.js";
 import {
   NODE_POLICY,
   assertGraphRuntimeAllowed,
@@ -376,6 +379,8 @@ export interface GateSweep {
 
 export interface StateSnapshot {
   values: Record<string, unknown>;
+  /** The thread's run memory (`scope: run`) at this checkpoint, when it holds any. */
+  runMemory?: RunMemoryState | undefined;
   next: string[];
   checkpointId?: string | undefined;
   interrupts: InterruptInfo[];
@@ -1453,8 +1458,10 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
         reason: `Paused before: ${next.join(", ")}`,
       });
     }
+    const runMemory = (snap.values as Record<string, unknown> | undefined)?.[RUN_MEMORY_CHANNEL] as RunMemoryState | undefined;
     return {
       values: stripReserved(snap.values),
+      ...(runMemory && Object.keys(runMemory).length > 0 ? { runMemory } : {}),
       next,
       checkpointId: snap.config?.configurable?.checkpoint_id,
       createdAt: snap.createdAt,
@@ -1996,7 +2003,7 @@ async function assembleCompiledLangGraph(
     const scope = { nodeId: nodeSpec.id, nodeType: nodeSpec.type };
     const nsRecord = nodeSpec as unknown as Record<string, unknown>;
 
-    type NodeRun = { res: NodeResult; ctx: NodeRunContext & { _onceUpdates: Record<string, unknown>; _issueUpdates: RunIssue[] } };
+    type NodeRun = { res: NodeResult; ctx: NodeRunContext & { _onceUpdates: Record<string, unknown>; _issueUpdates: RunIssue[]; _runMemoryUpdates: RunMemoryOp[] } };
     const stopsOnTimeout = compiled.capabilities?.stopsOnTimeout === true;
     const receivesTimeoutSignal = stopsOnTimeout || compiled.capabilities?.receivesTimeoutSignal === true;
     const runOnce = (
@@ -2031,6 +2038,7 @@ async function assembleCompiledLangGraph(
       const sealed = { ...dropUnownedReserved(update, nodeSpec.type, opts.nodePolicy) };
       if (Object.keys(run.ctx._onceUpdates).length > 0) sealed[ONCE_CHANNEL] = run.ctx._onceUpdates;
       if (run.ctx._issueUpdates.length > 0) sealed[ISSUES_CHANNEL] = run.ctx._issueUpdates;
+      if (run.ctx._runMemoryUpdates.length > 0) sealed[RUN_MEMORY_CHANNEL] = run.ctx._runMemoryUpdates;
       return (events.redact?.(sealed) ?? sealed) as Record<string, unknown>;
     };
     const finalizeUpdate = (run: NodeRun): Record<string, unknown> => sealUpdate(resultToUpdate(run.res), run);
@@ -2551,6 +2559,12 @@ export interface MemoryHostOptions {
   backend: MemoryBackend;
   /** Org/project/user for scope tuples. Default org "local", project "local", no user. */
   identity?: MemoryIdentity | undefined;
+  /**
+   * Undo journal and org proposal store. With a journal every `memory.write`
+   * event carries an `undoId`; with a proposal store the builtin agent tools
+   * queue org-scope writes for review instead of applying them.
+   */
+  review?: MemoryReviewHooks | undefined;
 }
 
 function memoryUnavailable(what: string, checkpoint: string | undefined, hostHint?: string): MemoryError {
@@ -2607,7 +2621,7 @@ function resolveMemory(
     const wantsDurable = !!memCfg && (memCfg.backend ?? "checkpoint") === "checkpoint";
     const fallbackIdentity = opts.memoryIdentity ?? LOCAL_MEMORY_IDENTITY;
     const ephemeral = () =>
-      createEphemeralMemoryRuntime(graph, { config: memCfg, exposeMemory, identity: host?.identity ?? fallbackIdentity });
+      createEphemeralMemoryRuntime(graph, { config: memCfg, exposeMemory, identity: host?.identity ?? fallbackIdentity, review: host?.review });
     if (memCfg?.backend === "memory") {
       runtime = ephemeral();
     } else if (host && exposeMemory) {
@@ -2619,6 +2633,7 @@ function resolveMemory(
         graph,
         config: memCfg,
         exposeMemory,
+        review: host.review,
       });
     } else if (wantsDurable && !ephemeralOk) {
       const ck = spec.runtime?.checkpoint;
@@ -3162,6 +3177,7 @@ function buildNodeCtx(
   const _onceUpdates: Record<string, unknown> = {};
   const existingIssues = (state[ISSUES_CHANNEL] as RunIssue[] | undefined) ?? [];
   const _issueUpdates: RunIssue[] = [];
+  const _runMemoryUpdates: RunMemoryOp[] = [];
   const seenIssueKeys = new Set(existingIssues.map((i) => issueDedupeKey(i)));
   const parentSpanId = typeof nodeSpec["__parentSpanId"] === "string" ? nodeSpec["__parentSpanId"] : undefined;
 
@@ -3180,6 +3196,7 @@ function buildNodeCtx(
     _input: Record<string, unknown>;
     _onceUpdates: Record<string, unknown>;
     _issueUpdates: RunIssue[];
+    _runMemoryUpdates: RunMemoryOp[];
     _lgConfig?: LangGraphRunnableConfig;
   } = {
     ...(base as RunContext),
@@ -3196,6 +3213,7 @@ function buildNodeCtx(
     _input,
     _onceUpdates,
     _issueUpdates,
+    _runMemoryUpdates,
     render(template: string, extra: Record<string, unknown> = {}) {
       const issues = [...existingIssues, ..._issueUpdates];
       return renderDeep(template, {
@@ -3256,13 +3274,28 @@ function buildNodeCtx(
   const signal = runSignalOf(lgConfig, base.signal);
   if (signal !== undefined) ctx.signal = signal;
   else delete ctx.signal;
+  // Run memory: the thread's checkpointed scratchpad. Writes land in this
+  // attempt's overlay at once and reach the channel with the node's update.
+  const runMemory = createRunMemory(
+    state[RUN_MEMORY_CHANNEL] as RunMemoryState | undefined,
+    (op) => _runMemoryUpdates.push((events.redact?.(op) ?? op) as RunMemoryOp),
+    nodeId,
+  );
+  (ctx as unknown as Record<symbol, unknown>)[RUN_MEMORY] = runMemory;
   const memoryRuntime = (base as Record<symbol, unknown>)[MEMORY_RUNTIME] as MemoryRuntime | undefined;
+  let durableMemory: ScopedMemory | undefined;
   if (memoryRuntime?.exposeMemory) {
     const conf = (lgConfig?.configurable ?? {}) as Record<string, unknown>;
     const threadId = typeof conf["thread_id"] === "string" ? conf["thread_id"] : meta?.threadId;
-    const memory = memoryRuntime.memoryForConfig(lgConfig, nodeId, { runId: meta?.runId, threadId });
-    if (memory) ctx.memory = memory;
+    durableMemory = memoryRuntime.memoryForConfig(lgConfig, nodeId, {
+      runId: meta?.runId,
+      threadId,
+      onWrite: (w) => ctx.emit("memory.write", { nodeId, ...w }),
+    });
   }
+  // ctx.memory stays absent without runtime.memory (code checks for it to
+  // detect long-term memory); memoryOf(ctx) reaches run memory either way.
+  if (durableMemory) ctx.memory = nodeMemory(durableMemory, runMemory, ctx);
   return ctx;
 }
 
@@ -3607,7 +3640,7 @@ function addCheckpointedMap(
           if (signal && innerReceivesTimeoutSignal) nodeCtx.signal = signal;
           return runMapItem(buildCtx, mapId, config, state, nodeCtx, task, memo).then((value) => {
             finishInterruptDeadline(runScopeOf(itemLgConfig), itemId);
-            return { value, onceUpdates: nodeCtx._onceUpdates, issueUpdates: nodeCtx._issueUpdates };
+            return { value, onceUpdates: nodeCtx._onceUpdates, issueUpdates: nodeCtx._issueUpdates, runMemoryUpdates: nodeCtx._runMemoryUpdates };
           });
         },
         {
@@ -3638,6 +3671,7 @@ function addCheckpointedMap(
       };
       if (Object.keys(run.onceUpdates).length > 0) update[ONCE_CHANNEL] = run.onceUpdates;
       if (run.issueUpdates.length > 0) update[ISSUES_CHANNEL] = run.issueUpdates;
+      if (run.runMemoryUpdates.length > 0) update[RUN_MEMORY_CHANNEL] = run.runMemoryUpdates;
       return (ctx.events.redact?.(update) ?? update) as Record<string, unknown>;
     } catch (err) {
       return recover(ctx.events.redact?.(err) ?? err, state, itemId, lgConfig);

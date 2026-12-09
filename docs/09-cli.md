@@ -205,6 +205,14 @@ Data-contract rewrites (applied on the YAML document so comments and layout surv
 
 Anything that needs a decision is left as it is and printed as a manual item: a node that has both `input` and `with.input`, an `agent` / `router` that sets both node-level and `with.` `provider` or `model` to different values, a subgraph that sets both `stateMap.out` and `output`, and a map `with.output`.
 
+## 6a. `flowgraph memory migrate-user` — **shipped**
+
+```bash
+flowgraph memory migrate-user triage.graph.yaml [--dry-run] [--overwrite]
+```
+
+Moves your user-scope memory items for that graph (user scope is deprecated) into its graph scope, in the graph's checkpoint database, under the same identity `flowgraph run` uses. Each item is written to graph scope before it is removed from user scope. A key graph scope already holds is left where it is unless `--overwrite`. Prints `{ graph, user, moved, skipped, dryRun }`.
+
 ## 7. Exit codes
 
 | Code | Meaning | When |

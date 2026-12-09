@@ -38,6 +38,7 @@ export {
   type ScopedMemory,
   type MemoryPolicy,
   type MemoryOpSource,
+  type MemoryWriteNotice,
   type MemoryReadOptions,
   type MemorySearchOptions,
   type MemoryWriteOptions,
@@ -46,6 +47,22 @@ export {
   type MemorySimilarOptions,
   type MemorySimilarSubject,
 } from "./handle.js";
+export {
+  RUN_MEMORY_CHANNEL,
+  RUN_MEMORY_LIMITS,
+  reduceRunMemory,
+  diffRunMemory,
+  createRunMemory,
+  withRunMemory,
+  runMemoryOf,
+  memoryOf,
+  nodeMemory,
+  type RunMemory,
+  type RunMemoryEntry,
+  type RunMemoryOp,
+  type RunMemoryState,
+} from "./run-memory.js";
+export { memoryAccessOf, restrictMemory, type MemoryAccess, type MemorySandboxProfile } from "./access.js";
 export { LegacyScopedStore } from "./legacy-store.js";
 export {
   MemoryRuntime,
@@ -85,3 +102,35 @@ export {
   type ThreadOwnerRecord,
   type ThreadOwnerClaim,
 } from "./thread-owners.js";
+export {
+  MEMORY_REVIEW_RETENTION_MS,
+  createInMemoryReviewStore,
+  undoMemoryWrite,
+  approveMemoryProposal,
+  rejectMemoryProposal,
+  sweepMemoryReview,
+  type MemoryPrevious,
+  type MemoryUndoEntry,
+  type MemoryUndoJournal,
+  type MemoryProposal,
+  type MemoryProposalStatus,
+  type MemoryProposalStore,
+  type MemoryReviewHooks,
+  type NewMemoryProposal,
+  type UndoMemoryResult,
+} from "./review.js";
+export { createHttpMemoryClient, wireWriteOp, type HttpMemoryClient, type HttpMemoryClientOptions } from "./http-client.js";
+export {
+  consolidateMemory,
+  consolidationCandidates,
+  undoConsolidation,
+  isConsolidated,
+  CONSOLIDATION_SOURCE,
+  CONSOLIDATED_INTO_ATTR,
+  CONSOLIDATED_EXPIRES_ATTR,
+  CONSOLIDATED_SUMMARY_VERSION_ATTR,
+  CONSOLIDATION_DEFAULT_GRACE,
+  type ConsolidateOptions,
+  type ConsolidateResult,
+  type UndoConsolidationResult,
+} from "./consolidate.js";

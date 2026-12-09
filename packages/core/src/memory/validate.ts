@@ -63,19 +63,20 @@ export function memoryLintDiagnostics(spec: GraphSpec): Diagnostic[] {
     if ((node as { type?: unknown }).type !== "memory") return;
     const id = String((node as { id?: unknown }).id ?? "?");
     const w = ((node as { with?: Record<string, unknown> }).with ?? {}) as Record<string, unknown>;
-    if (!mem) {
-      out.push({
-        severity: "error",
-        code: "MEMORY_NOT_CONFIGURED",
-        message: `memory node "${id}" needs runtime.memory`,
-        path,
-      });
-    }
     const op = String(w["op"] ?? "");
     const scopes = [
       ...(typeof w["scope"] === "string" ? [w["scope"]] : []),
       ...(Array.isArray(w["scopes"]) ? (w["scopes"] as unknown[]) : []),
     ];
+    // Run memory needs nothing; long-term scopes (and promote) need runtime.memory.
+    if (!mem && (op === "promote" || scopes.some((s) => s !== "run"))) {
+      out.push({
+        severity: "error",
+        code: "MEMORY_NOT_CONFIGURED",
+        message: `memory node "${id}" uses long-term memory (${op === "promote" ? "promote" : scopes.filter((s) => s !== "run").join(", ")}), which needs runtime.memory`,
+        path,
+      });
+    }
     if (scopes.includes("subject") && mem && !mem.subject) {
       out.push({
         severity: "error",
@@ -84,17 +85,38 @@ export function memoryLintDiagnostics(spec: GraphSpec): Diagnostic[] {
         path: `nodes.${id}.with.scope`,
       });
     }
-    if (WRITE_OPS.has(op) && w["scope"] === undefined) {
+    if (mem && WRITE_OPS.has(op) && w["scope"] === undefined) {
       out.push({
         severity: "warning",
         code: "MEMORY_SCOPE_IMPLICIT",
-        message: `memory node "${id}" writes without a scope; it defaults to user (or graph when the run has no user). Name the scope explicitly`,
+        message: `memory node "${id}" writes without a scope; it defaults to graph. Name the scope explicitly`,
         path: `nodes.${id}.with.scope`,
       });
     }
+    if (scopes.includes("agent") && typeof w["agent"] !== "string") {
+      out.push({
+        severity: "error",
+        code: "MEMORY_SCOPE_UNAVAILABLE",
+        message: `memory node "${id}" uses scope agent; only an agent node with an agent definition (with.agent), or a memory node naming one (with.agent), has agent memory`,
+        path: `nodes.${id}.with.scope`,
+      });
+    }
+    if (scopes.includes("user")) out.push(userDeprecated(`memory node "${id}"`, `nodes.${id}.with.scope`));
   });
 
   return out;
+}
+
+/** User scope is deprecated: it splits what a flow learns by who ran it. */
+function userDeprecated(who: string, path: string): Diagnostic {
+  return {
+    severity: "warning",
+    code: "MEMORY_USER_SCOPE_DEPRECATED",
+    message:
+      `${who} uses user scope, which is deprecated: two people running the same flow would get different results. ` +
+      `Use graph scope, and move existing items with \`flowgraph memory migrate-user\`.`,
+    path,
+  };
 }
 
 /** Diagnostics for an agent node's `with.memory` (recall, similarSubjects, remember). */
@@ -108,12 +130,28 @@ function agentMemoryDiagnostics(spec: GraphSpec, node: Record<string, unknown>, 
   const mem = spec.runtime?.memory;
   const declaredType = mem?.subject?.type;
   if (!mem) {
-    out.push({
-      severity: "error",
-      code: "MEMORY_NOT_CONFIGURED",
-      message: `agent node "${id}" uses with.memory but the graph has no runtime.memory block`,
-      path: base,
-    });
+    // Without runtime.memory only run scope works: recall blocks must name
+    // scopes: [run] (or omit scopes, which then reads run alone) and remember
+    // may write run only.
+    const recallBlocks = Array.isArray(am["recall"]) ? (am["recall"] as Array<Record<string, unknown>>) : [];
+    const longTermRecall = recallBlocks.some(
+      (b) => b["similarSubjects"] !== undefined || (Array.isArray(b["scopes"]) && (b["scopes"] as unknown[]).some((s) => s !== "run")),
+    );
+    const aw = am["agentWrites"] as Record<string, unknown> | undefined;
+    const longTermWrites = !!aw && Array.isArray(aw["scopes"]) && (aw["scopes"] as unknown[]).some((s) => s !== "run");
+    const search = (am["tools"] as Record<string, unknown> | undefined)?.["search"];
+    const longTermSearch =
+      search === true ||
+      (!!search && typeof search === "object" && !(Array.isArray((search as Record<string, unknown>)["scopes"]) &&
+        ((search as Record<string, unknown>)["scopes"] as unknown[]).every((s) => s === "run")));
+    if (longTermRecall || longTermWrites || longTermSearch) {
+      out.push({
+        severity: "error",
+        code: "MEMORY_NOT_CONFIGURED",
+        message: `agent node "${id}" uses long-term memory in with.memory but the graph has no runtime.memory block (only scope run works without it)`,
+        path: base,
+      });
+    }
   }
   const maxTokens = am["maxTokens"];
   if (typeof maxTokens === "number" && maxTokens > MEMORY_RECALL_MAX_TOKENS) {
@@ -180,6 +218,21 @@ function agentMemoryDiagnostics(spec: GraphSpec, node: Record<string, unknown>, 
       path: `${base}.agentWrites.scopes`,
     });
   }
+  const searchCfg = (am["tools"] as Record<string, unknown> | undefined)?.["search"];
+  const searchScopes =
+    searchCfg && typeof searchCfg === "object" && Array.isArray((searchCfg as Record<string, unknown>)["scopes"])
+      ? ((searchCfg as Record<string, unknown>)["scopes"] as unknown[])
+      : [];
+  const named = [...recall.flatMap((b) => (Array.isArray(b["scopes"]) ? (b["scopes"] as unknown[]) : [])), ...writeScopes, ...searchScopes];
+  if (named.includes("agent") && typeof w["agent"] !== "string") {
+    out.push({
+      severity: "error",
+      code: "MEMORY_SCOPE_UNAVAILABLE",
+      message: `agent node "${id}" uses memory scope agent but has no agent definition (with.agent); agent memory belongs to an AGENT.md`,
+      path: base,
+    });
+  }
+  if (named.includes("user")) out.push(userDeprecated(`agent node "${id}"`, base));
   return out;
 }
 

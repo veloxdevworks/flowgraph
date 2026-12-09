@@ -10,11 +10,19 @@
  */
 import { describe, it, expect } from "vitest";
 import {
+  approveMemoryProposal,
+  rejectMemoryProposal,
+  undoMemoryWrite,
+  type MemoryProposalStore,
+  type MemoryUndoJournal,
+  type MemoryWriteNotice,
   MEMORY_DEFAULT_LIMITS,
+  MEMORY_READ_TOUCH_MS,
   MemoryError,
   createScopedMemory,
   defaultMemoryPolicy,
   memoryPositionalOpId,
+  tupleForScope,
   type MemoryBackend,
   type MemoryLimits,
   type MemoryOpSource,
@@ -240,6 +248,22 @@ export function describeMemoryBackendConformance(
       const urows = await b.list(tu.userA1, { now });
       expect(urows.reduce((s, r) => s + r.bytes, 0)).toBeLessThanOrEqual(30);
       expect(urows[0]?.key).toBe("b5");
+    }));
+
+    it("evicts least recently used (reads count) and never evicts pinned items", withBackend(async (b) => {
+      const l = limits({ itemsPerScope: 3 });
+      await b.write(op({ kind: "put", tuple: tu.graphA, key: "pin", value: 0, attrs: { pinned: true }, limits: l, now: 1 }));
+      await b.write(op({ kind: "put", tuple: tu.graphA, key: "a", value: 1, limits: l, now: 2 }));
+      await b.write(op({ kind: "put", tuple: tu.graphA, key: "b", value: 2, limits: l, now: 3 }));
+      // A read over an hour later marks "a" as used, so "b" is the least recently used.
+      const later = 2 + MEMORY_READ_TOUCH_MS + 1;
+      expect((await b.get(tu.graphA, "a", later))?.value).toBe(1);
+      await b.write(op({ kind: "put", tuple: tu.graphA, key: "c", value: 3, limits: l, now: later + 1 }));
+      expect((await b.list(tu.graphA, { now: later + 2 })).map((r) => r.key).sort()).toEqual(["a", "c", "pin"]);
+      // Once only pinned items are left, a new key is refused instead of evicting them.
+      const l1 = limits({ itemsPerScope: 1 });
+      await b.write(op({ kind: "put", tuple: tu.graphB, key: "p", value: 1, attrs: { pinned: true }, limits: l1, now: 1 }));
+      await expectCode(b.write(op({ kind: "put", tuple: tu.graphB, key: "q", value: 1, limits: l1, now: 2 })), "MEMORY_SCOPE_FULL");
     }));
 
     it("rejects when full for org/project scopes or onFull: reject", withBackend(async (b) => {
@@ -668,6 +692,97 @@ export function describeGraphNameRegistryConformance(name: string, make: () => P
       await expect(r.claim("acme", "", "o")).rejects.toMatchObject({ code: "MEMORY_GRAPH_NAME_INVALID" });
       await expect(r.claim("acme", "g", "")).rejects.toMatchObject({ code: "MEMORY_GRAPH_NAME_INVALID" });
       await expect(r.claim("acme", "g\u0000x", "o")).rejects.toMatchObject({ code: "MEMORY_NUL_CHARACTER" });
+    }));
+  });
+}
+
+export interface MemoryReviewHarness {
+  backend: MemoryBackend;
+  review: { journal: MemoryUndoJournal; proposals: MemoryProposalStore };
+  cleanup?: () => Promise<void> | void;
+}
+
+/**
+ * Undo journal and proposal store conformance: undo restores, refuses over a
+ * later write, and is used once; proposals dedupe, list per org, and resolve once.
+ */
+export function describeMemoryReviewConformance(name: string, open: () => Promise<MemoryReviewHarness>): void {
+  const binding = { org: "acme", project: "p", graph: "g", user: "" };
+  const withReview = (fn: (h: MemoryReviewHarness) => Promise<void>) => async () => {
+    const h = await open();
+    try {
+      await fn(h);
+    } finally {
+      await h.cleanup?.();
+    }
+  };
+
+  describe(`memory review conformance: ${name}`, () => {
+    it("undo restores the earlier value and attrs, deletes a created key, and is used once", withReview(async ({ backend, review }) => {
+      const notices: MemoryWriteNotice[] = [];
+      const memory = createScopedMemory(backend, binding, defaultMemoryPolicy(), { onWrite: (w) => notices.push(w), review });
+      await memory.put("graph", "k", { a: 1 }, { attrs: { pinned: true } });
+      await memory.patch("graph", "k", { b: 2 });
+      await memory.put("project", "new", 1);
+      expect(notices.every((n) => typeof n.undoId === "string")).toBe(true);
+      expect(await undoMemoryWrite(backend, review.journal, notices[1]!.undoId!)).toMatchObject({ outcome: "restored" });
+      expect(await backend.get(tupleForScope(binding, "graph"), "k")).toMatchObject({ value: { a: 1 }, attrs: { pinned: true } });
+      expect(await undoMemoryWrite(backend, review.journal, notices[2]!.undoId!)).toMatchObject({ outcome: "deleted" });
+      expect(await backend.get(tupleForScope(binding, "project"), "new")).toBeNull();
+      await expectCode(undoMemoryWrite(backend, review.journal, notices[1]!.undoId!), "MEMORY_UNDO_NOT_FOUND");
+    }));
+
+    it("undo refuses to overwrite a later write", withReview(async ({ backend, review }) => {
+      const notices: MemoryWriteNotice[] = [];
+      const memory = createScopedMemory(backend, binding, defaultMemoryPolicy(), { onWrite: (w) => notices.push(w), review });
+      await memory.put("graph", "k", 1);
+      await memory.put("graph", "k", 2);
+      await expectCode(undoMemoryWrite(backend, review.journal, notices[0]!.undoId!), "MEMORY_UNDO_CONFLICT");
+      expect((await backend.get(tupleForScope(binding, "graph"), "k"))?.value).toBe(2);
+    }));
+
+    it("proposals dedupe retries, list per org, and resolve once", withReview(async ({ backend, review }) => {
+      const source = { threadId: "t", taskId: "task", nodeId: "n", runId: "run-1", review, agent: "triager" };
+      const memory = createScopedMemory(backend, binding, defaultMemoryPolicy(), source);
+      const one = await memory.propose!("org", "put", "style", { tone: "plain" }, { attrs: { topic: "writing" } });
+      const again = await createScopedMemory(backend, binding, defaultMemoryPolicy(), source).propose!(
+        "org", "put", "style", { tone: "plain" }, { attrs: { topic: "writing" } },
+      );
+      expect(again.id).toBe(one.id);
+      const two = await memory.propose!("org", "delete", "old");
+      const pending = await review.proposals.list({ org: "acme", status: "pending" });
+      expect(pending.map((p) => p.id).sort()).toEqual([one.id, two.id].sort());
+      expect(pending.find((p) => p.id === one.id)).toMatchObject({
+        kind: "put", key: "style", scope: "org", value: { tone: "plain" }, attrs: { topic: "writing" }, agent: "triager", runId: "run-1",
+      });
+      expect(await review.proposals.list({ org: "other" })).toEqual([]);
+
+      await approveMemoryProposal(backend, review.proposals, one.id, "lead@acme");
+      expect((await backend.get(tupleForScope(binding, "org"), "style"))?.value).toEqual({ tone: "plain" });
+      await expectCode(approveMemoryProposal(backend, review.proposals, one.id, "lead@acme"), "MEMORY_PROPOSAL_NOT_FOUND");
+      expect(await rejectMemoryProposal(review.proposals, two.id, "lead@acme")).toMatchObject({ status: "rejected", resolvedBy: "lead@acme" });
+      expect(await review.proposals.list({ org: "acme", status: "pending" })).toEqual([]);
+      // Resolved proposals are swept after the retention window; pending ones never are.
+      const three = await memory.propose!("org", "put", "later", 1);
+      expect(await review.proposals.sweep(Date.now() + 60_000)).toBe(2);
+      expect((await review.proposals.list({ org: "acme" })).map((p) => p.id)).toEqual([three.id]);
+    }));
+
+    it("reopen puts back only the matching approval, so a failed apply can be retried", withReview(async ({ backend, review }) => {
+      const memory = createScopedMemory(backend, binding, defaultMemoryPolicy(), { threadId: "t", taskId: "task", nodeId: "n", runId: "run-1", review });
+      const p = await memory.propose!("org", "put", "style", "plain");
+      const claimed = await review.proposals.resolve(p.id, "approved", "lead@acme", 1000);
+      expect(claimed?.status).toBe("approved");
+      if (!review.proposals.reopen) return;
+      expect(await review.proposals.reopen(p.id, "someone@acme", 1000)).toBe(false);
+      expect(await review.proposals.reopen(p.id, "lead@acme", 999)).toBe(false);
+      expect(await review.proposals.reopen(p.id, "lead@acme", 1000)).toBe(true);
+      const back = await review.proposals.get(p.id);
+      expect(back?.status).toBe("pending");
+      expect(back?.resolvedBy).toBeUndefined();
+      expect(await review.proposals.reopen(p.id, "lead@acme", 1000)).toBe(false);
+      expect((await rejectMemoryProposal(review.proposals, p.id, "lead@acme")).status).toBe("rejected");
+      expect(await review.proposals.reopen(p.id, "lead@acme", 1000)).toBe(false);
     }));
   });
 }

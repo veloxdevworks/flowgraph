@@ -29,6 +29,7 @@ beforeAll(async () => {
     hasMemory: !!ctx.memory,
     hasStore: !!ctx.store,
     durable: ctx.memory?.durable ?? null,
+    longTerm: ctx.memory?.longTerm ?? null,
     scope: ctx.meta.memoryScope ?? null,
   }));
   registerFunction("mtBump", async (_i, ctx: NodeRunContext) => (await ctx.memory!.increment("graph", "n", "")).value);
@@ -112,6 +113,33 @@ async function run(spec: GraphSpec, backend: MemoryBackend, threadId = `t-${Math
   return c.run({ threadId, onInterrupt: "fail", ...(input ? { input } : {}) });
 }
 
+describe("memory.write events", () => {
+  it("reports each committed write with scope, key, op and version, never the value", async () => {
+    const c = await compileGraph(fnGraph("g", "mtBump"), { checkpointer: "memory", memory: { backend: createInMemoryMemoryBackend(), identity } });
+    const writes: unknown[] = [];
+    c.events.subscribe((e) => {
+      if (e.type === "memory.write") writes.push({ data: e.data, nodeId: e.scope?.nodeId });
+    });
+    await c.run({ threadId: "w1", onInterrupt: "fail" });
+    await c.run({ threadId: "w2", onInterrupt: "fail" });
+    expect(writes).toEqual([
+      { data: { nodeId: "n", op: "increment", scope: "graph", key: "n", version: 1, deduped: false }, nodeId: "n" },
+      { data: { nodeId: "n", op: "increment", scope: "graph", key: "n", version: 2, deduped: false }, nodeId: "n" },
+    ]);
+  });
+
+  it("does not report a refused write", async () => {
+    const c = await compileGraph(fnGraph("g", "mtSecret"), { checkpointer: "memory", memory: { backend: createInMemoryMemoryBackend(), identity } });
+    const types: string[] = [];
+    c.events.subscribe((e) => {
+      types.push(e.type);
+    });
+    const r = await c.run({ threadId: "w3", onInterrupt: "fail" });
+    expect(r.state["out"]).toBe("MEMORY_SECRET_DETECTED");
+    expect(types).not.toContain("memory.write");
+  });
+});
+
 describe("ctx.memory exposure", () => {
   it("runtime.memory exposes ctx.memory and the run's scope", async () => {
     const r = await run(fnGraph("g", "mtExpose"), createInMemoryMemoryBackend());
@@ -119,6 +147,7 @@ describe("ctx.memory exposure", () => {
       hasMemory: true,
       hasStore: true,
       durable: false,
+      longTerm: true,
       scope: { org: "acme", project: "github.com/acme/web", graph: "g", user: "dev@acme.test" },
     });
   });
@@ -286,7 +315,11 @@ describe("memory validation", () => {
         ],
         runtime: { checkpoint: { backend: "sqlite" }, ...runtime },
       }) as unknown as GraphSpec;
-    expect(codes(spec({}, { op: "get", key: "k" }))).toContain("error:MEMORY_NOT_CONFIGURED");
+    expect(codes(spec({}, { op: "get", key: "k", scopes: ["run", "graph"] }))).toContain("error:MEMORY_NOT_CONFIGURED");
+    expect(codes(spec({}, { op: "promote", key: "k", scope: "graph" }))).toContain("error:MEMORY_NOT_CONFIGURED");
+    // Run memory needs no runtime.memory, and an unscoped write then means run.
+    expect(codes(spec({}, { op: "put", key: "k", value: 1 })).filter((c) => c.includes("MEMORY"))).toEqual([]);
+    expect(codes(spec({}, { op: "get", key: "k" })).filter((c) => c.includes("MEMORY"))).toEqual([]);
     expect(codes(spec({ memory: {} }, { op: "put", scope: "subject", key: "k", value: 1 }))).toContain("error:MEMORY_SUBJECT_UNDECLARED");
     expect(codes(spec({ memory: {} }, { op: "put", key: "k", value: 1 }))).toContain("warning:MEMORY_SCOPE_IMPLICIT");
     expect(codes(spec({ memory: {} }, { op: "put", scope: "graph", key: "k", value: 1 })).filter((c) => c.includes("MEMORY"))).toEqual([]);

@@ -33,7 +33,8 @@ import type { NodeRunContext } from "../context.js";
 import { assertSubgraphFileAllowed, isReservedChannel, nodePolicyOf, withoutReservedKeys } from "../node-policy.js";
 import { childRunConfig } from "../providers/replay-cache.js";
 import type { EventBus, FlowgraphEvent } from "../events.js";
-import { ONCE_CHANNEL } from "../runtime/state-annotation.js";
+import { ONCE_CHANNEL, RUN_MEMORY_CHANNEL } from "../runtime/state-annotation.js";
+import { diffRunMemory, isRunMemoryState, runMemoryOf } from "../memory/run-memory.js";
 import { ensureDeclaredOutputChannels, subgraphEntryProblem } from "../runtime/validate-graph.js";
 import { InputValidationError, resolveAndValidateInput } from "../inputs.js";
 import { subgraphHostOptions } from "../runtime/subgraph-host-context.js";
@@ -153,9 +154,23 @@ export const subgraphNode = defineNode<Config>({
         // none from `input`), and its run scope sits under this node.
         // Placed: `remote.execute` stages the artifacts in `childInput` to the worker, and what flows
         // back into the parent is staged out below (ADR-0020 section 10).
+        // Run memory is the thread's: an embedded child starts from the
+        // parent's and its changes come back as this node's writes. A placed
+        // child runs elsewhere and does not see run memory.
+        const runMemory = remote ? undefined : runMemoryOf(ctx);
+        const runSeed = runMemory?.snapshot();
         const childState = remote
           ? await remote.execute({ ctx, spec: remoteSpec!, input: withoutReservedKeys(childInput) })
-          : await embedded!.invoke(withoutReservedKeys(childInput), childRunConfig(lgConfig, ctx.nodeId));
+          : await embedded!.invoke(
+              {
+                ...withoutReservedKeys(childInput),
+                ...(runSeed && Object.keys(runSeed).length > 0 ? { [RUN_MEMORY_CHANNEL]: [{ kind: "replace", state: runSeed }] } : {}),
+              },
+              childRunConfig(lgConfig, ctx.nodeId),
+            );
+        if (runMemory && isRunMemoryState(childState[RUN_MEMORY_CHANNEL])) {
+          runMemory.merge(diffRunMemory(runSeed, childState[RUN_MEMORY_CHANNEL]));
+        }
         const clean = exposedChildState(label, child.outputs, stripSubgraphState(childState));
         // Only what flows back into the parent is fetched from the worker (artifact records in it).
         const flowBack = async (update: Record<string, unknown>): Promise<Record<string, unknown>> =>

@@ -5,7 +5,8 @@
  */
 import { createHash } from "node:crypto";
 import { parseDuration } from "../runtime/duration.js";
-import { assertStorableText, writeFingerprint } from "./engine.js";
+import { assertStorableText, containsSecret, writeFingerprint } from "./engine.js";
+import type { MemoryReviewHooks } from "./review.js";
 import { availableScopes, isMemoryScopeName, tupleForScope, tupleKey, type MemoryBinding } from "./scope.js";
 import {
   MemoryError,
@@ -26,7 +27,8 @@ import {
 export interface MemoryWriteOptions {
   attrs?: Record<string, unknown> | undefined;
   /** Per-item TTL ("7d", "12h" or ms). Ignored for subject scope (subject TTL applies). */
-  ttl?: string | number | undefined;
+  /** null removes an existing TTL. */
+  ttl?: string | number | null | undefined;
   /** CAS: expected current version; 0 = create only. */
   ifVersion?: number | undefined;
   /**
@@ -40,7 +42,7 @@ export interface MemoryWriteOptions {
 }
 
 export interface MemoryReadOptions {
-  /** Scopes to consult, in order. Default: user > subject > graph > project > org. */
+  /** Scopes to consult, in order. Default: run > user > subject > graph > agent > project > org. */
   scopes?: MemoryScopeName[] | undefined;
 }
 
@@ -81,6 +83,8 @@ export interface MemoryWriteOutcome {
 }
 
 export interface MemoryScopeInfo {
+  /** Agent definition name, when this handle acts for an agent (agent scope). */
+  agent?: string | undefined;
   org: string;
   project: string;
   graph: string;
@@ -91,6 +95,11 @@ export interface MemoryScopeInfo {
 export interface ScopedMemory {
   readonly scope: MemoryScopeInfo;
   readonly durable: boolean;
+  /**
+   * False when only `run` scope works (the graph has no `runtime.memory`).
+   * Absent means long-term scopes are available.
+   */
+  readonly longTerm?: boolean | undefined;
   get(key: string, opts?: MemoryReadOptions): Promise<MemoryRecord | null>;
   search(opts?: MemorySearchOptions): Promise<MemoryRecord[]>;
   /**
@@ -118,6 +127,17 @@ export interface ScopedMemory {
     fn: (current: unknown, version: number) => unknown | Promise<unknown>,
     opts?: Omit<MemoryWriteOptions, "ifVersion"> & { retries?: number },
   ): Promise<MemoryWriteOutcome>;
+  /**
+   * Queue a write for review instead of applying it. Present only when the
+   * host supplies a proposal store; the builtin agent tools use it for org scope.
+   */
+  propose?(
+    scope: MemoryScopeName,
+    kind: "put" | "delete",
+    key: string,
+    value?: unknown,
+    opts?: { attrs?: Record<string, unknown> | undefined; nodeId?: string | undefined },
+  ): Promise<{ id: string }>;
 }
 
 export interface MemoryPolicy {
@@ -157,6 +177,28 @@ export interface MemoryOpSource {
    * call's cursor. Each call's own handle starts at zero; this cursor does not.
    */
   legacyCursor?: LegacyWriteCursor | undefined;
+  /**
+   * Called after each write commits (not when it throws). Hosts turn this
+   * into a `memory.write` event; it carries no value.
+   */
+  onWrite?: ((write: MemoryWriteNotice) => void) | undefined;
+  /** Host undo journal and proposal store. With a journal, each committed write gets an undo id. */
+  review?: MemoryReviewHooks | undefined;
+  /** Agent definition proposing writes (shown in the review queue). */
+  agent?: string | undefined;
+}
+
+/** What a committed write reports to {@link MemoryOpSource.onWrite}. */
+export interface MemoryWriteNotice {
+  op: MemoryWriteKind;
+  scope: MemoryScopeName;
+  key: string;
+  /** Version after the write; 0 after a delete of a missing key. */
+  version: number;
+  /** True when this was a replay of an already-applied write (nothing changed). */
+  deduped: boolean;
+  /** Pass to `undoMemoryWrite` to put the item back; set when the host keeps an undo journal. */
+  undoId?: string | undefined;
 }
 
 /** Legacy numbering an enclosing tool call hands to a nested agent. */
@@ -254,14 +296,14 @@ export function rowToRecord(row: MemoryRow, scope: MemoryScopeName): MemoryRecor
   };
 }
 
-function toTtlMs(ttl: string | number | undefined): number | undefined {
-  if (ttl === undefined) return undefined;
+function toTtlMs(ttl: string | number | null | undefined): number | undefined {
+  if (ttl === undefined || ttl === null) return undefined;
   return typeof ttl === "number" ? ttl : parseDuration(ttl);
 }
 
 function checkScope(scope: unknown): MemoryScopeName {
   if (!isMemoryScopeName(scope)) {
-    throw new MemoryError("MEMORY_SCOPE_INVALID", `scope must be one of org, project, graph, user, subject (got ${JSON.stringify(scope)})`);
+    throw new MemoryError("MEMORY_SCOPE_INVALID", `scope must be one of run, org, project, graph, agent, user, subject (got ${JSON.stringify(scope)})`);
   }
   return scope;
 }
@@ -349,6 +391,9 @@ export function createScopedMemory(
     return assigned;
   };
 
+  const journal = source.review?.journal;
+  const proposals = source.review?.proposals;
+
   const readScopes = (scopes: MemoryScopeName[] | undefined) =>
     availableScopes(binding, (scopes ?? [...MEMORY_READ_PRECEDENCE]).map(checkScope));
 
@@ -390,6 +435,7 @@ export function createScopedMemory(
       attrs: opts?.attrs,
       ifVersion: opts?.ifVersion,
       ttlMs: toTtlMs(opts?.ttl),
+      ...(opts?.ttl === null ? { clearTtl: true } : {}),
       subjectTtlMs: policy.subjectTtlMs,
       opId: assigned.opId,
       fingerprint: extra.fingerprint ?? assigned.fingerprint,
@@ -402,8 +448,26 @@ export function createScopedMemory(
       limits: s === "subject" ? policy.subjectLimits : policy.limits,
       writtenBy: binding.user || undefined,
       writtenByRun: source.runId,
+      ...(journal || backend.recordsUndo ? { capturePrevious: true } : {}),
     };
     const r = await backend.write(op);
+    let undoId: string | undefined = r.undoId;
+    if (!undoId && journal && !r.deduped && r.previous !== undefined) {
+      try {
+        undoId = await journal.record({
+          tuple,
+          scope: s,
+          key,
+          version: r.version,
+          previous: r.previous,
+          createdAt: op.now ?? Date.now(),
+          runId: source.runId,
+          nodeId: source.nodeId,
+        });
+      } catch {
+        // The write committed; it just can't be undone from the notice.
+      }
+    }
     if (r.legacyAbsent) {
       skipLegacy = true;
       assigned.legacyMatchIndex = undefined;
@@ -416,6 +480,13 @@ export function createScopedMemory(
       occurrences.set(`idem\0${assigned.commitIdem.key}`, (occurrences.get(`idem\0${assigned.commitIdem.key}`) ?? 0) + 1);
       idemBound.set(assigned.commitIdem.key, assigned.commitIdem.fingerprint);
     }
+    if (source.onWrite) {
+      try {
+        source.onWrite({ op: kind, scope: s, key, version: r.version, deduped: r.deduped, ...(undoId ? { undoId } : {}) });
+      } catch {
+        // A listener must not fail a write that already committed.
+      }
+    }
     return { version: r.version, value: r.value, deduped: r.deduped };
   };
 
@@ -425,6 +496,7 @@ export function createScopedMemory(
     graph: binding.graph,
     ...(binding.user ? { user: binding.user } : {}),
     ...(binding.subject ? { subject: { ...binding.subject } } : {}),
+    ...(binding.agent ? { agent: binding.agent } : {}),
   });
 
   return {
@@ -535,5 +607,43 @@ export function createScopedMemory(
         }
       }
     },
+    ...(proposals
+      ? {
+          async propose(
+            scope: MemoryScopeName,
+            kind: "put" | "delete",
+            key: string,
+            value?: unknown,
+            opts?: { attrs?: Record<string, unknown> | undefined; nodeId?: string | undefined },
+          ) {
+            const s = checkScope(scope);
+            const tuple = tupleForScope(binding, s);
+            assertStorableText("key", key);
+            if (kind === "put") {
+              assertStorableText(`value for "${key}"`, value);
+              if (containsSecret(`${key}\n${JSON.stringify(value ?? null)}\n${JSON.stringify(opts?.attrs ?? {})}`)) {
+                throw new MemoryError("MEMORY_SECRET_DETECTED", `refusing to store "${key}": the value looks like it contains a credential`, { key });
+              }
+            }
+            // A retried tool call proposes once.
+            const dedupeKey = canDedupe
+              ? replayHash([...sourceParts, "propose", tupleKey(tuple), key, kind, JSON.stringify(value ?? null), JSON.stringify(opts?.attrs ?? null)])
+              : undefined;
+            const id = await proposals.propose({
+              tuple,
+              scope: s,
+              key,
+              kind,
+              ...(kind === "put" ? { value, attrs: opts?.attrs } : {}),
+              createdAt: Date.now(),
+              agent: source.agent ?? binding.agent,
+              nodeId: opts?.nodeId ?? source.nodeId,
+              runId: source.runId,
+              dedupeKey,
+            });
+            return { id };
+          },
+        }
+      : {}),
   };
 }

@@ -9,6 +9,7 @@ import { buildRecoveryCommand } from "./recovery-command.js";
 import { buildMediaCommand } from "./media-command.js";
 import {buildReplayCommand} from "./replay-command.js";
 import { buildUsageCommand } from "./usage-command.js";
+import { buildMemoryCommand } from "./memory-command.js";
 import { buildThreadCommand } from "./thread-command.js";
 import { buildSkillsCommand } from "./skills-command.js";
 import { continuationMailbox, awaitAutomaticContinuations } from "./run-continuations.js";
@@ -138,6 +139,7 @@ const program = new Command()
 program.addCommand(buildSkillsCommand());
 program.addCommand(buildThreadCommand());
 program.addCommand(buildUsageCommand());
+program.addCommand(buildMemoryCommand());
 program.addCommand(buildRecoveryCommand());
 program.addCommand(buildMediaCommand());
 program.addCommand(buildReplayCommand());

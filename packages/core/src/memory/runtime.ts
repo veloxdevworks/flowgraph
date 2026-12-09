@@ -10,6 +10,7 @@ import { parseDuration } from "../runtime/duration.js";
 import { createInMemoryMemoryBackend } from "./in-memory.js";
 import { createScopedMemory, defaultMemoryPolicy, type LegacyWriteCursor, type MemoryOpSource, type MemoryPolicy, type ScopedMemory } from "./handle.js";
 import { LegacyScopedStore } from "./legacy-store.js";
+import type { MemoryReviewHooks } from "./review.js";
 import { normalizeSubjectKey, tupleForScope, type MemoryBinding } from "./scope.js";
 import {
   MemoryError,
@@ -95,6 +96,8 @@ export interface MemoryRuntimeInit {
   config?: RuntimeMemoryConfig | undefined;
   /** Whether nodes get `ctx.memory` (runtime.memory declared, or a durable runtime.store alias). */
   exposeMemory: boolean;
+  /** Host undo journal and org proposal store. */
+  review?: MemoryReviewHooks | undefined;
 }
 
 export class MemoryRuntime {
@@ -104,6 +107,7 @@ export class MemoryRuntime {
   readonly config: RuntimeMemoryConfig | undefined;
   readonly exposeMemory: boolean;
   readonly policy: MemoryPolicy;
+  readonly review: MemoryReviewHooks | undefined;
   private readonly bindings = new Map<string, MemoryBinding>();
   private legacy: LegacyScopedStore | undefined;
 
@@ -114,6 +118,7 @@ export class MemoryRuntime {
     this.config = init.config;
     this.exposeMemory = init.exposeMemory;
     this.policy = memoryPolicyFromConfig(init.config);
+    this.review = init.review;
   }
 
   baseBinding(): MemoryBinding {
@@ -230,9 +235,16 @@ export class MemoryRuntime {
   }
 
   /** `ctx.memory` for one node attempt (fresh op counter per attempt). */
-  memoryFor(threadId: string | undefined, source: MemoryOpSource): ScopedMemory | undefined {
+  memoryFor(threadId: string | undefined, source: MemoryOpSource, agent?: string, graph?: string): ScopedMemory | undefined {
     if (!this.exposeMemory) return undefined;
-    return createScopedMemory(this.backend, this.bindingFor(threadId), this.policy, { ...source, threadId });
+    let binding = agent ? { ...this.bindingFor(threadId), agent } : this.bindingFor(threadId);
+    // Maintenance graphs (consolidation) may work on another flow's memory in the same project.
+    if (graph) binding = { ...binding, graph };
+    return createScopedMemory(this.backend, binding, this.policy, {
+      ...source,
+      threadId,
+      ...(this.review ? { review: this.review } : {}),
+    });
   }
 
   /**
@@ -245,7 +257,15 @@ export class MemoryRuntime {
   memoryForConfig(
     lgConfig: { configurable?: Record<string, unknown> } | undefined,
     nodeId: string,
-    meta?: { runId?: string | undefined; threadId?: string | undefined },
+    meta?: {
+      runId?: string | undefined;
+      threadId?: string | undefined;
+      onWrite?: MemoryOpSource["onWrite"];
+      /** AGENT.md name: gives the handle an agent scope. */
+      agent?: string | undefined;
+      /** Another flow's name: graph scope reaches that flow's memory instead of this one's. */
+      graph?: string | undefined;
+    },
     legacy?: { checkpointNs?: string | undefined; nodeId: string; cursor?: LegacyWriteCursor | undefined },
     tool?: { name: string; argsHash: string },
   ): ScopedMemory | undefined {
@@ -257,10 +277,11 @@ export class MemoryRuntime {
       taskId: typeof conf["__pregel_task_id"] === "string" ? conf["__pregel_task_id"] : undefined,
       nodeId: MemoryRuntime.nodeIdForScope(scope?.path, nodeId, tool),
       runId: meta?.runId,
+      onWrite: meta?.onWrite,
       legacyCheckpointNs: legacy ? legacy.checkpointNs : undefined,
       legacyNodeId: legacy?.nodeId ?? nodeId,
       legacyCursor: legacy?.cursor,
-    });
+    }, meta?.agent, meta?.graph);
   }
 
   /** The graph-scoped legacy `ctx.store` view. */
@@ -273,7 +294,12 @@ export class MemoryRuntime {
 /** A runtime over a fresh in-process backend (tests, ephemeral legacy store). */
 export function createEphemeralMemoryRuntime(
   graph: string,
-  opts: { config?: RuntimeMemoryConfig | undefined; exposeMemory?: boolean | undefined; identity?: MemoryIdentity | undefined } = {},
+  opts: {
+    config?: RuntimeMemoryConfig | undefined;
+    exposeMemory?: boolean | undefined;
+    identity?: MemoryIdentity | undefined;
+    review?: MemoryReviewHooks | undefined;
+  } = {},
 ): MemoryRuntime {
   return new MemoryRuntime({
     backend: createInMemoryMemoryBackend(),
@@ -281,5 +307,6 @@ export function createEphemeralMemoryRuntime(
     graph,
     config: opts.config,
     exposeMemory: opts.exposeMemory ?? false,
+    review: opts.review,
   });
 }
