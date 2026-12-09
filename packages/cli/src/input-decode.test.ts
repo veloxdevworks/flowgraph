@@ -53,7 +53,9 @@ function run(...inputs: string[]) {
 const received = (events: ReturnType<typeof run>["events"]) =>
   JSON.parse(events.find((e) => e.type === "node.output")!.data.stdout!) as Record<string, unknown>;
 
-describe("flowgraph run --input", () => {
+// Each test spawns the built CLI (about 1-2s per spawn on a loaded CI runner),
+// so the default 5s test timeout is too tight.
+describe("flowgraph run --input", { timeout: 30_000 }, () => {
   it("decodes each value once, by the type the graph declares", () => {
     const r = run("count=7", "on=true", "label=007", 'filters={"a":[1]}', "note=[1,2]");
     expect(r.status).toBe(0);
@@ -66,11 +68,17 @@ describe("flowgraph run --input", () => {
     expect(received(r.events)).toMatchObject({ count: 1, label: "true", note: "plain words" });
   });
 
-  it("fails with the declared type in the message when text does not decode", () => {
+  it("fails with the declared type in the message when a number does not decode", () => {
     const r = run("count=seven");
     expect(r.status).toBe(1);
     expect(r.stderr).toContain("count (count): expected a number");
+  });
+
+  it("fails with the declared type in the message when a boolean does not decode", () => {
     expect(run("count=1", "on=yes").stderr).toContain("expected a boolean");
+  });
+
+  it("fails with invalid JSON in the message when a json input does not decode", () => {
     expect(run("count=1", "filters={nope").stderr).toContain("invalid JSON");
   });
 
