@@ -27,6 +27,7 @@ import {
   isDir,
   isFile,
   readFlowManifest,
+  resolveGraphRef,
   targetGraphPath,
   versionDir,
   versionRecord,
@@ -118,6 +119,9 @@ export type RelocatedRef = { original: string; saved: string };
 /** Keys whose string values may be file or flow references. */
 const RELOCATE_KEYS = new Set(["uses", "subgraph", "agent", "skill", "nodes", "reducers", "providers", "file"]);
 
+/** Keys whose values name another graph file (as opposed to agents, skills or code). */
+const GRAPH_REF_KEYS = new Set(["uses", "subgraph"]);
+
 function relativeRef(fromDir: string, abs: string): string {
   const rel = path.relative(fromDir, abs).split(path.sep).join("/");
   return rel.startsWith(".") ? rel : `./${rel}`;
@@ -138,7 +142,7 @@ async function exists(p: string): Promise<boolean> {
 async function relocateRefs(
   text: string,
   opts: { fromDir: string; toDir: string; flowRoot: string },
-): Promise<{ text: string; refs: RelocatedRef[]; notes: string[] }> {
+): Promise<{ text: string; refs: RelocatedRef[]; notes: string[]; inside: string[] }> {
   const doc = parseDocument(text);
   const pairs: Pair<Scalar, Scalar>[] = [];
   visit(doc, {
@@ -155,13 +159,18 @@ async function relocateRefs(
   });
   const refs: RelocatedRef[] = [];
   const notes: string[] = [];
+  const insideRefs: string[] = [];
   for (const pair of pairs) {
     const value = String(pair.value!.value);
     if (!value.startsWith(".")) continue;
     const { base, selector } = splitFlowRef(value);
     const abs = path.resolve(opts.fromDir, base);
     const inside = path.relative(opts.flowRoot, abs);
-    if (!inside.startsWith("..") && !path.isAbsolute(inside)) continue;
+    if (!inside.startsWith("..") && !path.isAbsolute(inside)) {
+      // Graph files the copy reaches (subgraphs), so their own references are relocated too.
+      if (GRAPH_REF_KEYS.has(String(pair.key!.value))) insideRefs.push(abs);
+      continue;
+    }
     let saved: string;
     const otherFlow = await findFlowDir(abs);
     if (otherFlow) {
@@ -188,7 +197,67 @@ async function relocateRefs(
       refs.push({ original: value, saved });
     }
   }
-  return { text: refs.length ? doc.toString({ lineWidth: 0 }) : text, refs, notes };
+  return { text: refs.length ? doc.toString({ lineWidth: 0 }) : text, refs, notes, inside: insideRefs };
+}
+
+const GRAPH_FILE = /\.ya?ml$/i;
+
+/**
+ * Relocate references in every graph file the entry reaches inside the flow folder,
+ * not only the entry: a local `stages/plan.graph.yaml` that uses `../../research` must
+ * be re-pointed and pinned too, or the version would follow the child's current
+ * version. Then check that each copied graph loads and each pinned flow reference
+ * resolves from the copy. The copy sits beside `dest` (same depth), so relative
+ * references written for `dest` resolve the same from it. Returns the entry's
+ * rewrites (used to restore a draft) and the notes of all files.
+ */
+async function relocateCopiedGraphs(
+  entry: string,
+  opts: { flowDir: string; tmp: string; dest: string },
+): Promise<Awaited<ReturnType<typeof relocateRefs>>> {
+  const queue = [path.resolve(entry)];
+  const seen = new Set<string>();
+  const notes: string[] = [];
+  let entryResult: Awaited<ReturnType<typeof relocateRefs>> | undefined;
+  const pinned: Array<{ ref: string; cwd: string }> = [];
+  const copies: string[] = [];
+  while (queue.length) {
+    const src = queue.shift()!;
+    if (seen.has(src)) continue;
+    seen.add(src);
+    const rel = path.relative(opts.flowDir, src);
+    const copied = path.join(opts.tmp, rel);
+    if (!(await isFile(copied))) continue;
+    const r = await relocateRefs(await readFile(copied, "utf8"), {
+      fromDir: path.dirname(src),
+      toDir: path.dirname(path.join(opts.dest, rel)),
+      flowRoot: opts.flowDir,
+    });
+    if (r.refs.length) await writeFile(copied, r.text);
+    copies.push(copied);
+    for (const n of r.notes) if (!notes.includes(n)) notes.push(n);
+    for (const ref of r.refs) if (ref.saved.includes("@")) pinned.push({ ref: ref.saved, cwd: path.dirname(copied) });
+    for (const abs of r.inside) if (GRAPH_FILE.test(abs) && (await isFile(abs))) queue.push(abs);
+    entryResult ??= r;
+  }
+  for (const { ref, cwd } of pinned) {
+    try {
+      const graphPath = await resolveGraphRef(ref, { cwd });
+      if (!(await isFile(graphPath))) throw new Error(`${graphPath} is missing`);
+    } catch (err) {
+      throw new FlowError("FLOW_GRAPH_INVALID", `the saved version would not resolve "${ref}": ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  for (const copied of copies) {
+    const loaded = await loadGraph(copied);
+    if (!loaded.spec) {
+      throw new FlowError(
+        "FLOW_GRAPH_INVALID",
+        `the saved copy of ${path.relative(opts.tmp, copied)} does not load: ${loaded.diagnostics.map((d) => d.message).join("; ")}`,
+      );
+    }
+  }
+  return { ...entryResult!, notes };
 }
 
 /** Put a version's rewritten references back the way the draft had them. */
@@ -268,19 +337,13 @@ export async function saveFlowVersion(
     });
   }
   const graphDir = path.dirname(source);
-  const copied = path.join(tmp, draft.file);
   let relocated: Awaited<ReturnType<typeof relocateRefs>>;
   try {
-    relocated = await relocateRefs(await readFile(copied, "utf8"), {
-      fromDir: graphDir,
-      toDir: path.dirname(path.join(dest, draft.file)),
-      flowRoot: flowDir,
-    });
+    relocated = await relocateCopiedGraphs(source, { flowDir, tmp, dest });
   } catch (err) {
     await rm(tmp, { recursive: true, force: true });
     throw err;
   }
-  if (relocated.refs.length) await writeFile(copied, relocated.text);
   const fp = await fingerprintGraphSource(loaded.spec, { graphDir });
   const now = (opts.now ?? new Date()).toISOString();
   const record: FlowVersionRecord = {

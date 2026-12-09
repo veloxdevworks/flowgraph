@@ -180,6 +180,40 @@ describe("versioned flows", () => {
     expect(manifest.versions.map((v) => v.id)).toEqual([1]);
     expect((await fs.readdir(path.join(flowDir, "versions"))).sort()).toEqual(["v1"]);
   });
+
+  it("pins child flows referenced from local subgraph files, not only the entry", async () => {
+    const childDir = path.join(root, "child");
+    await fs.mkdir(childDir);
+    await fs.writeFile(path.join(childDir, "child.graph.yaml"), CHILD);
+    await createFlow(path.join(childDir, "child.graph.yaml"));
+    await saveFlowVersion(childDir);
+    await saveFlowVersion(childDir);
+    await setCurrentFlowVersion(childDir, 2);
+
+    await fs.mkdir(path.join(flowDir, "stages"));
+    await fs.writeFile(
+      path.join(flowDir, "stages", "plan.graph.yaml"),
+      "apiVersion: flowgraph/v1\nkind: Graph\nmetadata: { name: plan }\nnodes:\n  - id: research\n    type: subgraph\n    uses: ../../child\nedges:\n  - { from: START, to: research }\n  - { from: research, to: END }\n",
+    );
+    await fs.writeFile(
+      path.join(flowDir, "notes.graph.yaml"),
+      graph("one", "  - id: plan\n    type: subgraph\n    uses: ./stages/plan.graph.yaml\n"),
+    );
+    await createFlow(path.join(flowDir, "notes.graph.yaml"));
+    const saved = await saveFlowVersion(flowDir);
+    const entry = await fs.readFile(saved.graphPath, "utf8");
+    expect(entry).toContain("uses: ./stages/plan.graph.yaml");
+    const nested = await fs.readFile(path.join(flowDir, "versions", "v1", "stages", "plan.graph.yaml"), "utf8");
+    expect(nested).toContain("uses: ../../../../child@2");
+    expect(saved.warnings.join(" ")).toContain("Pinned ../../child to v2");
+    // The draft's own copy is untouched.
+    expect(await fs.readFile(path.join(flowDir, "stages", "plan.graph.yaml"), "utf8")).toContain("uses: ../../child\n");
+    // The pinned reference resolves from the saved copy, and stays on v2 when the child moves on.
+    await setCurrentFlowVersion(childDir, 1);
+    expect(await resolveGraphRef("../../../../child@2", { cwd: path.join(flowDir, "versions", "v1", "stages") })).toBe(
+      path.join(childDir, "versions", "v2", "child.graph.yaml"),
+    );
+  });
 });
 
 const CHILD =
