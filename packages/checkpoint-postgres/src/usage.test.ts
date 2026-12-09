@@ -36,10 +36,18 @@ it.skipIf(!DB)("merges a late timeout receipt from another host without overwrit
   let release!: () => void, charged!: () => void;
   const hold = new Promise<void>(resolve => { release = resolve; }), done = new Promise<void>(resolve => { charged = resolve; });
   const graph = (timeout?: string) => ({ metadata: { name: "late" }, nodes: [{ id: "a", type: "agent", provider: "usage-qa", ...(timeout ? { timeout } : {}), with: { prompt: "answer" } }], edges: [{ from: "START", to: "a" }, { from: "a", to: "END" }] }) as unknown as GraphSpec;
-  const first = await compileGraph(graph("100ms"), { checkpointer: a.checkpointer, providers: [createScriptedProvider("usage-qa", async () => { await hold; return { output: "done", stopReason: "done", usage: { totalTokens: 4, costUSD: 0.001 } }; })] });
+  // The node timeout must fire after the receipt is recorded and the provider
+  // is in flight. Admission takes several PostgreSQL round trips on a pool of
+  // one, which can pass 100ms on a loaded CI runner: the timeout then cancels
+  // before the call is admitted and no receipt is left pending. Leave room for
+  // admission and check that the provider was actually entered.
+  let entered = false;
+  const first = await compileGraph(graph("1s"), { checkpointer: a.checkpointer, providers: [createScriptedProvider("usage-qa", async () => { entered = true; await hold; return { output: "done", stopReason: "done", usage: { totalTokens: 4, costUSD: 0.001 } }; })] });
   first.events.subscribe(event => { if (event.type === "agent.usage") charged(); });
   try {
-    expect(await first.run({ threadId: "late" })).toMatchObject({ status: "error", usage: { pendingCalls: 1 } });
+    const timedOut = await first.run({ threadId: "late" });
+    expect(entered).toBe(true);
+    expect(timedOut).toMatchObject({ status: "error", usage: { pendingCalls: 1 } });
     const second = await compileGraph(graph(), { checkpointer: b.checkpointer, providers: [createScriptedProvider("usage-qa", () => ({ output: "done", stopReason: "done", usage: { totalTokens: 5, costUSD: 0.002 } }))] });
     expect(await second.resume({ threadId: "late", resume: true })).toMatchObject({ status: "completed", usage: { totalTokens: 5, pendingCalls: 1 } });
   } finally { release(); }

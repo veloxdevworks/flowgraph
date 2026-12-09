@@ -114,12 +114,53 @@ export async function workspaceDeclarations(
   return Object.fromEntries(Object.entries(declarations).sort(([a], [b]) => a.localeCompare(b)));
 }
 
+/**
+ * Declaration paths of subgraph nodes whose child is inlined (`spec`), at any depth.
+ *
+ * A host that resumes a thread on the bundled copy of the graph it started with
+ * (subgraph files inlined, see `fingerprintGraphSource`) has no file paths for
+ * those children, so their `.file` declarations cannot be recomputed. The
+ * inlined content is the file as it was when the thread started, so the
+ * workspace declarations inside it are still compared.
+ */
+export function inlinedSubgraphPaths(spec: GraphSpec): Set<string> {
+  const out = new Set<string>();
+  const visitGraph = (graph: GraphSpec, prefix: string): void => {
+    const visit = (node: Record<string, unknown>, at: string): void => {
+      if (node.type === "map") {
+        const inner = (node.with as { node?: Record<string, unknown> } | undefined)?.node;
+        if (inner && typeof inner === "object") visit(inner, `${at}.map`);
+      }
+      const child = node.spec as GraphSpec | undefined;
+      if (node.type !== "subgraph" || !child) return;
+      out.add(at);
+      visitGraph(child, `${at}.subgraph`);
+    };
+    if (!Array.isArray(graph.nodes)) return;
+    for (const node of graph.nodes) {
+      if (node && typeof node === "object") visit(node as unknown as Record<string, unknown>, `${prefix}.${node.id}`);
+    }
+  };
+  visitGraph(spec, "nodes");
+  return out;
+}
+
 export function assertWorkspaceDeclarations(
   values: Record<string, unknown>,
   declarations: Record<string, string>,
+  inlined: ReadonlySet<string> = new Set(),
 ): void {
   const input = values["__start__"] as Record<string, unknown> | undefined;
-  const saved = values[WORKSPACE_NODES_CHANNEL] ?? input?.[WORKSPACE_NODES_CHANNEL];
+  let saved = values[WORKSPACE_NODES_CHANNEL] ?? input?.[WORKSPACE_NODES_CHANNEL];
+  if (saved != null && typeof saved === "object" && inlined.size > 0) {
+    // A child the thread loaded from a file and that is now inlined: drop only its file path.
+    saved = Object.fromEntries(
+      Object.entries(saved as Record<string, unknown>).filter(([key]) => {
+        if (!key.endsWith(".file") || key in declarations) return true;
+        return !inlined.has(key.slice(0, -".file".length));
+      }),
+    );
+  }
   if (saved != null && JSON.stringify(saved) !== JSON.stringify(declarations)) {
     throw workspaceError(
       "THREAD_WORKSPACE_MISMATCH",

@@ -201,3 +201,52 @@ describe("pause / continueRun", () => {
     await expect(compiled.step({ threadId: "x" })).rejects.toThrow(/needs a checkpointer/);
   });
 });
+
+describe("a pause right before an approval gate", () => {
+  const gated = (): GraphSpec => ({
+    apiVersion: "flowgraph/v1",
+    kind: "Graph",
+    metadata: { name: "pause-gate" },
+    state: { channels: { a: { type: "string" } } },
+    nodes: [
+      { id: "work", type: "function", with: { fn: "stepA", output: { to: "a" } } },
+      { id: "gate", type: "hitl", with: { mode: "approve", message: "Ship it?" } },
+    ],
+    edges: [
+      { from: "START", to: "work" },
+      { from: "work", to: "gate" },
+      { from: "gate", to: "END" },
+    ],
+    runtime: { checkpoint: { enabled: true, backend: "memory" } },
+  } as unknown as GraphSpec);
+
+  async function pausedBeforeGate(threadId: string) {
+    const compiled = await compileGraph(gated());
+    const pause = new AbortController();
+    const unsub = compiled.events.subscribe((ev) => {
+      if (ev.type === "node.start" && ev.scope.nodeId === "work") pause.abort();
+    });
+    const paused = await compiled.run({ threadId, pauseSignal: pause.signal, onInterrupt: "fail" });
+    unsub();
+    expect(paused.status).toBe("paused");
+    return compiled;
+  }
+
+  it("continue stops at the gate instead of answering it", async () => {
+    const compiled = await pausedBeforeGate("pause-gate-1");
+    const continued = await compiled.continueRun({ threadId: "pause-gate-1", onInterrupt: "fail" });
+    expect(continued.status).toBe("interrupted");
+    expect(continued.state["outputs"]).not.toHaveProperty("gate");
+    const answered = await compiled.resume({ threadId: "pause-gate-1", resume: false, onInterrupt: "fail" });
+    expect(answered.state["outputs"]).not.toMatchObject({ gate: { approved: true } });
+  });
+
+  it("a resume value sent to a paused thread does not answer the gate either", async () => {
+    const compiled = await pausedBeforeGate("pause-gate-2");
+    const resumed = await compiled.resume({ threadId: "pause-gate-2", resume: true, onInterrupt: "fail" });
+    expect(resumed.status).toBe("interrupted");
+    const approved = await compiled.resume({ threadId: "pause-gate-2", resume: true, onInterrupt: "fail" });
+    expect(approved.status).toBe("completed");
+    expect(approved.state["outputs"]).toMatchObject({ gate: { approved: true } });
+  });
+});
