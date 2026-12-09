@@ -89,6 +89,7 @@ import {
 import { createPluginProvider, providerConfigDiagnostics, type ProviderAdapter, type ProviderPlugin } from "./providers/index.js";
 import { hostSupportDiagnostics } from "./runtime/host-support.js";
 import { GRAPH_PROVIDERS, type GraphProviders } from "./providers/registry.js";
+import { dryRunFrom, type DryRun, type DryRunOptions } from "./providers/dry-run.js";
 import { isSameProvider } from "./providers/identity.js";
 import { ReplayStore, RUN_SCOPE_KEY, replayNodeKey, replayStoreFromInterrupts, runScopeOf, runSignalOf, type RunScope } from "./providers/replay-cache.js";
 import { collectMapResults, mapItemDeps, mapSyntheticIds, planMapDependencies, readyMapItems, runMapItem, type MapPlan, type MapTask } from "./nodes/map.js";
@@ -197,6 +198,13 @@ export interface CompileOptions {
   /** Base node/reducer registry to fork for this compile (defaults to the global base registry). */
   registry?: NodeRegistry;
   providers?: ProviderAdapter[];
+  /**
+   * Dry run: one stand-in provider answers for every provider name (`providers`,
+   * imported and plugin providers are not used), `with.thinking` is ignored,
+   * schemas are stubbed at every level, and an optional fixture scripts node
+   * outputs and gate answers. Subgraphs inherit it. See `DryRun`.
+   */
+  dryRun?: boolean | DryRunOptions | DryRun;
   /** Provider plugins available to `providers.<name>: { kind: plugin }` entries in this compile. */
   providerPlugins?: ProviderPlugin[];
   /** Optional import provenance for inherited provider plugins (internal; propagated to subgraphs). */
@@ -500,6 +508,8 @@ interface AssembledGraph {
   warnings: Diagnostic[];
   stateChannelKeys: string[];
   compileRegistry: NodeRegistry;
+  /** Set when compiled with `dryRun`. */
+  dryRun?: DryRun;
 }
 
 /**
@@ -1100,6 +1110,20 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
             error,
             durationMs: Date.now() - startMs,
           });
+        }
+
+        // Dry run: a fixture's gate answers resume their gates without stopping.
+        // A gate the fixture does not answer, or one re-asking after the fixture's
+        // answer was rejected, stops the run as usual.
+        const scripted = assembled.dryRun ? dryRunGateAnswers(assembled.dryRun, interrupts) : undefined;
+        if (scripted) {
+          // Not raised: nobody is asked. The resumed event names the gates it answered.
+          events.emit("interrupt.resumed", { resume: scripted, dryRun: true, interrupts: interrupts.filter((it) => it.id && Object.hasOwn(scripted, it.id)) });
+          const pendingAnswers = checkpointer
+            ? (await getCheckpointState(cfg)).tasks.flatMap(task => task.interrupts ?? [])
+            : (result["__interrupt__"] as Array<{ id?: string; value?: unknown }> | undefined) ?? interrupts;
+          current = resumeCommand(scripted, pendingAnswers, threadId);
+          continue;
         }
 
         await attachWebhookUrls(interrupts, {
@@ -1736,10 +1760,11 @@ async function assembleCompiledLangGraph(
     if (source) compileProviderPluginSources.set(name, source);
   }
 
+  const dryRun = dryRunFrom(opts.dryRun);
   const pluginProviders: ProviderAdapter[] = [];
   const pluginWarnings: Array<{ severity: "warning"; code: string; message: string; path: string }> = [];
   for (const [name, cfg] of Object.entries(spec.providers ?? {})) {
-    if (cfg?.kind !== "plugin") continue;
+    if (cfg?.kind !== "plugin" || dryRun) continue;
     const { adapter, warnings } = await createPluginProvider(name, cfg, {
       plugins: compileProviderPlugins,
       allowGlobal: !opts.nodePolicy,
@@ -1759,8 +1784,8 @@ async function assembleCompiledLangGraph(
   const compileProviderSources = new Map<string, string>(
     Object.entries(opts.providerSources ?? {}),
   );
-  for (const p of opts.providers ?? []) allCompileProviders.set(p.name, p);
-  for (const p of imported.providers) {
+  for (const p of dryRun ? [] : opts.providers ?? []) allCompileProviders.set(p.name, p);
+  for (const p of dryRun ? [] : imported.providers) {
     const existing = allCompileProviders.get(p.name);
     // A host may register a wrapper (call recording, metrics) of the provider the graph imports:
     // that is the same provider, so keep the host's wrapper instead of refusing the graph.
@@ -1847,12 +1872,15 @@ async function assembleCompiledLangGraph(
   };
   (baseCtx as Record<symbol, unknown>)[SECRET_REDACTION] = redaction;
   (baseCtx as Record<symbol, unknown>)[DECLARED_SECRETS] = new Set(declaredSecretNames(spec.secrets));
+  const { dryRun: _dryRunOption, ...hostOpts } = opts;
+  void _dryRunOption;
   (baseCtx as Record<symbol, unknown>)[SUBGRAPH_HOST_CONTEXT] = captureSubgraphHostContext({
-    ...opts,
+    ...hostOpts,
     registry: compileRegistry,
     providerPlugins: [...compileProviderPlugins.values()],
     providerPluginSources: Object.fromEntries(compileProviderPluginSources),
     providerSources: Object.fromEntries(compileProviderSources),
+    ...(dryRun ? { dryRun } : {}),
   });
   if (memoryRuntime) (baseCtx as Record<symbol, unknown>)[MEMORY_RUNTIME] = memoryRuntime;
   if (opts.nodePolicy) (baseCtx as Record<symbol, unknown>)[NODE_POLICY] = opts.nodePolicy;
@@ -1860,11 +1888,12 @@ async function assembleCompiledLangGraph(
     named: (spec as { sandboxes?: GraphSandboxes["named"] }).sandboxes,
     isHostFree: (type: string) => compileRegistry.isUntrustedSafe(type),
   } satisfies GraphSandboxes;
-  if (allCompileProviders.size > 0 || opts.nodePolicy) {
+  if (allCompileProviders.size > 0 || opts.nodePolicy || dryRun) {
     const graphProviders: GraphProviders = {
       byName: allCompileProviders,
       // Under a policy, nothing outside what the graph was compiled with.
       exclusive: !!opts.nodePolicy,
+      ...(dryRun ? { standIn: dryRun.provider } : {}),
     };
     (baseCtx as Record<symbol, unknown>)[GRAPH_PROVIDERS] = graphProviders;
   }
@@ -2396,6 +2425,7 @@ async function assembleCompiledLangGraph(
     warnings: compileWarnings,
     stateChannelKeys: Object.keys(StateAnnotation.spec),
     compileRegistry,
+    ...(dryRun ? { dryRun } : {}),
   };
 }
 
@@ -2844,6 +2874,19 @@ function resumeAnswerIds(
  * A truthy unkeyed value with several interrupts pending is refused so it
  * cannot be applied to every gate.
  */
+/** Keyed resume answers a dry-run fixture gives for these interrupts, or undefined when it answers none. */
+function dryRunGateAnswers(dryRun: DryRun, interrupts: readonly InterruptInfo[]): Record<string, unknown> | undefined {
+  const answers: Record<string, unknown> = {};
+  for (const info of interrupts) {
+    const data = (info.payload as { data?: { __nodeId?: unknown; validationError?: unknown } } | undefined)?.data;
+    const nodeId = data?.__nodeId;
+    if (!info.id || typeof nodeId !== "string" || data?.validationError !== undefined) continue;
+    const answer = dryRun.nextAnswer(nodeId);
+    if (answer) answers[info.id] = answer.value;
+  }
+  return Object.keys(answers).length > 0 ? answers : undefined;
+}
+
 function resumeCommand(value: unknown, pending: ReadonlyArray<{ id?: string; value?: unknown; payload?: unknown }>, threadId: string): Command {
   const unknown = unknownResumeKeys(value, pending);
   if (unknown && unknown.length > 0) throw resumeUnknownKeysError(threadId, unknown);
