@@ -14,6 +14,8 @@ import { registry, defineNode, type CompiledNode, type BuildContext, type NodeRe
 import type { NodeRunContext } from "../context.js";
 import { assertNodeSpecAllowed, assertNodeTypeAllowed, isReservedChannel, nodePolicyOf, withoutReservedKeys } from "../node-policy.js";
 import type { MapMemo } from "../runtime/map-memo.js";
+import { lastErrorOf, type RunIssue } from "../runtime/run-issues.js";
+import { ISSUES_CHANNEL } from "../runtime/state-annotation.js";
 import { applyOutput } from "./output.js";
 
 const configSchema = MapWithSchema;
@@ -45,6 +47,11 @@ export interface MapTask {
   item: unknown;
   as: string;
   count: number;
+  /**
+   * A `dependsOn` map item's finished dependencies' results, keyed by item id
+   * (`with.id`) or, without ids, by index. Bound as `{{ deps }}`.
+   */
+  deps?: Record<string, unknown>;
 }
 
 export function mapSyntheticIds(mapId: string): { workerId: string; joinId: string; waveId: string } {
@@ -60,6 +67,8 @@ export function mapSyntheticIds(mapId: string): { workerId: string; joinId: stri
 export interface MapPlan {
   over: unknown[];
   deps: number[][];
+  /** Each item's key in `{{ deps }}`: its `with.id`, or its index as a string. Absent on older checkpoints. */
+  keys?: string[];
   memoGeneration?: number;
 }
 
@@ -75,7 +84,7 @@ export function planMapDependencies(
   config: Config,
   over: unknown[],
   scope: Record<string, unknown>,
-): number[][] {
+): { deps: number[][]; keys: string[] } {
   const at = (index: number) => ({ ...scope, [config.as]: over[index], index });
   const ids = new Map<string, number>();
   if (config.id !== undefined) {
@@ -146,7 +155,22 @@ export function planMapDependencies(
     const cycle = [...path.slice(path.indexOf(current)), current].map(label);
     throw planError("MAP_DEPENDENCY_CYCLE", `map "${mapId}": dependency cycle ${cycle.join(" -> ")} (each waits on the next).`);
   }
-  return deps;
+  const keys = over.map((_, index) => String(index));
+  for (const [id, index] of ids) keys[index] = id;
+  return { deps, keys };
+}
+
+/**
+ * `{{ deps }}` for one item: each dependency's collected result, keyed by the
+ * dependency's id (or index). Only finished dependencies are listed; an item
+ * starts only when all of them finished.
+ */
+export function mapItemDeps(plan: MapPlan, index: number, results: ReadonlyMap<number, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const dep of plan.deps[index] ?? []) {
+    if (results.has(dep)) out[plan.keys?.[dep] ?? String(dep)] = results.get(dep);
+  }
+  return out;
 }
 
 /** Items not yet sent whose dependencies all finished; items behind a failed one never become ready. */
@@ -165,10 +189,11 @@ export async function runMapItem(
   memo?: MapMemo,
 ): Promise<unknown> {
   const parentInput = (ctx as NodeRunContext & { _input?: Record<string, unknown> })._input ?? {};
-  const baseScope = { state, input: parentInput, config: ctx.config, run: ctx.meta };
+  const baseScope = { state, input: parentInput, config: ctx.config, run: ctx.meta, lastError: lastErrorOf(state[ISSUES_CHANNEL] as RunIssue[] | undefined) };
   const as = config.as;
   // The item is bound directly as `{{ <as> }}`; `{{ index }}` is its position in `over`.
-  const itemScope = { ...baseScope, [as]: task.item, index: task.index };
+  // A dependsOn item also sees its dependencies' results as `{{ deps }}`; an item named `deps` wins.
+  const itemScope = { ...baseScope, ...(task.deps !== undefined ? { deps: task.deps } : {}), [as]: task.item, index: task.index };
   const innerSpec = config.node as Record<string, unknown>;
   const innerType = String(innerSpec["type"] ?? "");
   const effectiveRegistry = buildCtx.registry ?? registry;

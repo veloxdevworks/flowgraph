@@ -256,7 +256,7 @@ export function isRelocatedFieldDef(def: object): boolean {
 }
 
 const NODE_INPUT_MOVED =
-  "with.input was removed; set the node's own input: instead. Any value is allowed there, templates render at every depth, and the node reads it as {{ input }}";
+  "with.input was removed; set the node's own input: instead (`flowgraph migrate <file> --write` moves it). Any value is allowed there, templates render at every depth, and the node reads it as {{ input }}";
 
 // ---------------------------------------------------------------------------
 // Channel data contracts
@@ -590,6 +590,13 @@ export const AgentWithSchema = BaseWithSchema.extend({
     )
     .optional(),
   schema: ContractSchemaSchema.optional(),
+  outputRepairs: z
+    .number()
+    .int()
+    .min(0)
+    .max(5)
+    .optional()
+    .describe("When the reply fails with.schema, re-prompt with the validation errors up to this many times before failing the node (0-5, default 0). Each repair is another model call."),
   maxSteps: z.number().int().positive().optional(),
   maxTokens: z.number().int().positive().optional(),
   permission: z.union([z.literal("auto"), z.literal("ask"), z.literal("deny")]).optional(),
