@@ -12,6 +12,7 @@ import type { NodeRunContext } from "../context.js";
 import { requireMcpHub } from "../mcp/expand.js";
 import { applyOutput } from "./output.js";
 import { assertMcpToolSuccess } from "../mcp/tool-result.js";
+import { assertSandboxMcp, sandboxesOf } from "../sandbox/profile.js";
 
 const configSchema = McpWithSchema;
 type Config = z.infer<typeof configSchema>;
@@ -28,6 +29,8 @@ export const mcpNode = defineNode<Config>({
       capabilities: { sideEffecting: true, stopsOnTimeout: true },
 
       async run(state: Record<string, unknown>, ctx: NodeRunContext): Promise<NodeResult> {
+        // A sandbox profile must grant the server (and tool) in its `mcp` list.
+        assertSandboxMcp(sandboxesOf(ctx), config.server, config.tool, `mcp node "${String(nodeSpec["id"])}"`);
         const hub = requireMcpHub(ctx);
         const nodeInput =
           (ctx as NodeRunContext & { _input?: Record<string, unknown> })._input ?? {};

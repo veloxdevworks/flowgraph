@@ -14,7 +14,7 @@ import type { Diagnostic, GraphSpec, NodeSpec, OutputMapping } from "@flowgraph/
 import { applyOutput } from "./runtime/apply-output.js";
 import {mkdir, realpath} from "node:fs/promises";
 import { walkNodes } from "./discover-skills.js";
-import { MapWithSchema } from "@flowgraph/spec";
+import { MapWithSchema, declaredSecretNames } from "@flowgraph/spec";
 import { evalGuard, guardExpression, renderDeep } from "@flowgraph/expr";
 import { registry, type NodeFactory, type NodeRegistry } from "./registry.js";
 import { InputValidationError, resolveGraphInput } from "./inputs.js";
@@ -50,7 +50,9 @@ import {
 import {
   appendRunIssue,
   dedupeIssues,
+  errorRoutedIssue,
   issueDedupeKey,
+  lastErrorOf,
   readRunIssues,
   runIssuesKey,
   stampIssue,
@@ -69,7 +71,7 @@ import { warnFanInLastWrite } from "./runtime/fan-in-warning.js";
 import { sharedHistoryChannels } from "./context/shared.js";
 import { loadGraphImports } from "./runtime/load-imports.js";
 import { graphFile } from "./runtime/graph-files.js";
-import { barrierEdgeDiagnostics, nodeRouteTargets, nodeToolTargets, nodesById, topologyDiagnostics } from "./runtime/validate-graph.js";
+import { barrierEdgeDiagnostics, nodeRouteTargets, subgraphEntryProblem, nodeToolTargets, nodesById, topologyDiagnostics } from "./runtime/validate-graph.js";
 import { runWithPolicy, type RetryConfig as RetryConfigInput } from "./runtime/retry.js";
 
 /**
@@ -88,8 +90,10 @@ import {
 import { createPluginProvider, providerConfigDiagnostics, type ProviderAdapter, type ProviderPlugin } from "./providers/index.js";
 import { hostSupportDiagnostics } from "./runtime/host-support.js";
 import { GRAPH_PROVIDERS, type GraphProviders } from "./providers/registry.js";
+import { dryRunFrom, type DryRun, type DryRunOptions } from "./providers/dry-run.js";
+import { isSameProvider } from "./providers/identity.js";
 import { ReplayStore, RUN_SCOPE_KEY, replayNodeKey, replayStoreFromInterrupts, runScopeOf, runSignalOf, type RunScope } from "./providers/replay-cache.js";
-import { collectMapResults, mapSyntheticIds, planMapDependencies, readyMapItems, runMapItem, type MapPlan, type MapTask } from "./nodes/map.js";
+import { collectMapResults, mapItemDeps, mapSyntheticIds, planMapDependencies, readyMapItems, runMapItem, type MapPlan, type MapTask } from "./nodes/map.js";
 import type { ToolWiring } from "./providers/tools.js";
 import { UsageLedger, usageLedgerOf, withUsageLedger, type RunUsage } from "./usage/ledger.js";
 import type { McpHub } from "./mcp/types.js";
@@ -197,6 +201,13 @@ export interface CompileOptions {
   /** Base node/reducer registry to fork for this compile (defaults to the global base registry). */
   registry?: NodeRegistry;
   providers?: ProviderAdapter[];
+  /**
+   * Dry run: one stand-in provider answers for every provider name (`providers`,
+   * imported and plugin providers are not used), `with.thinking` is ignored,
+   * schemas are stubbed at every level, and an optional fixture scripts node
+   * outputs and gate answers. Subgraphs inherit it. See `DryRun`.
+   */
+  dryRun?: boolean | DryRunOptions | DryRun;
   /** Provider plugins available to `providers.<name>: { kind: plugin }` entries in this compile. */
   providerPlugins?: ProviderPlugin[];
   /** Optional import provenance for inherited provider plugins (internal; propagated to subgraphs). */
@@ -502,6 +513,51 @@ interface AssembledGraph {
   warnings: Diagnostic[];
   stateChannelKeys: string[];
   compileRegistry: NodeRegistry;
+  /** Set when compiled with `dryRun`. */
+  dryRun?: DryRun;
+}
+
+/**
+ * A subgraph node's `with.entry` must be one of the child's declared entries.
+ * Inline children are checked with the rest of the spec; a `uses` file is
+ * loaded here so compileGraph rejects a bad entry before any run, as lint does.
+ * A file that does not load is left to the run, which reports it.
+ */
+async function assertSubgraphFileEntries(spec: GraphSpec, graphDir: string, aliases: Record<string, string>): Promise<void> {
+  const sites: Array<{ uses: string; entry: string; path: string; id: string }> = [];
+  for (const node of Array.isArray(spec.nodes) ? spec.nodes : []) {
+    if (!node) continue;
+    const candidates: Array<{ body: Record<string, unknown>; path: string }> = [{ body: node as unknown as Record<string, unknown>, path: `nodes.${node.id}` }];
+    const inner = node.type === "map" ? (node.with as { node?: unknown } | undefined)?.node : undefined;
+    if (inner && typeof inner === "object") candidates.push({ body: inner as Record<string, unknown>, path: `nodes.${node.id}.with.node` });
+    for (const { body, path: at } of candidates) {
+      if (body["type"] !== "subgraph" || typeof body["uses"] !== "string" || !body["uses"] || body["spec"] !== undefined) continue;
+      const entry = (body["with"] as { entry?: unknown } | undefined)?.entry;
+      if (typeof entry === "string" && entry.trim()) sites.push({ uses: body["uses"], entry: entry.trim(), path: `${at}.with.entry`, id: node.id });
+    }
+  }
+  if (sites.length === 0) return;
+  const { loadGraph } = await import("./loader.js");
+  const problems: string[] = [];
+  for (const site of sites) {
+    const loaded = await loadGraph(aliases[site.uses] ?? site.uses, { cwd: graphDir }).catch(() => undefined);
+    if (!loaded?.spec) continue;
+    const problem = subgraphEntryProblem(site.entry, loaded.spec);
+    if (problem) problems.push(`SUBGRAPH_ENTRY_INVALID at ${site.path}: Node "${site.id}": ${problem}`);
+  }
+  if (problems.length) throw Object.assign(new Error(`Invalid graph: ${problems.join("; ")}`), { code: "SUBGRAPH_ENTRY_INVALID", retryable: false });
+}
+
+/**
+ * Whether a node's own `on.error` catches a `fail` raised inside it. Only a
+ * `subgraph` node with an explicit `on.error: route:<node>` does: the parent
+ * names where the child's failure goes. `continue`, hooks and retries never
+ * turn an intentional failure into success, and a `fail` reached any other way
+ * (the node itself, a node called as a tool) still ends the run.
+ */
+export function catchesChildFailure(node: { type: string; on?: { error?: string | undefined } | undefined }): boolean {
+  const policy = node.on?.error;
+  return node.type === "subgraph" && typeof policy === "string" && policy.startsWith("route:");
 }
 
 /** A compile warning as a run issue, so run results report it with the run's own issues. */
@@ -1059,6 +1115,20 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
             error,
             durationMs: Date.now() - startMs,
           });
+        }
+
+        // Dry run: a fixture's gate answers resume their gates without stopping.
+        // A gate the fixture does not answer, or one re-asking after the fixture's
+        // answer was rejected, stops the run as usual.
+        const scripted = assembled.dryRun ? dryRunGateAnswers(assembled.dryRun, interrupts) : undefined;
+        if (scripted) {
+          // Not raised: nobody is asked. The resumed event names the gates it answered.
+          events.emit("interrupt.resumed", { resume: scripted, dryRun: true, interrupts: interrupts.filter((it) => it.id && Object.hasOwn(scripted, it.id)) });
+          const pendingAnswers = checkpointer
+            ? (await getCheckpointState(cfg)).tasks.flatMap(task => task.interrupts ?? [])
+            : (result["__interrupt__"] as Array<{ id?: string; value?: unknown }> | undefined) ?? interrupts;
+          current = resumeCommand(scripted, pendingAnswers, threadId);
+          continue;
         }
 
         await attachWebhookUrls(interrupts, {
@@ -1672,6 +1742,7 @@ async function assembleCompiledLangGraph(
   const skillAliases: Record<string, string> = { ...(opts.runConfig?.skills ?? {}), ...imported.skillAliases };
   const agentAliases: Record<string, string> = { ...(opts.runConfig?.agents ?? {}), ...imported.agentAliases };
   const subgraphAliases: Record<string, string> = { ...(opts.runConfig?.subgraphs ?? {}), ...imported.subgraphAliases };
+  if (!opts.nodePolicy?.blockSubgraphFiles) await assertSubgraphFileEntries(spec, graphDir, subgraphAliases);
 
   const compileProviderPlugins = new Map<string, ProviderPlugin>();
   const compileProviderPluginSources = new Map<string, string>(
@@ -1696,10 +1767,11 @@ async function assembleCompiledLangGraph(
     if (source) compileProviderPluginSources.set(name, source);
   }
 
+  const dryRun = dryRunFrom(opts.dryRun);
   const pluginProviders: ProviderAdapter[] = [];
   const pluginWarnings: Array<{ severity: "warning"; code: string; message: string; path: string }> = [];
   for (const [name, cfg] of Object.entries(spec.providers ?? {})) {
-    if (cfg?.kind !== "plugin") continue;
+    if (cfg?.kind !== "plugin" || dryRun) continue;
     const { adapter, warnings } = await createPluginProvider(name, cfg, {
       plugins: compileProviderPlugins,
       allowGlobal: !opts.nodePolicy,
@@ -1719,9 +1791,12 @@ async function assembleCompiledLangGraph(
   const compileProviderSources = new Map<string, string>(
     Object.entries(opts.providerSources ?? {}),
   );
-  for (const p of opts.providers ?? []) allCompileProviders.set(p.name, p);
-  for (const p of imported.providers) {
+  for (const p of dryRun ? [] : opts.providers ?? []) allCompileProviders.set(p.name, p);
+  for (const p of dryRun ? [] : imported.providers) {
     const existing = allCompileProviders.get(p.name);
+    // A host may register a wrapper (call recording, metrics) of the provider the graph imports:
+    // that is the same provider, so keep the host's wrapper instead of refusing the graph.
+    if (existing !== undefined && existing !== p && isSameProvider(existing, p)) continue;
     if (existing !== undefined && existing !== p) {
       const existingSource = compileProviderSources.get(p.name);
       const target = existingSource
@@ -1803,13 +1878,16 @@ async function assembleCompiledLangGraph(
     store,
   };
   (baseCtx as Record<symbol, unknown>)[SECRET_REDACTION] = redaction;
-  (baseCtx as Record<symbol, unknown>)[DECLARED_SECRETS] = new Set(spec.secrets ?? []);
+  (baseCtx as Record<symbol, unknown>)[DECLARED_SECRETS] = new Set(declaredSecretNames(spec.secrets));
+  const { dryRun: _dryRunOption, ...hostOpts } = opts;
+  void _dryRunOption;
   (baseCtx as Record<symbol, unknown>)[SUBGRAPH_HOST_CONTEXT] = captureSubgraphHostContext({
-    ...opts,
+    ...hostOpts,
     registry: compileRegistry,
     providerPlugins: [...compileProviderPlugins.values()],
     providerPluginSources: Object.fromEntries(compileProviderPluginSources),
     providerSources: Object.fromEntries(compileProviderSources),
+    ...(dryRun ? { dryRun } : {}),
   });
   if (memoryRuntime) (baseCtx as Record<symbol, unknown>)[MEMORY_RUNTIME] = memoryRuntime;
   if (opts.nodePolicy) (baseCtx as Record<symbol, unknown>)[NODE_POLICY] = opts.nodePolicy;
@@ -1817,11 +1895,12 @@ async function assembleCompiledLangGraph(
     named: (spec as { sandboxes?: GraphSandboxes["named"] }).sandboxes,
     isHostFree: (type: string) => compileRegistry.isUntrustedSafe(type),
   } satisfies GraphSandboxes;
-  if (allCompileProviders.size > 0 || opts.nodePolicy) {
+  if (allCompileProviders.size > 0 || opts.nodePolicy || dryRun) {
     const graphProviders: GraphProviders = {
       byName: allCompileProviders,
       // Under a policy, nothing outside what the graph was compiled with.
       exclusive: !!opts.nodePolicy,
+      ...(dryRun ? { standIn: dryRun.provider } : {}),
     };
     (baseCtx as Record<symbol, unknown>)[GRAPH_PROVIDERS] = graphProviders;
   }
@@ -1970,6 +2049,16 @@ async function assembleCompiledLangGraph(
     const routeEnds = [...new Set([...collectRouteEnds(nodeSpec), ...nodeRouteTargets(spec, nodeSpec.id, routeNodes), ...nodeToolTargets(spec, nodeSpec.id), ...recovery].map(target => target === "END" ? END : target))];
     const addNodeOpts = routeEnds.length > 0 ? { ends: routeEnds } : undefined;
 
+    // `on.error: route:` (or a routing `node:error` hook) records what failed, so
+    // the node it routes to can read it as `{{ lastError }}` and in `issues`.
+    const recordRoutedError = (err: unknown, to: string, lgConfig: LangGraphRunnableConfig | undefined, runMeta: RunMeta): RunIssue => {
+      const info = errorInfo(err, "NODE_ERROR");
+      const issue = errorRoutedIssue(nodeSpec.id, nodeSpec.type, info, to);
+      events.emit("run.issue", issue, scope);
+      try { appendRunIssue(runScopeOf(lgConfig)?.replayWorkspace ?? (!embedded ? runScopeOf(lgConfig)?.workspace : undefined) ?? graphWorkspace, runIssuesKey(runMeta), issue); } catch { /* the issue is also checkpointed */ }
+      return issue;
+    };
+
     const executeNode = async (state: Record<string, unknown>, lgConfig?: LangGraphRunnableConfig) => {
       const runMeta = (runScopeOf(lgConfig)?.meta ?? baseCtx.meta ?? { runId, graph: spec.metadata.name, startedAt: "" }) as RunMeta;
 
@@ -1980,12 +2069,13 @@ async function assembleCompiledLangGraph(
         lgInterrupt({ reason: "paused", __flowgraphPause: true, ...(data !== undefined ? { data } : {}) });
       }
 
+      const lastError = lastErrorOf(state[ISSUES_CHANNEL] as RunIssue[] | undefined);
       const renderedInput = nsRecord["input"] !== undefined
-        ? renderDeep(nsRecord["input"], { state, config: baseCtx.config, run: runMeta })
+        ? renderDeep(nsRecord["input"], { state, config: baseCtx.config, run: runMeta, lastError })
         : {};
       // `when` guard — same scope and brace rule as branch edges and router rules
       if (nodeSpec.when) {
-        const guardScope = { state, input: renderedInput, config: baseCtx.config ?? {}, run: runMeta };
+        const guardScope = { state, input: renderedInput, config: baseCtx.config ?? {}, run: runMeta, lastError };
         if (!evalGuard(guardExpression(nodeSpec.when), guardScope)) {
           events.emit("node.skipped", { nodeId: nodeSpec.id }, scope);
           return {};
@@ -2060,7 +2150,9 @@ async function assembleCompiledLangGraph(
       } catch (err) {
         if (isInterruptLike(err)) throw err; // let LangGraph handle the suspend
         const terminal = flowFailure(err);
-        if (terminal) {
+        // A `fail` ends the run, except that a subgraph node with `on.error: route:`
+        // sends its child's `fail` to that route.
+        if (terminal && !catchesChildFailure(nodeSpec)) {
           events.emit("node.error", { nodeId: nodeSpec.id, error: terminal.reason, code: terminal.code }, scope);
           throw terminal;
         }
@@ -2070,7 +2162,7 @@ async function assembleCompiledLangGraph(
         }
 
         // node:error — fail, continue, route, or retry
-        if (hooks.has("node:error")) {
+        if (!terminal && hooks.has("node:error")) {
           const error = err instanceof Error ? err : new Error(String(err));
           const r = await hooks.run("node:error", { state, run: runMeta, payload: { nodeId: nodeSpec.id, nodeType: nodeSpec.type, error } });
           const c = r.control;
@@ -2086,6 +2178,7 @@ async function assembleCompiledLangGraph(
                 severity: "warning",
                 message: `node "${nodeSpec.id}" error was swallowed: ${error.message}`,
                 impact: "The node did not produce its expected result; downstream steps may be incomplete.",
+                detail: { code: errorInfo(error, "NODE_ERROR").code, error: errorInfo(error, "NODE_ERROR").message },
                 nodeId: nodeSpec.id,
                 nodeType: nodeSpec.type,
               },
@@ -2101,7 +2194,8 @@ async function assembleCompiledLangGraph(
           }
           if (c?.kind === "route") {
             events.emit("node.error", { nodeId: nodeSpec.id, ...errorInfo(error,"NODE_ERROR"), routed: c.to }, scope);
-            return new Command({ goto: c.to }) as unknown as Record<string, unknown>;
+            const routed = recordRoutedError(error, c.to, lgConfig, runMeta);
+            return new Command({ goto: c.to, update: { [ISSUES_CHANNEL]: [routed] } }) as unknown as Record<string, unknown>;
           }
           if (c?.kind === "retry") {
             events.emit("node.retry", { nodeId: nodeSpec.id, reason: "hook" }, scope);
@@ -2118,7 +2212,8 @@ async function assembleCompiledLangGraph(
         const policy = nodeSpec.on?.error;
         if (policy === "continue") {
           events.emit("node.error", { nodeId: nodeSpec.id, ...errorInfo(err,"NODE_ERROR"), swallowed: true, policy }, scope);
-          const issue = stampIssue({ code: "ERROR_SWALLOWED", severity: "warning", message: `node "${nodeSpec.id}" continued after an error: ${String(err)}`, impact: "The node produced no result; subsequent nodes and sibling branches continue." }, { nodeId: nodeSpec.id, nodeType: nodeSpec.type });
+          const info = errorInfo(err, "NODE_ERROR");
+          const issue = stampIssue({ code: "ERROR_SWALLOWED", severity: "warning", message: `node "${nodeSpec.id}" continued after an error: ${info.message}`, impact: "The node produced no result; subsequent nodes and sibling branches continue.", detail: { code: info.code, error: info.message } }, { nodeId: nodeSpec.id, nodeType: nodeSpec.type });
           events.emit("run.issue", issue, scope);
           try { appendRunIssue(runScopeOf(lgConfig)?.replayWorkspace ?? (!embedded ? runScopeOf(lgConfig)?.workspace : undefined) ?? graphWorkspace, runIssuesKey(runMeta), issue); } catch { /* the issue is also checkpointed */ }
           return { [ISSUES_CHANNEL]: [issue] };
@@ -2126,7 +2221,8 @@ async function assembleCompiledLangGraph(
         if (policy?.startsWith("route:")) {
           const to = policy.slice(6);
           events.emit("node.error", { nodeId: nodeSpec.id, ...errorInfo(err,"NODE_ERROR"), routed: to }, scope);
-          return new Command({ goto: to === "END" ? END : to }) as unknown as Record<string, unknown>;
+          const routed = recordRoutedError(err, to, lgConfig, runMeta);
+          return new Command({ goto: to === "END" ? END : to, update: { [ISSUES_CHANNEL]: [routed] } }) as unknown as Record<string, unknown>;
         }
         events.emit("node.error", { nodeId: nodeSpec.id, ...errorInfo(err,"NODE_ERROR") }, scope);
         throw err;
@@ -2159,7 +2255,7 @@ async function assembleCompiledLangGraph(
       _input: toolArgs,
       render(template: string, extra: Record<string, unknown> = {}) {
         const issues = (state[ISSUES_CHANNEL] as RunIssue[] | undefined) ?? [];
-        return renderDeep(template, { state, input: toolArgs, config: ctx.config, run: ctx.meta, issues, ...extra });
+        return renderDeep(template, { state, input: toolArgs, config: ctx.config, run: ctx.meta, issues, lastError: lastErrorOf(issues), ...extra });
       },
       issue(input: IssueInput) {
         const targetType = spec.nodes.find((n) => n.id === id)?.type;
@@ -2337,6 +2433,7 @@ async function assembleCompiledLangGraph(
     warnings: compileWarnings,
     stateChannelKeys: Object.keys(StateAnnotation.spec),
     compileRegistry,
+    ...(dryRun ? { dryRun } : {}),
   };
 }
 
@@ -2792,6 +2889,19 @@ function resumeAnswerIds(
  * A truthy unkeyed value with several interrupts pending is refused so it
  * cannot be applied to every gate.
  */
+/** Keyed resume answers a dry-run fixture gives for these interrupts, or undefined when it answers none. */
+function dryRunGateAnswers(dryRun: DryRun, interrupts: readonly InterruptInfo[]): Record<string, unknown> | undefined {
+  const answers: Record<string, unknown> = {};
+  for (const info of interrupts) {
+    const data = (info.payload as { data?: { __nodeId?: unknown; validationError?: unknown } } | undefined)?.data;
+    const nodeId = data?.__nodeId;
+    if (!info.id || typeof nodeId !== "string" || data?.validationError !== undefined) continue;
+    const answer = dryRun.nextAnswer(nodeId);
+    if (answer) answers[info.id] = answer.value;
+  }
+  return Object.keys(answers).length > 0 ? answers : undefined;
+}
+
 function resumeCommand(value: unknown, pending: ReadonlyArray<{ id?: string; value?: unknown; payload?: unknown }>, threadId: string): Command {
   const unknown = unknownResumeKeys(value, pending);
   if (unknown && unknown.length > 0) throw resumeUnknownKeysError(threadId, unknown);
@@ -3054,7 +3164,7 @@ function buildNodeCtx(
   // top graph's run and thread (from the run scope in the invoke config).
   const runScope = runScopeOf(lgConfig);
   const meta = (runScope?.meta ?? base.meta) as RunMeta | undefined;
-  const scope = { state, config: base.config ?? {}, run: meta ?? {} };
+  const scope = { state, config: base.config ?? {}, run: meta ?? {}, lastError: lastErrorOf(state[ISSUES_CHANNEL] as RunIssue[] | undefined) };
   // Rendered `input` and node:before replacements alike lose `__` keys.
   const _input = withoutReservedKeys(
     inputOverride
@@ -3112,6 +3222,7 @@ function buildNodeCtx(
         config: base.config,
         run: meta,
         issues,
+        lastError: lastErrorOf(existingIssues),
         ...extra,
       });
     },
@@ -3428,18 +3539,24 @@ function addCheckpointedMap(
   const recover = async (err: unknown, state: Record<string, unknown>, itemId = mapId, lgConfig?: LangGraphRunnableConfig) => {
     if (isInterruptLike(err) || ctx.baseCtx.signal?.aborted) throw err;
     const terminal = flowFailure(err);
-    if (terminal) throw terminal;
+    // A `fail` inside an item's subgraph reaches an `on.error: route:` like any item error;
+    // a `fail` node as the map body, or `continue`, still ends the run.
+    if (terminal && (itemId === mapId || !catchesChildFailure({ type: innerType, on: { error: (config.node as { on?: { error?: string } }).on?.error ?? nodeSpec.on?.error } }))) throw terminal;
     if (isRoutingFailure(err)) throw err;
     const error = err instanceof Error ? err : new Error(String(err));
     const meta = (runScopeOf(lgConfig)?.meta ?? ctx.baseCtx.meta) as RunMeta;
-    const hook = await ctx.hooks.run("node:error", { state, run: meta, payload: { nodeId: mapId, nodeType: "map", error } });
+    // Hooks cannot swallow a child's `fail`; only the declared route takes it.
+    const hook = terminal ? undefined : await ctx.hooks.run("node:error", { state, run: meta, payload: { nodeId: mapId, nodeType: "map", error } });
     const innerPolicy = itemId === mapId ? undefined : (config.node as { on?: { error?: string } }).on?.error;
-    const control = hook.control;
+    const control = hook?.control;
     const directed = control?.kind === "route" ? `route:${control.to}` : control?.kind === "continue" || control?.kind === "veto" ? "continue" : control?.kind === "fail" ? "fail" : undefined;
     const policy = directed ?? innerPolicy ?? nodeSpec.on?.error;
     ctx.events.emit("node.error", { nodeId: itemId, ...errorInfo(error,"NODE_ERROR"), ...(policy && policy !== "fail" && policy !== "ignore" ? { swallowed: true, policy } : {}) }, { nodeId: itemId, nodeType: itemId === mapId ? "map" : innerType });
     if (!policy || policy === "fail" || policy === "ignore" || (policy !== "continue" && !policy.startsWith("route:"))) throw err;
-    const issue = stampIssue({ code: "ERROR_SWALLOWED", severity: "warning", message: `map item/node "${itemId}" failed: ${error.message}`, impact: "Failed items have no collected value; admitted siblings finish before recovery." }, { nodeId: itemId, nodeType: innerType });
+    const info = errorInfo(error, "NODE_ERROR");
+    const issue = policy.startsWith("route:")
+      ? errorRoutedIssue(itemId, itemId === mapId ? "map" : innerType, info, policy.slice(6))
+      : stampIssue({ code: "ERROR_SWALLOWED", severity: "warning", message: `map item/node "${itemId}" failed: ${error.message}`, impact: "Failed items have no collected value; admitted siblings finish before recovery.", detail: { code: info.code, error: info.message } }, { nodeId: itemId, nodeType: innerType });
     ctx.events.emit("run.issue", issue, { nodeId: itemId, nodeType: innerType });
     try { appendRunIssue(runScopeOf(lgConfig)?.replayWorkspace ?? (!ctx.embedded ? runScopeOf(lgConfig)?.workspace : undefined) ?? ctx.graphWorkspace, runIssuesKey(meta), issue); } catch { /* the issue is also checkpointed */ }
     return { [ISSUES_CHANNEL]: [issue], ...(policy.startsWith("route:") ? { [ROUTING_CHANNEL]: { [mapId]: policy.slice(6) } } : {}) };
@@ -3455,13 +3572,14 @@ function addCheckpointedMap(
         throw new Error(`map node "${mapId}": "over" did not evaluate to an array.`);
       }
       // Rejects cycles and unknown ids before any item starts.
-      const deps = config.dependsOn !== undefined ? planMapDependencies(mapId, config, collection, scope) : undefined;
+      const planned = config.dependsOn !== undefined ? planMapDependencies(mapId, config, collection, scope) : undefined;
+      const deps = planned?.deps;
       ctx.events.emit("node.start", { nodeId: mapId, type: "map" }, { nodeId: mapId, nodeType: "map" });
       ctx.events.emit("node.output", { map: { over: config.over, count: collection.length, concurrency: config.concurrency } }, { nodeId: mapId, nodeType: "map" });
       const memoGeneration = config.memoize ? mapMemoGeneration(state, mapId) : undefined;
       const round = randomUUID();
       const wave = deps ? readyMapItems(deps, new Set(), new Set()) : undefined;
-      const plan = deps ? { plan: { over: collection, deps, ...(memoGeneration !== undefined ? { memoGeneration } : {}) } satisfies MapPlan, sent: wave, wave } : {};
+      const plan = planned ? { plan: { over: collection, deps: planned.deps, keys: planned.keys, ...(memoGeneration !== undefined ? { memoGeneration } : {}) } satisfies MapPlan, sent: wave, wave } : {};
       const reset = { ...(!config.memoize ? clearMapMemo(state, mapId) : {}), [MAP_COLLECT_CHANNEL]: { [mapId]: { round, items: [], reset: true, ...plan } } };
       if (collection.length === 0) {
         const update = collectMapResults(config, [], mapId, scope);
@@ -3474,7 +3592,7 @@ function addCheckpointedMap(
           (index) =>
             new Send(workerId, {
               ...state,
-              [MAP_TASK_CHANNEL]: { mapId, index, item: collection[index], as: config.as, count: collection.length, round, ...(memoGeneration !== undefined ? { memoGeneration } : {}) } satisfies MapTask,
+              [MAP_TASK_CHANNEL]: { mapId, index, item: collection[index], as: config.as, count: collection.length, round, ...(memoGeneration !== undefined ? { memoGeneration } : {}), ...(planned ? { deps: {} } : {}) } satisfies MapTask,
             }),
         ),
       }) as unknown as Record<string, unknown>;
@@ -3585,13 +3703,14 @@ function addCheckpointedMap(
     waveId,
     async (state: Record<string, unknown>) => {
       const bag = (state[MAP_COLLECT_CHANNEL] as Record<string, unknown> | undefined)?.[mapId] as
-        | { round?: string; items?: Array<{ i: number }>; plan?: MapPlan; sent?: number[] }
+        | { round?: string; items?: Array<{ i: number; v?: unknown }>; plan?: MapPlan; sent?: number[] }
         | undefined;
       const plan = bag?.plan;
       if (!bag?.round || !plan) return new Command({ goto: joinId }) as unknown as Record<string, unknown>;
       const sent = new Set(bag.sent ?? []);
       // A swallowed item failure leaves no collected entry, so its dependents never become ready.
       const finished = new Set((bag.items ?? []).map((item) => item.i));
+      const results = new Map((bag.items ?? []).map((item) => [item.i, item.v] as const));
       const recovering = (state[ROUTING_CHANNEL] as Record<string, unknown> | undefined)?.[mapId] != null;
       const ready = recovering ? [] : readyMapItems(plan.deps, sent, finished);
       if (ready.length === 0) {
@@ -3608,7 +3727,7 @@ function addCheckpointedMap(
           (index) =>
             new Send(workerId, {
               ...state,
-              [MAP_TASK_CHANNEL]: { mapId, index, item: plan.over[index], as: config.as, count: plan.over.length, round: bag.round!, ...(plan.memoGeneration !== undefined ? { memoGeneration: plan.memoGeneration } : {}) } satisfies MapTask,
+              [MAP_TASK_CHANNEL]: { mapId, index, item: plan.over[index], as: config.as, count: plan.over.length, round: bag.round!, ...(plan.memoGeneration !== undefined ? { memoGeneration: plan.memoGeneration } : {}), deps: mapItemDeps(plan, index, results) } satisfies MapTask,
             }),
         ),
       }) as unknown as Record<string, unknown>;

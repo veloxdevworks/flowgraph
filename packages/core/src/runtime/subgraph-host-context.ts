@@ -3,6 +3,7 @@ import type { Hook, HookPhase } from "../hooks/types.js";
 import type { McpHub } from "../mcp/types.js";
 import type { NodeRegistry } from "../registry.js";
 import type { ProviderPlugin } from "../providers/types.js";
+import type { DryRun } from "../providers/dry-run.js";
 
 /** Compile-time host options, separate from a graph's effective runtime config. */
 export const SUBGRAPH_HOST_CONTEXT = Symbol.for("flowgraph.subgraphHostContext");
@@ -14,6 +15,7 @@ interface SubgraphHostContext {
   providerPlugins?: ProviderPlugin[];
   providerPluginSources?: Record<string, string>;
   providerSources?: Record<string, string>;
+  dryRun?: DryRun;
 }
 
 // A child executes nodes within the root invocation, not another run/interrupt lifecycle.
@@ -64,6 +66,7 @@ export function captureSubgraphHostContext(options: {
   providerPlugins?: ProviderPlugin[];
   providerPluginSources?: Record<string, string>;
   providerSources?: Record<string, string>;
+  dryRun?: DryRun;
 }): SubgraphHostContext {
   return {
     hooks: (options.hooks ?? [])
@@ -78,6 +81,7 @@ export function captureSubgraphHostContext(options: {
     ...(options.providerSources && Object.keys(options.providerSources).length > 0
       ? { providerSources: { ...options.providerSources } }
       : {}),
+    ...(options.dryRun ? { dryRun: options.dryRun } : {}),
   };
 }
 
@@ -94,6 +98,7 @@ export function subgraphHostOptions(ctx: NodeRunContext): {
   providerPlugins?: ProviderPlugin[];
   providerPluginSources?: Record<string, string>;
   providerSources?: Record<string, string>;
+  dryRun?: DryRun;
 } {
   const host = (ctx as unknown as Record<symbol, unknown>)[SUBGRAPH_HOST_CONTEXT] as
     SubgraphHostContext | undefined;
@@ -107,6 +112,7 @@ export function subgraphHostOptions(ctx: NodeRunContext): {
           ...(host.providerPlugins ? { providerPlugins: host.providerPlugins } : {}),
           ...(host.providerPluginSources ? { providerPluginSources: { ...host.providerPluginSources } } : {}),
           ...(host.providerSources ? { providerSources: { ...host.providerSources } } : {}),
+          ...(host.dryRun ? { dryRun: host.dryRun } : {}),
         }
       : {}),
   };

@@ -111,6 +111,8 @@ export async function buildProviders(
             ...(cfg.model ? { model: cfg.model } : {}),
             cwd: cfg.cwd ?? cwd,
             ...(cfg.binary ? { binary: cfg.binary } : {}),
+            ...(cfg.strict !== undefined ? { strict: cfg.strict } : {}),
+            ...(cfg.timeoutMs !== undefined ? { timeoutMs: cfg.timeoutMs } : {}),
           }),
         );
         break;

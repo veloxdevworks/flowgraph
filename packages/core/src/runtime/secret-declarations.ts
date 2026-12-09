@@ -3,7 +3,7 @@
  * it declares under the top-level `secrets:` list.
  */
 
-import type { Diagnostic, GraphSpec } from "@flowgraph/spec";
+import { declaredSecretNames, type Diagnostic, type GraphSpec } from "@flowgraph/spec";
 import { templateRootRefs } from "../node-policy.js";
 import { registry } from "../registry.js";
 import { defaultLangChainApiKeyEnv } from "../providers/langchain/factory.js";
@@ -24,7 +24,7 @@ export function secretNamesIn(text: string): string[] {
 }
 
 function graphDiagnostics(spec: GraphSpec, prefix: string, out: Diagnostic[]): void {
-  const declared = new Set(spec.secrets ?? []);
+  const declared = new Set(declaredSecretNames(spec.secrets));
   const visit = (value: unknown, path: string, where: string, depth: number): void => {
     if (depth > 64) return;
     if (typeof value === "string") {
@@ -66,7 +66,7 @@ export function secretReferenceDiagnostics(spec: GraphSpec): Diagnostic[] {
  * declare, since that key is sent to the graph's chosen endpoint.
  */
 export function providerSecretDiagnostics(spec: GraphSpec): Diagnostic[] {
-  const declared = new Set(spec.secrets ?? []);
+  const declared = new Set(declaredSecretNames(spec.secrets));
   const out: Diagnostic[] = [];
   for (const [name, cfg] of Object.entries(spec.providers ?? {})) {
     if (!cfg || typeof cfg !== "object") continue;

@@ -3,7 +3,7 @@ import { Command } from "commander";
 import pc from "picocolors";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { graphEdges, loadGraph, readThreadWorkspace, resolveGraphWorkspace, validateSpec, memoryHostDiagnostics, hostSupportDiagnostics, compileGraph, consoleSink, loadGraphImports, readGraphImportAliases, withUnresolvedImports, preflightGraphSkills, preflightGraphAgents, preflightGraphRequires, closeWebhookServers, PlacementUnsatisfiedError, decodeCliInput, resolveGraphInput, isInputValidationError, type RunOptions, type ResumeOptions, type InterruptInfo, type RunResult } from "@flowgraph/core";
+import { graphEdges, loadGraph, readThreadWorkspace, resolveGraphWorkspace, validateSpec, memoryHostDiagnostics, hostSupportDiagnostics, mcpHostDiagnostics, compileGraph, DryRun, consoleSink, loadGraphImports, readGraphImportAliases, withUnresolvedImports, preflightGraphSkills, preflightGraphAgents, preflightGraphRequires, closeWebhookServers, PlacementUnsatisfiedError, decodeCliInput, resolveGraphInput, isInputValidationError, type RunOptions, type ResumeOptions, type InterruptInfo, type RunResult } from "@flowgraph/core";
 import { isError, generateJsonSchema, type Diagnostic } from "@flowgraph/spec";
 import { buildRecoveryCommand } from "./recovery-command.js";
 import { buildMediaCommand } from "./media-command.js";
@@ -190,6 +190,7 @@ program
         ...validateSpec(spec),
         ...memoryHostDiagnostics(spec, { memoryBackends: CLI_MEMORY_BACKENDS, hostName: "flowgraph CLI" }),
         ...hostSupportDiagnostics(spec, { hostName: "flowgraph CLI" }),
+        ...mcpHostDiagnostics(spec, { hostName: "flowgraph CLI" }),
       ]));
 
       if (opts.preflight) {
@@ -249,9 +250,13 @@ program
   .option("--targets <file>", "Topology file (YAML/JSON) naming the workers that `runsOn` nodes may be placed on")
   .option("--cwd <dir>", "Working directory")
   .option("--workspace <dir>", "Execution workspace (original workspace required for legacy checkpoint recovery)")
+  .option("--dry-run", "Answer every provider with a stand-in: no model calls, thinking ignored, schemas stubbed")
+  .option("--dry-run-fixture <file>", "With --dry-run: YAML/JSON file of per-node outputs and gate answers")
   .action(async (
     graphPath: string,
     opts: {
+      dryRun?: boolean;
+      dryRunFixture?: string;
       targets?: string;
       input?: string[];
       thread?: string;
@@ -281,6 +286,7 @@ program
       ...validateSpec(spec, { registry: imported.registry }),
       ...memoryHostDiagnostics(spec, { memoryBackends: CLI_MEMORY_BACKENDS, hostName: "flowgraph CLI" }),
       ...hostSupportDiagnostics(spec, { hostName: "flowgraph CLI" }),
+      ...mcpHostDiagnostics(spec, { hostName: "flowgraph CLI" }),
     ];
     const fatalDiags = uniqueDiagnostics([...loadDiags, ...lintDiags]).filter(isError);
     if (fatalDiags.length > 0) {
@@ -349,7 +355,13 @@ program
       { json: opts.json, noMcpOauth: opts.noMcpOauth },
       (msg) => opts.json ? console.error(msg) : printInfo(msg),
     );
-    const providers = await buildProviders(spec, cwd);
+    if (opts.dryRunFixture && !opts.dryRun) {
+      throw Object.assign(new Error("--dry-run-fixture needs --dry-run"), { code: "USAGE", exitCode: 2 });
+    }
+    const dryRun = opts.dryRun
+      ? new DryRun(opts.dryRunFixture ? { fixturePath: path.resolve(cwd, opts.dryRunFixture) } : {})
+      : undefined;
+    const providers = dryRun ? [] : await buildProviders(spec, cwd);
     const checkpointOpts = await checkpointerOption(spec, { cwd, onNotice: (m) => (opts.json ? console.error(m) : printInfo(m)) });
     const savedWorkspace = opts.thread && checkpointOpts.checkpointer && typeof checkpointOpts.checkpointer === "object"
       ? await readThreadWorkspace(checkpointOpts.checkpointer, opts.thread)
@@ -384,6 +396,7 @@ program
         ...(opts.workspace !== undefined ? { workspace: opts.workspace } : {}),
         sinks,
         providers,
+        ...(dryRun ? { dryRun } : {}),
         onWaitTimeout: continuations.publish,
         ...checkpointOpts,
         ...mcpOpt,

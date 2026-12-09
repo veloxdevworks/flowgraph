@@ -2,11 +2,12 @@
  * Built-in mock provider — deterministic, offline, no API keys.
  *
  * Useful for tests and local dry-runs. Two flavors:
- *   - `mockProvider`: echoes the prompt; if tools exist, calls the first one;
- *     if a schema is given, fills required string fields with the prompt.
+ *   - `mockProvider`: echoes the prompt; if tools exist, calls each once;
+ *     if a schema is given, fills it at every level (see `stubFromSchema`).
  *   - `createScriptedProvider(name, handler)`: full control over AgentResult.
  */
 
+import { stubFromSchema } from "./schema-stub.js";
 import { defineProvider, type AgentRequest, type AgentResult, type ProviderAdapter, type ProviderCapabilities, type ProviderRunContext } from "./types.js";
 
 export function createScriptedProvider(
@@ -46,7 +47,7 @@ export const mockProvider: ProviderAdapter = defineProvider({
 
     let output: unknown;
     if (req.schema) {
-      output = synthFromSchema(req.schema, req.prompt, toolResults);
+      output = stubFromSchema(req.schema, { text: req.prompt, toolResults });
     } else {
       output = { text: req.prompt, toolResults };
     }
@@ -73,28 +74,4 @@ export const mockProvider: ProviderAdapter = defineProvider({
 
 function estimateTokens(text: string): number {
   return Math.ceil(text.length / 4);
-}
-
-function synthFromSchema(
-  schema: Record<string, unknown>,
-  prompt: string,
-  toolResults: Record<string, unknown>,
-): Record<string, unknown> {
-  const props = (schema["properties"] as Record<string, { type?: string; enum?: unknown[] }> | undefined) ?? {};
-  const out: Record<string, unknown> = {};
-  for (const [key, def] of Object.entries(props)) {
-    if (Array.isArray(def.enum) && def.enum.length > 0) {
-      out[key] = def.enum[0];
-      continue;
-    }
-    switch (def.type) {
-      case "string": out[key] = prompt.slice(0, 120); break;
-      case "number": out[key] = 0; break;
-      case "boolean": out[key] = false; break;
-      case "array": out[key] = Object.values(toolResults); break;
-      case "object": out[key] = toolResults; break;
-      default: out[key] = prompt.slice(0, 120);
-    }
-  }
-  return out;
 }

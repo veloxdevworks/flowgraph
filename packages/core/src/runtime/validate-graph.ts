@@ -6,7 +6,7 @@ import { findMergeableRouters, hookVerbMessage, inputFieldChannel, inputValuePro
 import type { GraphSpec, Diagnostic, NodeSpec } from "@flowgraph/spec";
 import { registry, type NodeRegistry } from "../registry.js";
 import { isReservedChannel, templateRootRefs } from "../node-policy.js";
-import { SANDBOX_ENFORCING_TYPES } from "../sandbox/profile.js";
+import { SANDBOX_ENFORCING_TYPES, mcpGrantMatches } from "../sandbox/profile.js";
 import { childChannelRefsInMapping, stateMapOutEntries } from "../nodes/subgraph-merge.js";
 import { isOutputNone, keepsRawOutput, OUTPUTS_CHANNEL } from "./apply-output.js";
 import { fanInLastWriteDiagnostics } from "./fan-in-warning.js";
@@ -571,6 +571,43 @@ export function unconditionalFanOutDiagnostics(spec: GraphSpec): Diagnostic[] {
   return diagnostics;
 }
 
+/**
+ * Gates that a fan-out opens in the same step wait for each other: the run's
+ * step ends only when every one is answered, so the branch behind an answered
+ * gate does not move on until the rest are answered too. `PARALLEL_GATES_WAIT`
+ * names them and points to `spawn` / `await` for branches that must not wait.
+ */
+export function parallelGateDiagnostics(spec: GraphSpec): Diagnostic[] {
+  const diagnostics: Diagnostic[] = [];
+  const byId = nodesById(spec);
+  const isGate = (id: string) => {
+    const type = byId.get(id)?.type;
+    return type === "hitl" || type === "workshop";
+  };
+  const targets = new Map<string, { gates: Set<string>; index: number }>();
+  for (const [index, edge] of (Array.isArray(spec.edges) ? spec.edges : []).entries()) {
+    if (!edge || Array.isArray(edge.from) || typeof edge.from !== "string") continue;
+    // Conditional branches are exclusive; an unconditional branch list fans out.
+    if ("branch" in edge && edge.branch && edge.branch.some((b) => b.when || b.default)) continue;
+    const entry = targets.get(edge.from) ?? { gates: new Set<string>(), index };
+    for (const to of edgeTargets(edge)) if (isGate(to)) entry.gates.add(to);
+    targets.set(edge.from, entry);
+  }
+  for (const [from, { gates, index }] of targets) {
+    if (gates.size < 2) continue;
+    const names = [...gates].map((g) => `"${g}"`).join(", ");
+    diagnostics.push({
+      severity: "warning",
+      code: "PARALLEL_GATES_WAIT",
+      path: `edges[${index}]`,
+      message:
+        `Gates ${names} open in the same step after "${from}". Each can be answered on its own, but no branch moves on until all of them are answered. ` +
+        `To let a branch continue as soon as its gate is answered, start it as a separate run with a spawn node and collect it later with await.`,
+    });
+  }
+  return diagnostics;
+}
+
 export function routerNoDefaultDiagnostics(spec: GraphSpec): Diagnostic[] {
   const diagnostics: Diagnostic[] = [];
   for (const node of spec.nodes) {
@@ -1075,8 +1112,8 @@ export function hitlRouterMergeDiagnostics(spec: GraphSpec): Diagnostic[] {
  * `sandbox` on a node: a named profile must be declared under `sandboxes`, the
  * node type must be one that checks the profile (or reaches nothing on the
  * host), and a placed node must carry its profile inline (the worker gets the
- * node, not the graph's `sandboxes`). An agent with MCP tools is an error:
- * MCP servers run outside the profile.
+ * node, not the graph's `sandboxes`). An agent's MCP tools and an `mcp` node's
+ * call must be granted by the profile's `mcp` list (`SANDBOX_MCP_DENIED`).
  */
 export function sandboxDiagnostics(spec: GraphSpec, reg: NodeRegistry = registry): Diagnostic[] {
   const out: Diagnostic[] = [];
@@ -1093,9 +1130,36 @@ export function sandboxDiagnostics(spec: GraphSpec, reg: NodeRegistry = registry
     if (typeof sandbox === "string" && node.runsOn !== undefined) {
       out.push({ severity: "error", code: "SANDBOX_NAMED_PLACED", path: `${path}.sandbox`, message: `Node "${node.id}" runs elsewhere (runsOn), so its sandbox must be written inline rather than named` });
     }
+    // MCP servers run outside the engine; a profile reaches them only through its `mcp` grants.
+    const profile = typeof sandbox === "string" ? named[sandbox] : sandbox;
+    const grants = isRecord(profile) && Array.isArray(profile.mcp) ? profile.mcp.filter((g): g is string => typeof g === "string") : [];
+    const label = typeof sandbox === "string" ? `sandboxes.${sandbox}` : "its sandbox";
+    const granted = (server: string, tool: string | undefined) => grants.some((g) => mcpGrantMatches(g, server, tool));
+    const grantsAny = (server: string) => grants.some((g) => g === server || g.startsWith(`${server}:`));
+    if (!isRecord(profile)) return;
     const tools = (node.with as { tools?: unknown } | undefined)?.tools;
-    if (Array.isArray(tools) && tools.some((t) => isRecord(t) && "mcp" in t)) {
-      out.push({ severity: "error", code: "SANDBOX_MCP_UNSUPPORTED", path: `${path}.sandbox`, message: `Node "${node.id}": MCP servers run outside the engine, so MCP tools cannot run under a sandbox profile` });
+    // A best-effort local CLI runs the node without the profile (lint says so
+    // through SANDBOX_NOT_ENFORCED); its MCP servers are the CLI's own, so grants don't apply.
+    const providerName = typeof node.provider === "string" ? node.provider : spec.config?.defaults?.provider;
+    const providerCfg = typeof providerName === "string" ? (spec.providers?.[providerName] as { kind?: string; strict?: boolean } | undefined) : undefined;
+    const bestEffortCli = providerCfg?.kind === "cli" && providerCfg.strict !== true;
+    if (!bestEffortCli && Array.isArray(tools)) {
+      tools.forEach((t, i) => {
+        if (!isRecord(t) || typeof t.mcp !== "string") return;
+        const server = t.mcp;
+        const listed = Array.isArray(t.tools) ? t.tools.filter((x): x is string => typeof x === "string") : [];
+        const denied = listed.length > 0 ? listed.filter((tool) => !granted(server, tool)) : grantsAny(server) ? [] : ["*"];
+        if (denied.length === 0) return;
+        const what = denied[0] === "*" ? `MCP server "${server}"` : `MCP tool${denied.length === 1 ? "" : "s"} ${denied.map((d) => `"${server}:${d}"`).join(", ")}`;
+        out.push({ severity: "error", code: "SANDBOX_MCP_DENIED", path: `${path}.with.tools.${i}`, message: `Node "${node.id}" uses ${what}, which ${label} does not grant; add ${denied[0] === "*" ? `"${server}"` : `"${server}" or the tool names`} to its mcp list` });
+      });
+    }
+    if (node.type === "mcp") {
+      const w = (node.with ?? {}) as { server?: unknown; tool?: unknown };
+      if (typeof w.server === "string" && !granted(w.server, typeof w.tool === "string" ? w.tool : undefined)) {
+        const what = typeof w.tool === "string" ? `MCP tool "${w.server}:${w.tool}"` : `resources of MCP server "${w.server}"`;
+        out.push({ severity: "error", code: "SANDBOX_MCP_DENIED", path: `${path}.with.server`, message: `Node "${node.id}" calls ${what}, which ${label} does not grant; add "${w.server}"${typeof w.tool === "string" ? ` or "${w.server}:${w.tool}"` : ""} to its mcp list` });
+      }
     }
   };
   spec.nodes.forEach((node, i) => {
@@ -1655,10 +1719,12 @@ export function graphBodyLintDiagnostics(spec: GraphSpec, reg: NodeRegistry = re
     ...barrierEdgeDiagnostics(spec),
     ...unconditionalFanOutDiagnostics(spec),
     ...routerNoDefaultDiagnostics(spec),
+    ...parallelGateDiagnostics(spec),
     ...defaultModelDiagnostics(spec),
     ...subgraphRefDiagnostics(spec),
     ...mapItemBindingDiagnostics(spec),
     ...sandboxDiagnostics(spec, reg),
+    ...untypedRequiredSchemaDiagnostics(spec),
   ];
 }
 
@@ -1939,6 +2005,12 @@ function graphStructure(spec: GraphSpec, prefix: string, out: Diagnostic[], lint
   for (const node of nodes) {
     const routeTargets = declaredRouteTargets(spec, node.id, byId);
     for (const t of routeTargets) allTargets.add(t);
+    // A node reached only through another node's `on.error: route:` (or a routing
+    // `node:error` hook) has an inbound path too.
+    for (const t of nodeRouteTargets(spec, node.id, byId)) if (t !== node.id) allTargets.add(t);
+    const inner = node.type === "map" && isRecord(node.with) && isRecord(node.with["node"]) ? node.with["node"] : undefined;
+    const innerError = inner && isRecord(inner["on"]) ? inner["on"]["error"] : undefined;
+    if (typeof innerError === "string" && innerError.startsWith("route:")) allTargets.add(innerError.slice(6));
     if (routeTargets.includes("START")) {
       push({ severity: "error", code: "ROUTE_TO_START", path: `nodes.${node.id}.with.routes`, message: `${node.type === "hitl" ? "Hitl" : "Router"} "${node.id}" has a route to "START". Route to the first node instead.` });
     }
@@ -2110,6 +2182,47 @@ export function mapItemBindingDiagnostics(spec: GraphSpec): Diagnostic[] {
   return diagnostics;
 }
 
+const TYPING_KEYWORDS = ["type", "enum", "const", "$ref", "anyOf", "oneOf", "allOf", "not"] as const;
+
+/**
+ * A required field with no type in a node's `with.schema` accepts any value:
+ * a model can return a string where the graph expects a list and the schema
+ * check passes it. Warn once per field (`SCHEMA_REQUIRED_UNTYPED`).
+ */
+export function untypedRequiredSchemaDiagnostics(spec: GraphSpec): Diagnostic[] {
+  const diagnostics: Diagnostic[] = [];
+  const walk = (schema: unknown, at: string, nodeId: string, depth: number): void => {
+    if (!isRecord(schema) || depth > 32) return;
+    const properties = isRecord(schema["properties"]) ? schema["properties"] : {};
+    if (Array.isArray(schema["required"])) {
+      for (const name of schema["required"]) {
+        if (typeof name !== "string") continue;
+        const field = properties[name];
+        if (field === false) continue;
+        if (isRecord(field) && TYPING_KEYWORDS.some((k) => k in field)) continue;
+        diagnostics.push({
+          severity: "warning",
+          code: "SCHEMA_REQUIRED_UNTYPED",
+          path: `${at}.properties.${name}`,
+          message: `Node "${nodeId}": required field "${name}" has no type${field === undefined ? " (it is not listed under properties)" : ""}, so any value passes the schema check. Give it a type, such as type: array.`,
+        });
+      }
+    }
+    for (const [key, value] of Object.entries(properties)) walk(value, `${at}.properties.${key}`, nodeId, depth + 1);
+    if (isRecord(schema["items"])) walk(schema["items"], `${at}.items`, nodeId, depth + 1);
+    for (const key of ["anyOf", "oneOf", "allOf"] as const) {
+      const list = schema[key];
+      if (Array.isArray(list)) list.forEach((v, i) => walk(v, `${at}.${key}[${i}]`, nodeId, depth + 1));
+    }
+  };
+  for (const node of recordNodes(spec.nodes)) {
+    if (isRecord(node.with)) walk(node.with["schema"], `nodes.${node.id}.with.schema`, node.id, 0);
+    const body = node.type === "map" && isRecord(node.with) ? node.with["node"] : undefined;
+    if (isRecord(body) && isRecord(body["with"])) walk(body["with"]["schema"], `nodes.${node.id}.with.node.with.schema`, node.id, 0);
+  }
+  return diagnostics;
+}
+
 /** Graph `outputs`: unique keys, each naming a channel the graph has. */
 export function outputFieldDiagnostics(spec: GraphSpec): Diagnostic[] {
   const diagnostics: Diagnostic[] = [];
@@ -2203,6 +2316,7 @@ export function graphLintDiagnostics(spec: GraphSpec, reg: NodeRegistry = regist
     ...barrierEdgeDiagnostics(spec),
     ...unconditionalFanOutDiagnostics(spec),
     ...routerNoDefaultDiagnostics(spec),
+    ...parallelGateDiagnostics(spec),
     ...subgraphRefDiagnostics(spec),
     ...subgraphOutputMappingDiagnostics(spec),
     ...mapItemBindingDiagnostics(spec),
@@ -2211,5 +2325,6 @@ export function graphLintDiagnostics(spec: GraphSpec, reg: NodeRegistry = regist
     ...sandboxDiagnostics(spec, reg),
     ...memoryLintDiagnostics(spec),
     ...contextLintDiagnostics(spec),
+    ...untypedRequiredSchemaDiagnostics(spec),
   ];
 }

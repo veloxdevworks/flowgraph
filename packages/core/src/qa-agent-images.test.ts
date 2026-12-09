@@ -141,18 +141,13 @@ it("preserves image history as immutable artifact refs without checkpointing bas
   expect(stored.filter((m) => m?.role === "user").every((m) => m!.images?.length === 1)).toBe(true);
 });
 
-it("refuses unsupported providers before invoking or billing them", async () => {
+it("refuses unsupported providers at compile, before invoking or billing them", async () => {
   const dir = await directory();
   const run = vi.fn(() => ({ output: "text only", stopReason: "done" as const }));
-  const compiled = await compileGraph(graph(["picture.png"]), {
-    cwd: dir,
-    providers: [createScriptedProvider("vision", run)],
-  });
-  const result = await compiled.run();
-  expect(result.status).toBe("error");
-  expect(result.error).toMatchObject({ code: "PROVIDER_IMAGE_INPUT_UNSUPPORTED" });
+  await expect(
+    compileGraph(graph(["picture.png"]), { cwd: dir, providers: [createScriptedProvider("vision", run)] }),
+  ).rejects.toThrow(/provider "vision" does not support image input/);
   expect(run).not.toHaveBeenCalled();
-  expect(result.usage?.calls).toBe(0);
 });
 
 it("rejects non-images and workspace-escaping symlinks before the model call", async () => {

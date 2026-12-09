@@ -7,7 +7,7 @@ import type { NodeRunContext } from "../context.js";
 import type { ToolSpec } from "../providers/types.js";
 import type { NormalizedTools, ToolExecutor } from "../providers/tools.js";
 import { assertMcpToolSuccess } from "./tool-result.js";
-import { SandboxDeniedError, sandboxesOf } from "../sandbox/profile.js";
+import { assertSandboxMcp, sandboxAllowsMcp, sandboxesOf, type ResolvedSandbox } from "../sandbox/profile.js";
 
 export type McpToolRef = { mcp: string; tools?: string[] | undefined };
 
@@ -33,10 +33,13 @@ export function isMcpToolRef(ref: unknown): ref is McpToolRef {
 
 /**
  * Discover tools from MCP servers and build specs/executors for the agent loop.
+ * Under a sandbox profile (`sandbox`, the node's stack), only the tools every
+ * profile grants in its `mcp` list are offered, and each call is checked again.
  */
 export async function expandMcpTools(
   refs: McpToolRef[],
   hub: McpHub,
+  sandbox: readonly ResolvedSandbox[] = [],
 ): Promise<NormalizedTools> {
   const specs: ToolSpec[] = [];
   const executors = new Map<string, ToolExecutor>();
@@ -45,9 +48,10 @@ export async function expandMcpTools(
     const server = ref.mcp;
     const discovered = await hub.listTools(server);
     const allow = ref.tools;
-    const tools = allow?.length
+    const tools = (allow?.length
       ? discovered.filter((t) => allow.includes(t.name))
-      : discovered;
+      : discovered
+    ).filter((t) => sandbox.length === 0 || sandboxAllowsMcp(sandbox, server, t.name));
 
     for (const t of tools) {
       const name = mcpToolName(server, t.name);
@@ -56,12 +60,7 @@ export async function expandMcpTools(
       if (t.schema) spec.schema = t.schema;
       specs.push(spec);
       executors.set(name, async (args: unknown, ctx: NodeRunContext) => {
-        const stack = sandboxesOf(ctx);
-        if (stack.length > 0) {
-          throw new SandboxDeniedError(
-            `tool "${name}": MCP server "${server}" runs outside the engine, so its tools cannot run under ${stack.at(-1)!.label}`,
-          );
-        }
+        assertSandboxMcp(sandboxesOf(ctx), server, t.name, `tool "${name}"`);
         return assertMcpToolSuccess(await hub.callTool(server, t.name, args), server, t.name);
       });
     }
