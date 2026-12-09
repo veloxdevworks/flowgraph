@@ -1898,19 +1898,78 @@ export type OutputField = z.infer<typeof OutputFieldSchema>;
 
 export const SECRET_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
+const SecretNameSchema = z.string().regex(SECRET_NAME_PATTERN, "Invalid secret name: use an environment variable name such as GITHUB_TOKEN");
+
+/**
+ * One declared secret with metadata for hosts. Only names and metadata live in
+ * the graph: the value always comes from the host (keychain, org vault, run
+ * override or environment), never from YAML.
+ */
+export const SecretDeclarationObjectSchema = z
+  .object({
+    name: SecretNameSchema,
+    /** What the value is for, shown where the host asks for it. */
+    description: z.string().optional(),
+    /** Whether the run may start without a value. Default true. */
+    required: z.boolean().optional(),
+    /** Org secret this name maps to by default, when the host offers org secrets. Defaults to the same name. */
+    org: SecretNameSchema.optional(),
+  })
+  .strict();
+
+/** A declared secret: a bare name, or `{ name, description?, required?, org? }`. */
+export const SecretDeclarationSchema = z.union([SecretNameSchema, SecretDeclarationObjectSchema]);
+
 /**
  * Host environment variables the graph may read: `{{ secret.NAME }}` and
  * provider `apiKeyEnv`. Any other name is refused. The host supplies the values.
  */
 export const SecretsSchema = z
-  .array(z.string().regex(SECRET_NAME_PATTERN, "Invalid secret name: use an environment variable name such as GITHUB_TOKEN"))
-  .superRefine((names, ctx) => {
+  .array(SecretDeclarationSchema)
+  .superRefine((entries, ctx) => {
     const seen = new Set<string>();
-    names.forEach((name, index) => {
+    entries.forEach((entry, index) => {
+      const name = typeof entry === "string" ? entry : entry.name;
       if (seen.has(name)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [index], message: `Secret "${name}" is declared more than once` });
       seen.add(name);
     });
   });
+
+export type SecretDeclarationEntry = z.infer<typeof SecretDeclarationSchema>;
+
+/** A declared secret with defaults applied. */
+export interface SecretDeclaration {
+  name: string;
+  description?: string;
+  required: boolean;
+  /** Org secret name this maps to (the declared name when the graph names none). */
+  org: string;
+}
+
+/** Normalize a graph's `secrets:` list. Entries that are neither a name nor a declaration are skipped. */
+export function secretDeclarations(entries: readonly unknown[] | undefined | null): SecretDeclaration[] {
+  const out: SecretDeclaration[] = [];
+  if (!Array.isArray(entries)) return out;
+  for (const entry of entries) {
+    if (typeof entry === "string") {
+      out.push({ name: entry, required: true, org: entry });
+    } else if (entry && typeof entry === "object" && typeof (entry as { name?: unknown }).name === "string") {
+      const e = entry as { name: string; description?: unknown; required?: unknown; org?: unknown };
+      out.push({
+        name: e.name,
+        ...(typeof e.description === "string" ? { description: e.description } : {}),
+        required: e.required !== false,
+        org: typeof e.org === "string" && e.org ? e.org : e.name,
+      });
+    }
+  }
+  return out;
+}
+
+/** The names in a graph's `secrets:` list, whichever form each entry takes. */
+export function declaredSecretNames(entries: readonly unknown[] | undefined | null): string[] {
+  return secretDeclarations(entries).map((d) => d.name);
+}
 
 // ---------------------------------------------------------------------------
 // Root Graph spec

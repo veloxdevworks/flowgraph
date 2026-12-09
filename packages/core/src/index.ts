@@ -507,3 +507,36 @@ export {inspectThreadReplay,resolveThreadReplay} from "./providers/replay-persis
 export type {ReplayCheckpointStore} from "./providers/replay-persistence.js";
 
 export { currentEnvironment, withEnvironment } from "./environment.js";
+export {
+  SECRET_SCOPE_ORDER,
+  SecretsUnresolvedError,
+  OrgSecretsConfigError,
+  resolveSecretLayers,
+  checkSecretLayers,
+  secretsUnresolvedMessage,
+  staticSecretLayer,
+  environmentSecretLayer,
+  collectSecretDeclarations,
+  parseOrgSecretsConfig,
+  loadOrgSecretsConfig,
+  defaultOrgSecretsConfigPaths,
+  orgSecretLayer,
+  describeOrgSecretRef,
+  defaultOrgSecretBackends,
+  envOrgSecretBackend,
+  onePasswordOrgSecretBackend,
+  hashicorpVaultOrgSecretBackend,
+} from "./secret-layers.js";
+export type {
+  SecretScope,
+  SecretLookup,
+  SecretLayer,
+  SecretStatus,
+  SecretCheck,
+  SecretResolution,
+  SecretDeclaration,
+  OrgSecretEntry,
+  OrgSecretsConfig,
+  OrgSecretBackend,
+  ExecFileLike,
+} from "./secret-layers.js";

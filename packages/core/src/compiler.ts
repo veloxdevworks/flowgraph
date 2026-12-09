@@ -14,7 +14,7 @@ import type { Diagnostic, GraphSpec, NodeSpec, OutputMapping } from "@flowgraph/
 import { applyOutput } from "./runtime/apply-output.js";
 import {mkdir, realpath} from "node:fs/promises";
 import { walkNodes } from "./discover-skills.js";
-import { MapWithSchema } from "@flowgraph/spec";
+import { MapWithSchema, declaredSecretNames } from "@flowgraph/spec";
 import { evalGuard, guardExpression, renderDeep } from "@flowgraph/expr";
 import { registry, type NodeFactory, type NodeRegistry } from "./registry.js";
 import { InputValidationError, resolveGraphInput } from "./inputs.js";
@@ -1846,7 +1846,7 @@ async function assembleCompiledLangGraph(
     store,
   };
   (baseCtx as Record<symbol, unknown>)[SECRET_REDACTION] = redaction;
-  (baseCtx as Record<symbol, unknown>)[DECLARED_SECRETS] = new Set(spec.secrets ?? []);
+  (baseCtx as Record<symbol, unknown>)[DECLARED_SECRETS] = new Set(declaredSecretNames(spec.secrets));
   (baseCtx as Record<symbol, unknown>)[SUBGRAPH_HOST_CONTEXT] = captureSubgraphHostContext({
     ...opts,
     registry: compileRegistry,
