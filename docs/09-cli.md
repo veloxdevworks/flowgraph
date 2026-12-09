@@ -16,7 +16,7 @@ Binary name: `flowgraph`. Distributed as `@flowgraph/cli`, runnable via `npx flo
 | `flowgraph schema` | **shipped** | Emit Graph JSON Schema for editor autocomplete |
 | `flowgraph migrate <graph>` | **shipped** | Migrate a spec toward `flowgraph/v1` |
 | `flowgraph resume <graph>` | **shipped** | Resume an interrupted run by threadId |
-| `flowgraph flow …` | **shipped** | Versioned flows: `init`, `save`, `list`, `promote`, `draft`, `diff` ([18](./18-flow-versions.md#cli)) |
+| `flowgraph flow …` | **shipped** | Versioned flows: `init`, `save`, `list`, `promote`, `draft`, `diff` ([18](./19-flow-versions.md#cli)) |
 | `flowgraph skills …` | **partial** | `doctor`, `list`, `resolve` shipped; `show`, `new` planned |
 | `flowgraph mcp …` | **shipped** | `tools`, `auth login|status|logout` |
 | `flowgraph tui [graph]` | **shipped** | Interactive TUI (requires `@flowgraph/tui`) |
@@ -24,7 +24,7 @@ Binary name: `flowgraph`. Distributed as `@flowgraph/cli`, runnable via `npx flo
 | `flowgraph init <name>` | **shipped** | Alias for `new` (single `.graph.yaml`, not a full project) |
 | `flowgraph dev <graph>` | **planned** | Watch + re-validate + run with stepping |
 
-`<graph>` in `validate`, `run` and `resume` may also be a versioned flow: its folder or `flow.yaml`, optionally with `@<version>`, `@current` or `@draft/<name>` (see [18 — Flow Versions](./18-flow-versions.md)).
+`<graph>` in `validate`, `run` and `resume` may also be a versioned flow: its folder or `flow.yaml`, optionally with `@<version>`, `@current` or `@draft/<name>` (see [18 — Flow Versions](./19-flow-versions.md)).
 
 Per-command flags use `--cwd <dir>` where noted. The CLI loads `.env` from the working directory silently on `run` and `resume` (no `--env-file` flag yet).
 
@@ -74,6 +74,8 @@ flowgraph run ./triage.graph.yaml \
 | `--no-mcp-oauth` | Do not open a browser for MCP OAuth; fail if tokens are missing (CI-safe). |
 | `--targets <file>` | YAML or JSON topology naming the workers that `runsOn` nodes may be placed on ([ADR-0020](./adr/0020-node-placement.md) §4). See below. |
 | `--cwd <dir>` | Working directory (default: process cwd). |
+| `--dry-run` | Run with no model calls: one stand-in answers every provider name (see below). |
+| `--dry-run-fixture <file>` | With `--dry-run`: YAML or JSON file of per-node outputs and gate answers. |
 
 **Behavior (shipped):**
 
@@ -84,6 +86,33 @@ flowgraph run ./triage.graph.yaml \
 - Skill preflight runs when a **skill node executes**, not upfront at run start.
 - With `--stream` / `--json`, events go to configured sinks; otherwise a compact summary prints at the end.
 - A pending human gate under `--on-interrupt fail` exits `3` and prints resume instructions. Webhook listeners stay active until their continuation completes or reaches a human gate. Signal and conditional waits return exit `3` with their deadline and resume instructions; a separate invocation resumes them. Final completion exits `0`, final failure exits `1`, and listener resources are closed. Webhook/timeout continuations keep `--json` stdout as JSONL.
+
+**Dry run (`--dry-run`):**
+
+A dry run walks a real graph without calling a model. Every provider name a node can reach (entries under `providers:`, aliases such as `opus` or `sonnet`, imported and plugin providers, router and summary providers, in subgraphs too) is answered by one stand-in. Provider packages and API keys are not needed. The stand-in:
+
+- ignores `with.thinking` (and runs nodes that have a sandbox profile),
+- calls no tools, so no tool or MCP server has side effects,
+- fills `with.schema` at every level: nested objects get their properties (required ones always), arrays get `minItems` items (at least one when `items` is described), and `enum`, `const`, `default`, `format`, length and range limits are honored. `pattern` is not.
+
+`--dry-run-fixture` scripts the run. Entries are keyed by node id:
+
+```yaml
+nodes:
+  draft-plan:
+    output: { title: Plan, steps: [{ id: s1, title: First }] }
+  review:              # one output per call; the last one repeats
+    outputs:
+      - { verdict: revise }
+      - { verdict: approve }
+gates:
+  approve-plan:        # the resume value the gate gets
+    answer: { approved: true }
+  pick-option:         # one answer each time the gate opens; the last one repeats
+    answers: [a, b]
+```
+
+A scripted output is still checked against the node's schema. A gated node the fixture answers resumes at once (no `interrupt.raised` is emitted; an `interrupt.resumed` event with `dryRun: true` names the gates it answered); a gate it does not answer, or one that rejected the scripted answer, stops the run as usual. Counters start over in each process, so a `resume` starts from the first entry again. Programmatic hosts pass `compileGraph(spec, { dryRun: true | { fixture } | { fixturePath } })`; `RunService` dry runs use the same stand-in.
 
 **Placement (`--targets`):**
 

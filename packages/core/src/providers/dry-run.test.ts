@@ -1,0 +1,193 @@
+import { describe, it, expect } from "vitest";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { GraphSpec } from "@flowgraph/spec";
+import { compileGraph } from "../compiler.js";
+import { contractErrors } from "@flowgraph/spec";
+import { DryRun, loadDryRunFixture, parseDryRunFixture } from "./dry-run.js";
+import { stubFromSchema } from "./schema-stub.js";
+import { defineProvider } from "./types.js";
+
+const planSchema = {
+  type: "object",
+  required: ["title", "steps", "meta"],
+  properties: {
+    title: { type: "string", minLength: 3 },
+    steps: {
+      type: "array",
+      minItems: 2,
+      items: {
+        type: "object",
+        required: ["id", "owner", "due"],
+        properties: {
+          id: { type: "string" },
+          owner: { type: "object", required: ["name", "email"], properties: { name: { type: "string" }, email: { type: "string", format: "email" } } },
+          due: { type: "string", format: "date" },
+          points: { type: "integer", minimum: 1, maximum: 8 },
+        },
+      },
+    },
+    meta: { $ref: "#/definitions/meta" },
+    status: { type: ["string", "null"], enum: ["draft", "final"] },
+  },
+  definitions: {
+    meta: { type: "object", required: ["tags", "risk"], properties: { tags: { type: "array", items: { type: "string" } }, risk: { anyOf: [{ type: "null" }, { type: "number", exclusiveMinimum: 0 }] } } },
+  },
+};
+
+describe("stubFromSchema", () => {
+  it("fills nested required fields so the stub validates", () => {
+    const out = stubFromSchema(planSchema, { text: "plan the release" }) as Record<string, unknown>;
+    expect(contractErrors(out, planSchema)).toBeUndefined();
+    const steps = out["steps"] as Array<Record<string, unknown>>;
+    expect(steps).toHaveLength(2);
+    expect((steps[0]!["owner"] as Record<string, unknown>)["email"]).toBe("stub@example.com");
+    expect(steps[0]!["points"]).toBe(1);
+    expect(out["status"]).toBe("draft");
+  });
+
+  it("keeps the mock's top-level behavior for loose schemas", () => {
+    const out = stubFromSchema(
+      { type: "object", properties: { answer: { type: "string" }, sources: { type: "array" }, extra: { type: "object" } } },
+      { text: "hello", toolResults: { search: { hits: 1 } } },
+    );
+    expect(out).toEqual({ answer: "hello", sources: [{ hits: 1 }], extra: { search: { hits: 1 } } });
+  });
+});
+
+describe("parseDryRunFixture", () => {
+  it("accepts outputs and gate answers", () => {
+    expect(parseDryRunFixture({ nodes: { a: { output: 1 }, b: { outputs: [1, 2] } }, gates: { g: { answer: true } } })).toBeTruthy();
+  });
+
+  it("names the bad entry", () => {
+    expect(() => parseDryRunFixture({ nodes: { a: { output: 1, outputs: [1] } } })).toThrow(/nodes\.a needs exactly one/);
+    expect(() => parseDryRunFixture({ gates: { g: 5 } })).toThrow(/gates\.g must be a mapping/);
+    expect(() => parseDryRunFixture({ node: {} })).toThrow(/unknown key "node"/);
+    expect(() => parseDryRunFixture({ gates: { g: { answers: [] } } })).toThrow(/nonempty list/);
+  });
+
+  it("reads a YAML file", () => {
+    const dir = mkdtempSync(join(tmpdir(), "fg-dry-"));
+    const file = join(dir, "fixture.yaml");
+    writeFileSync(file, "nodes:\n  plan:\n    output: { title: Plan }\ngates:\n  approve:\n    answer: true\n");
+    expect(loadDryRunFixture(file)).toEqual({ nodes: { plan: { output: { title: "Plan" } } }, gates: { approve: { answer: true } } });
+  });
+});
+
+function graph(): GraphSpec {
+  return {
+    apiVersion: "flowgraph/v1",
+    kind: "Graph",
+    metadata: { name: "dry" },
+    providers: {
+      opus: { kind: "claude", model: "claude-opus-4-1" },
+      sonnet: { kind: "claude", model: "claude-sonnet-4-5" },
+    },
+    state: { channels: { planOut: { type: "object" }, reviewOut: { type: "object" }, gate: { type: "object" } } },
+    nodes: [
+      { id: "plan", type: "agent", provider: "opus", with: { prompt: "plan", schema: planSchema, thinking: { effort: "high" }, output: { to: "planOut" } } },
+      { id: "approve", type: "hitl", with: { mode: "approve", message: "ok?", output: { to: "gate" } } },
+      { id: "review", type: "agent", provider: "sonnet", with: { prompt: "review", schema: { type: "object", required: ["verdict"], properties: { verdict: { type: "string" } } }, output: { to: "reviewOut" } } },
+    ],
+    edges: [
+      { from: "START", to: "plan" },
+      { from: "plan", to: "approve" },
+      { from: "approve", to: "review" },
+      { from: "review", to: "END" },
+    ],
+    runtime: { checkpoint: { enabled: true, backend: "memory" } },
+  } as unknown as GraphSpec;
+}
+
+const step = (id: string) => ({ id, owner: { name: "Ana", email: "ana@example.com" }, due: "2027-01-04" });
+
+describe("compileGraph({ dryRun })", () => {
+  it("answers every provider alias with the stand-in, ignores thinking and stubs nested schemas", async () => {
+    const compiled = await compileGraph(graph(), { dryRun: true });
+    const r1 = await compiled.run({ threadId: "dry-1", onInterrupt: "fail" });
+    expect(r1.status).toBe("interrupted");
+    expect(contractErrors(r1.state["planOut"], planSchema)).toBeUndefined();
+    const r2 = await compiled.resume({ threadId: "dry-1", resume: { approved: true }, onInterrupt: "fail" });
+    expect(r2.status).toBe("completed");
+  });
+
+  it("uses the stand-in instead of the host's and imported providers", async () => {
+    let realCalls = 0;
+    const real = defineProvider({
+      name: "opus",
+      capabilities: { toolCalling: true, structuredOutput: true, streaming: false },
+      run: async () => {
+        realCalls++;
+        return { output: {}, messages: [], steps: [], stopReason: "done" };
+      },
+    });
+    const compiled = await compileGraph(graph(), { dryRun: true, providers: [real] });
+    await compiled.run({ threadId: "dry-2", onInterrupt: "fail" });
+    expect(realCalls).toBe(0);
+  });
+
+  it("scripts node outputs and answers gates from the fixture", async () => {
+    const dryRun = new DryRun({
+      fixture: {
+        nodes: { review: { outputs: [{ verdict: "approve" }] }, plan: { output: { title: "Real plan", steps: [step("s1"), step("s2")], meta: { tags: [], risk: null } } } },
+        gates: { approve: { answer: { approved: true } } },
+      },
+    });
+    const events: string[] = [];
+    const compiled = await compileGraph(graph(), { dryRun, sinks: [(e) => { events.push(e.type); }] });
+    const r = await compiled.run({ threadId: "dry-3", onInterrupt: "fail" });
+    expect(r.status).toBe("completed");
+    expect((r.state["planOut"] as { title: string }).title).toBe("Real plan");
+    expect(r.state["reviewOut"]).toEqual({ verdict: "approve" });
+    expect((r.state["gate"] as { approved: boolean }).approved).toBe(true);
+    expect(events).not.toContain("interrupt.raised");
+    expect(events).toContain("interrupt.resumed");
+  });
+
+  it("stops at a gate the fixture does not answer", async () => {
+    const compiled = await compileGraph(graph(), { dryRun: { fixture: { nodes: {} } } });
+    const r = await compiled.run({ threadId: "dry-4", onInterrupt: "fail" });
+    expect(r.status).toBe("interrupted");
+  });
+
+  it("checks a fixture output against the node's schema", async () => {
+    const compiled = await compileGraph(graph(), { dryRun: { fixture: { nodes: { plan: { output: { title: 1 } } } } } });
+    const r = await compiled.run({ threadId: "dry-5", onInterrupt: "fail" });
+    expect(r.status).toBe("error");
+    expect(String(r.error?.message)).toMatch(/does not match schema/);
+  });
+
+  it("without dryRun, an alias with no provider still fails", async () => {
+    const compiled = await compileGraph(graph(), {});
+    const r = await compiled.run({ threadId: "dry-6", onInterrupt: "fail" });
+    expect(r.status).toBe("error");
+    expect(String(r.error?.message)).toMatch(/not registered/);
+  });
+
+  it("carries the dry run into subgraphs", async () => {
+    const child = {
+      apiVersion: "flowgraph/v1",
+      kind: "Graph",
+      metadata: { name: "child" },
+      state: { channels: { childOut: { type: "object" } } },
+      nodes: [{ id: "inner", type: "agent", provider: "haiku", with: { prompt: "x", schema: planSchema, output: { to: "childOut" } } }],
+      edges: [{ from: "START", to: "inner" }, { from: "inner", to: "END" }],
+    };
+    const parent = {
+      apiVersion: "flowgraph/v1",
+      kind: "Graph",
+      metadata: { name: "parent" },
+      nodes: [{ id: "sub", type: "subgraph", spec: child }],
+      edges: [{ from: "START", to: "sub" }, { from: "sub", to: "END" }],
+      runtime: { checkpoint: { enabled: true, backend: "memory" } },
+    } as unknown as GraphSpec;
+    const dryRun = new DryRun({ fixture: { nodes: { inner: { output: { title: "From fixture", steps: [step("a"), step("b")], meta: { tags: [], risk: 1 } } } } } });
+    const seen: unknown[] = [];
+    const compiled = await compileGraph(parent, { dryRun, sinks: [(e) => { seen.push(e.data); }] });
+    const r = await compiled.run({ threadId: "dry-sub", onInterrupt: "fail" });
+    expect(r.status).toBe("completed");
+    expect(JSON.stringify(seen)).toContain("From fixture");
+  });
+});

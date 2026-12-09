@@ -5,7 +5,7 @@ import { z } from "zod";
  *
  * A flow is a folder: this manifest, one or more draft graph files you edit, and
  * `versions/v<N>/` folders holding frozen copies. `current` names the version that
- * triggers, the CLI and callers get by default. See docs/18-flow-versions.md.
+ * triggers, the CLI and callers get by default. See docs/19-flow-versions.md.
  */
 
 const kebab = z.string().regex(/^[a-z][a-z0-9-]*$/, "must be kebab-case");

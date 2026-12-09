@@ -15,7 +15,7 @@ import { getTool, providerFor, providerNamesFor } from "../providers/registry.js
 import { modelRequest } from "../providers/model-choice.js";
 import { normalizeTools, expandSkillTools, mergeTools, type ToolRef, type ToolWiring } from "../providers/tools.js";
 import { expandMcpTools, requireMcpHub } from "../mcp/expand.js";
-import { unsupportedThinking, type AgentRequest, type ProviderRunContext, type TokenUsage } from "../providers/types.js";
+import { unsupportedThinking, type AgentRequest, type AgentResult, type AgentThinking, type ProviderRunContext, type TokenUsage } from "../providers/types.js";
 import { askHuman, askHumanTool, legacyAskHuman } from "../providers/ask-human.js";
 import { checkSandboxToolCall, checkToolCall, reportToolResult } from "../providers/governance.js";
 import { loadResolvedAgent } from "./agent-runner.js";
@@ -35,7 +35,7 @@ import type { ContextConfigInput, ContextPolicy } from "../context/types.js";
 import { capIssueLines } from "../context/issues.js";
 import { getTokenEstimator } from "../context/estimator.js";
 import { startAgentContext, type AgentContextSession } from "./agent-context.js";
-import { validateAgentOutput } from "../runtime/agent-output.js";
+import { agentOutputProblem, validateAgentOutput } from "../runtime/agent-output.js";
 import { isNonRetryable } from "../runtime/retry.js";
 import { flowFailure } from "../runtime/failure.js";
 import { imageError, resolveAgentImages } from "../providers/images.js";
@@ -81,7 +81,12 @@ export const agentNode = defineNode<Config>({
           );
         }
         const sandboxStack = sandboxesOf(ctx);
-        if (sandboxStack.length > 0 && !provider.capabilities.sandboxProfiles) {
+        if (sandboxStack.length > 0 && !provider.capabilities.sandboxProfiles && provider.capabilities.bestEffort) {
+          // Best-effort providers (a local agent CLI) run the node unsandboxed; lint warned about it.
+          ctx.logger.warn(
+            `agent node "${ctx.nodeId}": provider "${providerName}" cannot enforce ${sandboxStack.at(-1)!.label}; running the node without the sandbox`,
+          );
+        } else if (sandboxStack.length > 0 && !provider.capabilities.sandboxProfiles) {
           throw new SandboxDeniedError(
             `agent node "${ctx.nodeId}": provider "${providerName}" runs tools of its own that ${sandboxStack.at(-1)!.label} cannot check, so the node cannot run under it`,
             "SANDBOX_UNSUPPORTED",
@@ -146,7 +151,7 @@ export const agentNode = defineNode<Config>({
           ({ specs, executors } = mergeTools({ specs, executors }, expanded));
         }
         if (mcpRefs.length > 0) {
-          const expanded = await expandMcpTools(mcpRefs, requireMcpHub(ctx));
+          const expanded = await expandMcpTools(mcpRefs, requireMcpHub(ctx), sandboxesOf(ctx));
           ({ specs, executors } = mergeTools({ specs, executors }, expanded));
         }
 
@@ -165,7 +170,16 @@ export const agentNode = defineNode<Config>({
         };
 
         const unsupported = unsupportedThinking(req.thinking, provider.capabilities);
-        if (unsupported.length > 0) {
+        if (unsupported.length > 0 && provider.capabilities.bestEffort && req.thinking) {
+          ctx.logger.warn(
+            `agent node "${String(nodeSpec["id"])}": provider "${providerName}" ignores with.thinking.${unsupported.join(", with.thinking.")}`,
+          );
+          const kept = Object.fromEntries(
+            Object.entries(req.thinking).filter(([key]) => !unsupported.includes(key as keyof AgentThinking)),
+          ) as AgentThinking;
+          if (Object.keys(kept).length > 0) req.thinking = kept;
+          else delete req.thinking;
+        } else if (unsupported.length > 0) {
           throw Object.assign(
             new Error(`agent node "${String(nodeSpec["id"])}": provider "${providerName}" does not support with.thinking.${unsupported.join(", with.thinking.")}`),
             { code: "PROVIDER_THINKING_UNSUPPORTED", retryable: false },
@@ -342,12 +356,28 @@ export const agentNode = defineNode<Config>({
             providerCtx.context = contextSession.manager;
           }
 
-          const result = ctx.accounting && !provider.capabilities.callAccounting
-            ? await ctx.accounting.call(ctx, () => provider.run(req, providerCtx), {
-                kind: "provider", usage: r => maxUsage(r.usage, reportedUsage), errorUsage: () => reportedUsage, errorOutcomeUnknown: err => !isGraphInterrupt(err),
-              })
-            : await provider.run(req, providerCtx);
-          if (ctx.accounting) ctx.accounting.enforce(ctx);
+          const callProvider = async (request: AgentRequest, runCtx: ProviderRunContext): Promise<AgentResult> => {
+            reportedUsage = undefined;
+            const out = ctx.accounting && !provider.capabilities.callAccounting
+              ? await ctx.accounting.call(ctx, () => provider.run(request, runCtx), {
+                  kind: "provider", usage: r => maxUsage(r.usage, reportedUsage), errorUsage: () => reportedUsage, errorOutcomeUnknown: err => !isGraphInterrupt(err),
+                })
+              : await provider.run(request, runCtx);
+            if (ctx.accounting) ctx.accounting.enforce(ctx);
+            return out;
+          };
+          const repairs = config.schema ? config.outputRepairs ?? 0 : 0;
+          // A provider that validates its own output throws AGENT_OUTPUT_INVALID instead of
+          // returning the reply; with repairs left, that is a rejected reply like any other.
+          let thrownProblem: string | undefined;
+          let result: AgentResult;
+          try {
+            result = await callProvider(req, providerCtx);
+          } catch (err) {
+            if (repairs === 0 || (err as { code?: unknown } | null)?.code !== "AGENT_OUTPUT_INVALID") throw err;
+            thrownProblem = err instanceof Error ? err.message : String(err);
+            result = { output: (err as { output?: unknown }).output, stopReason: "done" };
+          }
           if (mismatch) throw mismatch;
 
           if (result.stopReason === "maxSteps") {
@@ -375,6 +405,43 @@ export const agentNode = defineNode<Config>({
             if (!["maxSteps","interrupted","error"].includes(result.stopReason)) throw Object.assign(new Error(`agent node "${ctx.nodeId}": invalid stopReason ${JSON.stringify(result.stopReason)}. Allowed values: done, maxSteps, interrupted, error.`),{code:"AGENT_STOP_REASON_INVALID",retryable:false});
             throw Object.assign(new Error(`agent node "${ctx.nodeId}" did not complete: ${result.stopReason}${result.stopReason === "maxSteps" ? ` (${req.maxSteps ?? 10} steps)` : ""}`), { code: result.stopReason === "maxSteps" ? "AGENT_MAX_STEPS" : "AGENT_INCOMPLETE", retryable: false, partialOutput: result.output });
           }
+          // with.outputRepairs: re-prompt with the validation errors before failing the node.
+          let problem = thrownProblem ?? agentOutputProblem(result.output, config.schema, `agent node "${ctx.nodeId}" schema`);
+          for (let attempt = 1; problem && attempt <= repairs; attempt++) {
+            providerCtx.emit("step", { type: "output.repair", attempt, maxAttempts: repairs, errors: problem });
+            const repairReq: AgentRequest = {
+              ...req,
+              prompt: schemaRepairPrompt(req.prompt, result.output, problem),
+              tools: [],
+            };
+            delete repairReq.images;
+            // Each repair has its own replay entries, so a resumed node does not
+            // mistake the rejected reply for this turn's answer.
+            const repairCtx: ProviderRunContext = {
+              ...providerCtx,
+              replay: {
+                get: (index) => replayStore.get(cacheKey, `repair:${attempt}:${index}`),
+                set: async (index, value) => { replayStore.set(cacheKey, `repair:${attempt}:${index}`, value); await replayStore.flush(cacheKey); },
+              },
+            };
+            let repaired: AgentResult;
+            try {
+              repaired = await callProvider(repairReq, repairCtx);
+            } catch (err) {
+              // A provider that validates its own output throws instead of returning it.
+              if ((err as { code?: unknown } | null)?.code !== "AGENT_OUTPUT_INVALID") throw err;
+              problem = err instanceof Error ? err.message : String(err);
+              continue;
+            }
+            if (mismatch) throw mismatch;
+            if (!ctx.accounting && repaired.usage) {
+              ctx.emit("agent.usage", repaired.usage);
+              enforceBudget(ctx, repaired.usage);
+            }
+            if (repaired.stopReason !== "done") break;
+            result = repaired;
+            problem = agentOutputProblem(result.output, config.schema, `agent node "${ctx.nodeId}" schema`);
+          }
           validateAgentOutput(result.output, config.schema, `agent node "${ctx.nodeId}" schema`);
 
           replayStore.clear(cacheKey);
@@ -397,6 +464,35 @@ export const agentNode = defineNode<Config>({
     };
   },
 });
+
+const REPAIR_OUTPUT_MAX_CHARS = 20_000;
+
+/**
+ * The prompt for a `with.outputRepairs` turn. It repeats the task, because a
+ * provider may not keep the earlier turn, and shows the rejected reply and why.
+ *
+ * @internal Exported for tests.
+ */
+export function schemaRepairPrompt(prompt: string, output: unknown, errors: string): string {
+  let previous: string;
+  try {
+    previous = output === undefined ? "(not available)" : typeof output === "string" ? output : JSON.stringify(output, null, 2) ?? String(output);
+  } catch {
+    previous = String(output);
+  }
+  if (previous.length > REPAIR_OUTPUT_MAX_CHARS) previous = `${previous.slice(0, REPAIR_OUTPUT_MAX_CHARS)}\n… (truncated)`;
+  return [
+    prompt,
+    "",
+    "---",
+    "Your previous reply to this task did not match the required output schema.",
+    `Validation errors: ${errors}`,
+    "Your previous reply was:",
+    previous,
+    "",
+    "Reply again with the complete corrected result. Keep what was right and fix what the errors name. Do not redo work you already did.",
+  ].join("\n");
+}
 
 function prependKnownIssues(
   system: string | undefined,

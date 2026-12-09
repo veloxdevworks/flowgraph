@@ -1,6 +1,6 @@
 /**
  * Versioned flows: a folder with `flow.yaml`, draft graph files and frozen
- * `versions/v<N>/` copies. See docs/18-flow-versions.md.
+ * `versions/v<N>/` copies. See docs/19-flow-versions.md.
  *
  * Everything here is plain files, so the CLI, the server, Desktop and git all see
  * the same thing. A version folder is a copy of the flow folder at save time (minus

@@ -3,7 +3,7 @@ import { currentEnvironment } from "../../environment.js";
  * Build a LangChain ChatModel from declarative provider config (YAML `providers` block).
  */
 
-import type { LangChainVendor, ProviderConfig } from "@flowgraph/spec";
+import { declaredSecretNames, type LangChainVendor, type ProviderConfig, type SecretDeclarationEntry } from "@flowgraph/spec";
 import { createRequire } from "node:module";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -237,7 +237,7 @@ export interface LangChainProviderFromConfigOptions extends LangChainProviderOpt
    * The graph's top-level `secrets:`. An explicit `apiKeyEnv`, or the key of an
    * entry with a `baseUrl`, is read only when it is listed here.
    */
-  secrets?: readonly string[] | undefined;
+  secrets?: readonly SecretDeclarationEntry[] | undefined;
 }
 
 /**
@@ -265,7 +265,7 @@ export async function createLangChainProviderFromConfig(
       region: "region" in cfg ? cfg.region : undefined,
     },
     cwd,
-    new Set(secrets ?? []),
+    new Set(declaredSecretNames(secrets)),
   );
 
   // `cfg.model` is the default model, not the list of models the vendor accepts, so it
@@ -296,7 +296,7 @@ export async function createLangChainChatModelFromConfig(
       region: "region" in cfg ? cfg.region : undefined,
     },
     cwd,
-    new Set(options.secrets ?? []),
+    new Set(declaredSecretNames(options.secrets)),
   );
 }
 

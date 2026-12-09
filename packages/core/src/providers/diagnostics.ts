@@ -4,10 +4,16 @@ import { getProvider, getProviderPlugin, validatePluginProviderOptions } from ".
 import { langchainConfigDiagnostics } from "./langchain/provider.js";
 import { providerSecretDiagnostics } from "../runtime/secret-declarations.js";
 import { effectiveModel } from "./model-choice.js";
+import { cliProviderCapabilities, type CliVendor } from "./cli.js";
 
 /** The parts of a provider adapter that config diagnostics read. */
 export type ProviderValidation = Pick<ProviderAdapter, "name" | "validate"> & {
-  capabilities: Pick<ProviderAdapter["capabilities"], "models" | "thinking" | "sandboxProfiles">;
+  capabilities: Partial<
+    Pick<
+      ProviderAdapter["capabilities"],
+      "models" | "thinking" | "sandboxProfiles" | "bestEffort" | "imageInput" | "toolCalling" | "mcp" | "builtinTools" | "path"
+    >
+  >;
 };
 
 function providerNameOf(spec: GraphSpec, node: NodeSpec): string | undefined {
@@ -36,13 +42,20 @@ export function offlineProviderValidations(spec: GraphSpec): ProviderValidation[
   for (const [name, cfg] of Object.entries(spec.providers ?? {})) {
     // The SDK adapters live in their own packages; offline, only the
     // with.thinking fields they map are known (see their capabilities).
-    if (cfg?.kind === "claude") out.set(name, { name, capabilities: { thinking: ["mode", "budgetTokens", "effort"], sandboxProfiles: true } });
-    if (cfg?.kind === "cursor") out.set(name, { name, capabilities: { thinking: ["modelParams"] } });
+    if (cfg?.kind === "claude") {
+      out.set(name, { name, capabilities: { path: "sdk", toolCalling: true, mcp: true, imageInput: true, thinking: ["mode", "budgetTokens", "effort"], sandboxProfiles: true } });
+    }
+    if (cfg?.kind === "cursor") {
+      out.set(name, { name, capabilities: { path: "sdk", toolCalling: true, mcp: true, imageInput: true, thinking: ["modelParams"] } });
+    }
+    if (cfg?.kind === "cli") {
+      out.set(name, { name, capabilities: cliProviderCapabilities(cfg.vendor as CliVendor, { strict: cfg.strict }) });
+    }
     if (cfg?.kind !== "langchain") continue;
     out.set(name, {
       name,
       // The configured model is a default, not a list of known models (see factory.ts).
-      capabilities: { sandboxProfiles: true },
+      capabilities: { path: "api", toolCalling: true, imageInput: true, sandboxProfiles: true },
       validate: langchainConfigDiagnostics,
     });
   }
@@ -143,26 +156,7 @@ export function providerConfigDiagnostics(
       }
     }
 
-    if (adapter && (node as { sandbox?: unknown }).sandbox !== undefined && !adapter.capabilities.sandboxProfiles) {
-      out.push({
-        severity: "error",
-        code: "SANDBOX_UNSUPPORTED",
-        message: `Node "${node.id}" has a sandbox profile, but provider "${name}" runs tools of its own that the profile cannot check; the node would be refused at run time`,
-        path: `nodes.${node.id}.sandbox`,
-      });
-    }
-
-    const thinking = (node.with as { thinking?: AgentThinking } | undefined)?.thinking;
-    if (adapter && thinking) {
-      for (const field of unsupportedThinking(thinking, adapter.capabilities)) {
-        out.push({
-          severity: "error",
-          code: "PROVIDER_CONFIG_ERROR",
-          message: `Provider "${name}" does not support with.thinking.${field}.`,
-          path: `nodes.${node.id}.with.thinking.${field}`,
-        });
-      }
-    }
+    if (adapter) out.push(...capabilityDiagnostics(node, name ?? adapter.name, adapter));
 
     const models = adapter?.capabilities?.models;
     const model = typeof node.model === "string" ? node.model : undefined;
@@ -177,4 +171,105 @@ export function providerConfigDiagnostics(
   }
   out.push(...providerSecretDiagnostics(spec));
   return out;
+}
+
+/** How lint names the provider's path in a message. */
+function providerLabel(name: string, adapter: ProviderValidation): string {
+  return adapter.capabilities.path === "cli" ? `provider "${name}" (local CLI)` : `provider "${name}"`;
+}
+
+/**
+ * Checks a node against what its provider declares it supports: sandbox,
+ * `with.thinking`, images and tools. A best-effort provider (a local CLI not
+ * set to strict) runs the node anyway, so what it ignores is a warning;
+ * otherwise the node would be refused at run time, which is an error.
+ */
+function capabilityDiagnostics(node: NodeSpec, name: string, adapter: ProviderValidation): Diagnostic[] {
+  const out: Diagnostic[] = [];
+  const caps = adapter.capabilities;
+  const label = providerLabel(name, adapter);
+  const strictHint = caps.path === "cli" ? " Set strict: true on the provider (cliFallback.strict for a fallback) to refuse the node instead." : "";
+
+  if ((node as { sandbox?: unknown }).sandbox !== undefined && !caps.sandboxProfiles) {
+    out.push(
+      caps.bestEffort
+        ? {
+            severity: "warning",
+            code: "SANDBOX_NOT_ENFORCED",
+            message: `Node "${node.id}" has a sandbox profile, but ${label} cannot enforce it: the node will run without the sandbox.${strictHint}`,
+            path: `nodes.${node.id}.sandbox`,
+          }
+        : {
+            severity: "error",
+            code: "SANDBOX_UNSUPPORTED",
+            message: `Node "${node.id}" has a sandbox profile, but ${label} runs tools of its own that the profile cannot check; the node would be refused at run time`,
+            path: `nodes.${node.id}.sandbox`,
+          },
+    );
+  }
+
+  const thinking = (node.with as { thinking?: AgentThinking } | undefined)?.thinking;
+  if (thinking) {
+    for (const field of unsupportedThinking(thinking, { thinking: caps.thinking ?? [] })) {
+      out.push(
+        caps.bestEffort
+          ? {
+              severity: "warning",
+              code: "PROVIDER_SETTING_IGNORED",
+              message: `${capitalize(label)} does not support with.thinking.${field}; it will be ignored.${strictHint}`,
+              path: `nodes.${node.id}.with.thinking.${field}`,
+            }
+          : {
+              severity: "error",
+              code: "PROVIDER_CONFIG_ERROR",
+              message: `Provider "${name}" does not support with.thinking.${field}.`,
+              path: `nodes.${node.id}.with.thinking.${field}`,
+            },
+      );
+    }
+  }
+
+  const images = (node.with as { images?: unknown } | undefined)?.images;
+  if (images !== undefined && !(Array.isArray(images) && images.length === 0) && caps.imageInput !== true) {
+    out.push({
+      severity: "error",
+      code: "PROVIDER_IMAGE_INPUT_UNSUPPORTED",
+      message: `Node "${node.id}" sends images, but ${label} does not support image input; the node would fail at run time. Use an image-capable provider (claude, cursor or langchain).`,
+      path: `nodes.${node.id}.with.images`,
+    });
+  }
+
+  const tools = (node.with as { tools?: unknown } | undefined)?.tools;
+  if (Array.isArray(tools) && tools.length > 0) {
+    const unavailable: string[] = [];
+    for (const t of tools as Array<Record<string, unknown>>) {
+      if (!t || typeof t !== "object") continue;
+      if (typeof t["mcp"] === "string") {
+        if (caps.mcp !== true) unavailable.push(`mcp:${t["mcp"]}`);
+      } else if (Array.isArray(t["builtin"])) {
+        // Adapters with their own loop check builtins in validate(); here only CLIs.
+        if (caps.toolCalling !== false || adapter.validate) continue;
+        for (const b of t["builtin"]) {
+          if (typeof b !== "string") continue;
+          if (!caps.builtinTools?.includes(b)) unavailable.push(b);
+        }
+      } else if (caps.toolCalling === false) {
+        const ref = t["function"] ?? t["skill"] ?? t["node"];
+        if (typeof ref === "string") unavailable.push(ref);
+      }
+    }
+    if (unavailable.length > 0) {
+      out.push({
+        severity: "warning",
+        code: "PROVIDER_TOOLS_UNSUPPORTED",
+        message: `${capitalize(label)} cannot give node "${node.id}" these tools: ${unavailable.join(", ")}. The node runs without them.`,
+        path: `nodes.${node.id}.with.tools`,
+      });
+    }
+  }
+  return out;
+}
+
+function capitalize(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }

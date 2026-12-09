@@ -2,7 +2,7 @@
  * `flowgraph flow` subcommands: init, save, list, promote, draft, diff.
  *
  * A versioned flow is a folder with `flow.yaml`, one or more editable drafts and frozen
- * copies under `versions/v<N>/`. See docs/18-flow-versions.md.
+ * copies under `versions/v<N>/`. See docs/19-flow-versions.md.
  */
 
 import { Command } from "commander";

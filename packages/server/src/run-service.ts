@@ -761,6 +761,10 @@ export class RunService {
         ? { memory: { backend: this.durableMemory.backend, identity } }
         : { memoryUnavailableHint: SERVER_MEMORY_HINT }),
       providers,
+      // Dry run: one stand-in answers every provider name, thinking is ignored
+      // and schemas are stubbed at every level. It still calls each tool once,
+      // as the mock provider did here before.
+      ...(dryRun ? { dryRun: { callTools: true } } : {}),
       sinks: [
         (event) => {
           onEvent(event);

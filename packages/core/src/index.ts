@@ -8,6 +8,13 @@ export {
 } from "./loader.js";
 export type { ValidateSpecOptions } from "./loader.js";
 export { hostSupportDiagnostics, type HostSupportOptions } from "./runtime/host-support.js";
+export {
+  mcpHostDiagnostics,
+  resolveMcpConnectors,
+  unresolvedMcpConnectors,
+  type McpConnectorDefs,
+  type McpHostOptions,
+} from "./runtime/mcp-host.js";
 export { loadGraphImports, readGraphImportAliases, withUnresolvedImports } from "./runtime/load-imports.js";
 export type { LoadGraphImportsOptions, LoadGraphImportsResult, GraphImportAliases } from "./runtime/load-imports.js";
 export {
@@ -47,13 +54,16 @@ export {
   SandboxDeniedError,
   assertSandboxArgv,
   assertSandboxHost,
+  assertSandboxMcp,
   assertSandboxPath,
   assertSandboxShellLine,
   assertSandboxToolCall,
   assertSandboxUrl,
   commandMatches,
+  mcpGrantMatches,
   resolveSandboxProfile,
   sandboxAllowsAnyHost,
+  sandboxAllowsMcp,
   sandboxesOf,
   type ResolvedSandbox,
   type SandboxAccess,
@@ -262,7 +272,8 @@ export {
 } from "./context.js";
 export type { RunContext, NodeRunContext, RunConfig, Logger, InterruptKind } from "./context.js";
 
-export type { McpHub, McpToolInfo, McpToolAnnotations } from "./mcp/types.js";
+export type { McpHub, McpToolInfo, McpToolAnnotations, McpServerLaunch, McpServerDefsForLaunch } from "./mcp/types.js";
+export { launchConfigFromDef, withLaunchConfigs } from "./mcp/types.js";
 export { acquireThreadRun, inspectThreadRun, releaseThreadRun, defaultThreadRunOwner, type ThreadRunClaim, type ThreadRunCoordinator, type ThreadRunOwner, type ThreadRunInfo } from "./checkpoint/execution-claim.js";
 export { expandMcpTools, requireMcpHub, mcpToolName, parseMcpToolName, isMcpToolRef } from "./mcp/expand.js";
 export type { McpToolRef } from "./mcp/expand.js";
@@ -329,12 +340,21 @@ export {
   getTool,
   mockProvider,
   createScriptedProvider,
+  stubFromSchema,
+  DryRun,
+  DryRunFixtureError,
+  dryRunFrom,
+  loadDryRunFixture,
+  parseDryRunFixture,
   createCliProvider,
   detectLocalCli,
   defaultBinaryFor,
   cliVendorForProviderKind,
   apiKeyEnvForProviderKind,
   hasApiKey,
+  cliProviderCapabilities,
+  cliFallbackOptions,
+  CLAUDE_CLI_BUILTIN_TOOLS,
   normalizeTools,
   expandSkillTools,
   skillToolSpec,
@@ -345,11 +365,13 @@ export {
   reportToolResult,
   requireToolApproval,
 } from "./providers/index.js";
+export { PROVIDER_WRAPS, markProviderWrapper, unwrapProvider, isSameProvider } from "./providers/identity.js";
 export { effectiveModel, modelRequest } from "./providers/model-choice.js";
 export type { ModelSource } from "./providers/model-choice.js";
 export { agentOutputProblem, validateAgentOutput } from "./runtime/agent-output.js";
 export { loadImageAttachments, type LoadedImage } from "./providers/images.js";
 export { DEFAULT_IMAGE_TOKENS, unsupportedThinking, type AgentThinking } from "./providers/types.js";
+export { providerConfigDiagnostics, offlineProviderValidations, type ProviderValidation } from "./providers/diagnostics.js";
 export type {
   ProviderAdapter,
   ProviderPlugin,
@@ -377,6 +399,11 @@ export type {
   GovernanceCtx,
   CliVendor,
   CliProviderOptions,
+  SchemaStubOptions,
+  DryRunFixture,
+  DryRunGateFixture,
+  DryRunNodeFixture,
+  DryRunOptions,
 } from "./providers/index.js";
 export type { BudgetState } from "./context.js";
 
@@ -518,3 +545,36 @@ export {inspectThreadReplay,resolveThreadReplay} from "./providers/replay-persis
 export type {ReplayCheckpointStore} from "./providers/replay-persistence.js";
 
 export { currentEnvironment, withEnvironment } from "./environment.js";
+export {
+  SECRET_SCOPE_ORDER,
+  SecretsUnresolvedError,
+  OrgSecretsConfigError,
+  resolveSecretLayers,
+  checkSecretLayers,
+  secretsUnresolvedMessage,
+  staticSecretLayer,
+  environmentSecretLayer,
+  collectSecretDeclarations,
+  parseOrgSecretsConfig,
+  loadOrgSecretsConfig,
+  defaultOrgSecretsConfigPaths,
+  orgSecretLayer,
+  describeOrgSecretRef,
+  defaultOrgSecretBackends,
+  envOrgSecretBackend,
+  onePasswordOrgSecretBackend,
+  hashicorpVaultOrgSecretBackend,
+} from "./secret-layers.js";
+export type {
+  SecretScope,
+  SecretLookup,
+  SecretLayer,
+  SecretStatus,
+  SecretCheck,
+  SecretResolution,
+  SecretDeclaration,
+  OrgSecretEntry,
+  OrgSecretsConfig,
+  OrgSecretBackend,
+  ExecFileLike,
+} from "./secret-layers.js";

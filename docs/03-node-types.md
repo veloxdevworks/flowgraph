@@ -65,10 +65,30 @@ input. A failure terminal needs no outgoing edge. It returns status `error` with
 `1`; JSON/stream clients receive the same code and reason in `run.error`.
 
 Intentional failure endings bypass node retries and error recovery, including
-`on.error: continue`, error routing and hook vetoes. They propagate through
-subgraphs, map items, agent tools and workers. Successful branches still use
-`END` and exit `0`. Programmatic handlers can use the same ending by throwing the
-exported `FlowFailureError(reason)`.
+`on.error: continue`, error routing on the `fail` node itself and hook vetoes.
+They propagate through map items, agent tools and workers. Successful branches
+still use `END` and exit `0`. Programmatic handlers can use the same ending by
+throwing the exported `FlowFailureError(reason)`.
+
+**Returning a failure to the caller.** A `fail` inside a subgraph ends the child
+run. When the calling `subgraph` node (or a map body that is a subgraph) declares
+`on.error: route:<node>`, the run goes to `<node>` instead of ending, and
+`{{ lastError }}` there holds the subgraph node's id, `code: FLOW_FAILED` and the
+child's reason. That is the supported way for a subgraph to hand a failure back.
+Without a route, under `on.error: continue`, or through a `node:error` hook, the
+child's `fail` still ends the whole run.
+
+```yaml
+- id: design
+  type: subgraph
+  uses: ./design.graph.yaml        # ends with type: fail when its lint fails
+  on: { error: route:needs-attention }
+- id: needs-attention
+  type: http
+  with:
+    url: "{{ secret.TEAMS_WEBHOOK_URL }}"
+    body: { text: "{{ lastError.nodeId }} needs attention: {{ lastError.message }}" }
+```
 
 ---
 
@@ -106,6 +126,8 @@ An LLM-driven agent that runs a tool-calling loop. **This is the hub in hub-and-
         summary:      { type: string }
       required: [summary]
 
+    outputRepairs: 2               # re-prompt with the validation errors up to 2 times (0–5, default 0)
+
     # --- agent loop controls ---
     maxSteps: 25                   # tool-call iterations before forced stop
     maxTokens: 200000
@@ -128,6 +150,7 @@ An LLM-driven agent that runs a tool-calling loop. **This is the hub in hub-and-
 - A `node` tool may be any node type except `map` (a map is expanded into the graph when it is compiled; put it in a `subgraph` and expose that instead). The model's arguments become the node's input. An interrupt anywhere below a node tool (an asking agent, a `hitl` node, a node inside a subgraph or map item it runs, or a node tool it calls in turn) saves the replay entries of the whole top-level node, so on resume every model turn and tool result already produced is reused and only the approved call runs. A reused tool result must have been recorded for the same tool name and arguments; if the model asks for a different call at that point the run fails with `REPLAY_MISMATCH` rather than reusing it.
 - `permission: ask` raises a **HITL interrupt before every tool call** on that node. `permission: deny` blocks all tool calls. `permission: auto` allows tools unless a hook vetoes or interrupts. A node without `permission` uses the host's default (`runConfig.permission` in `compileGraph`, inherited by embedded subgraphs), which is `auto` unless the host sets `ask` or `deny`. The host value is only a default, not a ceiling: a node that sets `permission: auto`, or a Claude provider with `permissionMode` such as `bypassPermissions`, still runs tools without asking. Gate untrusted graphs with `runtime.hooks`, a node policy, or by rejecting those settings before compiling.
 - `thinking` sets reasoning per node and overrides the provider's `thinking` field by field (Cursor `modelParams` merge key by key). Each field maps onto one SDK option: `mode` and `budgetTokens` onto Claude's `thinking` object (as a pair: a node that sets either replaces both provider defaults), `effort` onto Claude's `effort`, and `modelParams` onto Cursor's `model.params`. A provider that cannot honor a field fails `flowgraph validate` and compile with `PROVIDER_CONFIG_ERROR`, and the node fails with `PROVIDER_THINKING_UNSUPPORTED` before any call, rather than ignoring it. The LangChain adapter supports none of these fields; use `providers.<name>.options` there. See [08 — Providers](./08-providers.md).
+- `outputRepairs` (0–5, default 0) applies when the reply does not match `with.schema`, with any provider. The node sends the provider another turn whose prompt repeats the task, shows the rejected reply and lists the validation errors, with no tools. It checks the new reply and repeats up to `outputRepairs` times; if the last reply still fails, the node fails with `AGENT_OUTPUT_INVALID`. A provider that checks its own output and throws `AGENT_OUTPUT_INVALID` gets the same repairs. Each repair is a model call, counted in usage and budgets, and emits an `agent.step` event with `type: "output.repair"`, the attempt number and the errors. Repair turns are kept for replay, so a resumed node does not repeat them. The Cursor adapter's own `outputRepairs` (default 2) runs first, inside each call. An invalid schema (`AGENT_SCHEMA_INVALID`) is never repaired.
 - Per-tool gates use `runtime.hooks` on `agent:beforeToolCall` (e.g. require approval only for `fs_write`). See [11 — Local Tools](./11-local-tools.md).
 - In CI, interrupt behavior is governed by the host: `--on-interrupt`, or `onInterrupt` in run options (default `fail`).
 - When a richer, *visible-in-the-graph* decomposition is wanted, use a `router` + explicit nodes or a `subgraph` instead of (or in addition to) agent tools. The two compose.
@@ -804,7 +827,7 @@ Reviewer nodes run in parallel. The child writes `result.answer`, `result.status
 
 ## 6b. `spawn` / `await` — background child runs
 
-A human gate pauses the whole thread: LangGraph stops at the end of the superstep, and no later node of any branch runs until the gate is answered. When one branch has long work that should keep going while a human looks at something else, start that work as a separate run with `spawn`, and take its result later with `await`.
+A human gate pauses the whole thread: LangGraph stops at the end of the superstep, and no later node of any branch runs until the gate is answered. When one branch has long work that should keep going while a human looks at something else, start that work as a separate run with `spawn`, and take its result later with `await`. This also applies to gates on parallel branches: gates that open in the same step can each be answered on its own, but the branch behind an answered gate waits until every gate in that step is answered, because the engine finishes a step as a whole. `flowgraph validate` warns `PARALLEL_GATES_WAIT` when one node fans out to two or more `hitl` or `workshop` gates. To let each branch continue as soon as its own gate is answered, put each gated branch in a subgraph, start it with `spawn`, and collect the results with `await`.
 
 ```yaml
 nodes:
@@ -906,7 +929,7 @@ Set `with.dependsOn` to run items in dependency order. It is a template rendered
     collect: { to: builds }
 ```
 
-The map runs in waves: each wave starts every item whose dependencies all finished, under the same `concurrency` limit, and the next wave starts when the whole wave has finished. `collect` stays in input order, not wave order. Before any item starts, the map fails with `MAP_DEPENDENCY_CYCLE` (a cycle or self-dependency), `MAP_DEPENDENCY_UNKNOWN` (an id no item has, an index outside `over`, a string with no `with.id`, or a value that is neither), `MAP_ITEM_ID_DUPLICATE` or `MAP_ITEM_ID_INVALID`. A failing item fails the map as without `dependsOn`, and its dependents never start; under `on.error: continue` the independent items still run, under a `route:` policy no further wave starts, and each item that never started emits `node.skipped`. An item skipped by its body `when` counts as finished. An item that interrupts (for example a `hitl` body) holds back the next wave: finished items keep their results and do not re-run on resume, and its dependents start after it completes. Item results reach `collect` only when the whole map joins, so a dependent cannot read its dependencies' results from state; pass data through the workspace or an external system.
+The map runs in waves: each wave starts every item whose dependencies all finished, under the same `concurrency` limit, and the next wave starts when the whole wave has finished. `collect` stays in input order, not wave order. Before any item starts, the map fails with `MAP_DEPENDENCY_CYCLE` (a cycle or self-dependency), `MAP_DEPENDENCY_UNKNOWN` (an id no item has, an index outside `over`, a string with no `with.id`, or a value that is neither), `MAP_ITEM_ID_DUPLICATE` or `MAP_ITEM_ID_INVALID`. A failing item fails the map as without `dependsOn`, and its dependents never start; under `on.error: continue` the independent items still run, under a `route:` policy no further wave starts, and each item that never started emits `node.skipped`. An item skipped by its body `when` counts as finished. An item that interrupts (for example a `hitl` body) holds back the next wave: finished items keep their results and do not re-run on resume, and its dependents start after it completes. Item results reach `collect` only when the whole map joins, but each item sees its finished dependencies' results as `{{ deps }}`: an object keyed by the dependency's id (`with.id`), or by its index as a string without ids. Each value is that item's collected result (after the body's `with.output`, if any). An item with no dependencies gets `{}`. An item bound under `as: deps` keeps that name and hides `{{ deps }}`. With `memoize`, put the parts of `{{ deps }}` an item uses in its rendered inputs so the memo key changes with them.
 
 ---
 

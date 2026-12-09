@@ -256,7 +256,7 @@ export function isRelocatedFieldDef(def: object): boolean {
 }
 
 const NODE_INPUT_MOVED =
-  "with.input was removed; set the node's own input: instead. Any value is allowed there, templates render at every depth, and the node reads it as {{ input }}";
+  "with.input was removed; set the node's own input: instead (`flowgraph migrate <file> --write` moves it). Any value is allowed there, templates render at every depth, and the node reads it as {{ input }}";
 
 // ---------------------------------------------------------------------------
 // Channel data contracts
@@ -590,6 +590,13 @@ export const AgentWithSchema = BaseWithSchema.extend({
     )
     .optional(),
   schema: ContractSchemaSchema.optional(),
+  outputRepairs: z
+    .number()
+    .int()
+    .min(0)
+    .max(5)
+    .optional()
+    .describe("When the reply fails with.schema, re-prompt with the validation errors up to this many times before failing the node (0-5, default 0). Each repair is another model call."),
   maxSteps: z.number().int().positive().optional(),
   maxTokens: z.number().int().positive().optional(),
   permission: z.union([z.literal("auto"), z.literal("ask"), z.literal("deny")]).optional(),
@@ -1140,7 +1147,34 @@ export const McpAuthSchema = z.object({
   tokenStoreKey: z.string().optional(),
 });
 
+/**
+ * `{ connector: <name> }`: use the MCP connector the host provides under that
+ * name (for example one set up in Flowgraph Desktop's Connectors) instead of
+ * defining the server in the graph. The entry's own key is the name nodes use,
+ * so `jira: { connector: atlassian }` exposes the `atlassian` connector as `jira`.
+ * Hosts with no connectors (the CLI) refuse it at lint.
+ */
+export const McpConnectorRefSchema = z
+  .object({
+    connector: z.string().trim().min(1).describe("Name of a connector the host provides"),
+  })
+  .strict();
+
+export type McpConnectorRef = z.infer<typeof McpConnectorRefSchema>;
+
+/** True for an `mcpServers` entry that names a host connector rather than defining a server. */
+export function isMcpConnectorRef(value: unknown): value is McpConnectorRef {
+  return (
+    !!value &&
+    typeof value === "object" &&
+    !Array.isArray(value) &&
+    typeof (value as { connector?: unknown }).connector === "string" &&
+    !("transport" in value)
+  );
+}
+
 export const McpServerSchema = z.union([
+  McpConnectorRefSchema,
   z.object({
     transport: z.literal("stdio"),
     command: z.string(),
@@ -1237,6 +1271,18 @@ const SandboxHostSchema = z
   .regex(/^(\*|(\*\.)?[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)*)$/, "a host is a name such as api.github.com, *.example.com or *");
 
 /**
+ * An MCP grant: `server` (every tool and resource of that server) or
+ * `server:tool`, where `*` in the tool part matches any characters
+ * (`atlassian:get*`). The server is a `mcpServers` name. A grant trusts the
+ * server: it runs outside the engine, so the profile's roots, commands and
+ * hosts do not apply to what it does.
+ */
+const SandboxMcpGrantSchema = z
+  .string()
+  .trim()
+  .regex(/^[^:*\s]+(:[^\s]+)?$/, "an MCP grant is a server name, or server:tool (a * in the tool part matches any characters)");
+
+/**
  * What a node may reach. Anything a list does not name is refused; an omitted
  * list allows nothing of that kind. Writable roots are readable too.
  */
@@ -1246,6 +1292,10 @@ export const SandboxProfileSchema = z
     write: z.array(SandboxRootSchema).optional().describe("Writable roots; also readable"),
     commands: z.array(SandboxCommandSchema).optional().describe("Command patterns a node may run, e.g. \"git status\", \"pnpm test *\""),
     network: z.array(SandboxHostSchema).optional().describe("Network hosts, e.g. api.github.com, *.npmjs.org, or *"),
+    mcp: z
+      .array(SandboxMcpGrantSchema)
+      .optional()
+      .describe("MCP servers or tools the node may call, e.g. atlassian, atlassian:getJiraIssue, atlassian:search*"),
   })
   .strict();
 
@@ -1458,6 +1508,21 @@ export const LangChainVendorSchema = z.enum([
   "bedrock",
 ]);
 
+/**
+ * How a provider runs when the host falls back to a local agent CLI (no API key,
+ * the CLI on PATH). Ignored on the SDK/API path.
+ */
+export const CliFallbackSchema = z
+  .object({
+    /** Refuse nodes with a sandbox profile or `with.thinking` fields the CLI cannot honor, instead of running them without. */
+    strict: z.boolean().optional(),
+    /** Wall-clock limit for one CLI call in ms (default 300000; 0 = none beyond the node's own timeout). */
+    timeoutMs: z.number().int().nonnegative().optional(),
+    /** Override binary name/path. */
+    binary: z.string().optional(),
+  })
+  .strict();
+
 export const LangChainProviderConfigSchema = z.object({
   kind: z.literal("langchain"),
   vendor: LangChainVendorSchema,
@@ -1466,6 +1531,7 @@ export const LangChainProviderConfigSchema = z.object({
   baseUrl: z.string().optional(),
   apiKeyEnv: z.string().optional(),
   region: z.string().optional(),
+  cliFallback: CliFallbackSchema.optional(),
 });
 
 export const ClaudePermissionModeSchema = z.enum([
@@ -1497,6 +1563,7 @@ export const ClaudeProviderConfigSchema = z.object({
   /** Default reasoning control for this provider's nodes; `with.thinking` overrides it. */
   thinking: ClaudeThinkingDefaultsSchema.optional(),
   options: AgentProviderOptionsSchema.optional(),
+  cliFallback: CliFallbackSchema.optional(),
 });
 
 export const CursorRuntimeSchema = z.enum(["local", "cloud"]);
@@ -1511,6 +1578,7 @@ export const CursorProviderConfigSchema = z.object({
   /** Follow-up turns spent repairing output that fails `with.schema` (0–2, default 2). */
   outputRepairs: z.number().int().min(0).max(2).optional(),
   options: AgentProviderOptionsSchema.optional(),
+  cliFallback: CliFallbackSchema.optional(),
 });
 
 export const CliVendorSchema = z.enum(["claude", "cursor", "codex", "grok"]);
@@ -1523,6 +1591,10 @@ export const CliProviderConfigSchema = z.object({
   cwd: z.string().optional(),
   /** Override binary name/path (defaults: claude, cursor-agent, codex, grok). */
   binary: z.string().optional(),
+  /** Refuse nodes with a sandbox profile or `with.thinking` fields the CLI cannot honor, instead of running them without. */
+  strict: z.boolean().optional(),
+  /** Wall-clock limit for one CLI call in ms (default 300000; 0 = none beyond the node's own timeout). */
+  timeoutMs: z.number().int().nonnegative().optional(),
   options: z.record(z.unknown()).optional(),
 });
 
@@ -1891,19 +1963,78 @@ export type OutputField = z.infer<typeof OutputFieldSchema>;
 
 export const SECRET_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
+const SecretNameSchema = z.string().regex(SECRET_NAME_PATTERN, "Invalid secret name: use an environment variable name such as GITHUB_TOKEN");
+
+/**
+ * One declared secret with metadata for hosts. Only names and metadata live in
+ * the graph: the value always comes from the host (keychain, org vault, run
+ * override or environment), never from YAML.
+ */
+export const SecretDeclarationObjectSchema = z
+  .object({
+    name: SecretNameSchema,
+    /** What the value is for, shown where the host asks for it. */
+    description: z.string().optional(),
+    /** Whether the run may start without a value. Default true. */
+    required: z.boolean().optional(),
+    /** Org secret this name maps to by default, when the host offers org secrets. Defaults to the same name. */
+    org: SecretNameSchema.optional(),
+  })
+  .strict();
+
+/** A declared secret: a bare name, or `{ name, description?, required?, org? }`. */
+export const SecretDeclarationSchema = z.union([SecretNameSchema, SecretDeclarationObjectSchema]);
+
 /**
  * Host environment variables the graph may read: `{{ secret.NAME }}` and
  * provider `apiKeyEnv`. Any other name is refused. The host supplies the values.
  */
 export const SecretsSchema = z
-  .array(z.string().regex(SECRET_NAME_PATTERN, "Invalid secret name: use an environment variable name such as GITHUB_TOKEN"))
-  .superRefine((names, ctx) => {
+  .array(SecretDeclarationSchema)
+  .superRefine((entries, ctx) => {
     const seen = new Set<string>();
-    names.forEach((name, index) => {
+    entries.forEach((entry, index) => {
+      const name = typeof entry === "string" ? entry : entry.name;
       if (seen.has(name)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: [index], message: `Secret "${name}" is declared more than once` });
       seen.add(name);
     });
   });
+
+export type SecretDeclarationEntry = z.infer<typeof SecretDeclarationSchema>;
+
+/** A declared secret with defaults applied. */
+export interface SecretDeclaration {
+  name: string;
+  description?: string;
+  required: boolean;
+  /** Org secret name this maps to (the declared name when the graph names none). */
+  org: string;
+}
+
+/** Normalize a graph's `secrets:` list. Entries that are neither a name nor a declaration are skipped. */
+export function secretDeclarations(entries: readonly unknown[] | undefined | null): SecretDeclaration[] {
+  const out: SecretDeclaration[] = [];
+  if (!Array.isArray(entries)) return out;
+  for (const entry of entries) {
+    if (typeof entry === "string") {
+      out.push({ name: entry, required: true, org: entry });
+    } else if (entry && typeof entry === "object" && typeof (entry as { name?: unknown }).name === "string") {
+      const e = entry as { name: string; description?: unknown; required?: unknown; org?: unknown };
+      out.push({
+        name: e.name,
+        ...(typeof e.description === "string" ? { description: e.description } : {}),
+        required: e.required !== false,
+        org: typeof e.org === "string" && e.org ? e.org : e.name,
+      });
+    }
+  }
+  return out;
+}
+
+/** The names in a graph's `secrets:` list, whichever form each entry takes. */
+export function declaredSecretNames(entries: readonly unknown[] | undefined | null): string[] {
+  return secretDeclarations(entries).map((d) => d.name);
+}
 
 // ---------------------------------------------------------------------------
 // Root Graph spec

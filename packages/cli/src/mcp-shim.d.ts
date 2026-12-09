@@ -10,7 +10,8 @@ declare module "@flowgraph/mcp" {
   import type { McpHub } from "@flowgraph/core";
   import type { GraphSpec } from "@flowgraph/spec";
 
-  export type McpServerDefs = NonNullable<GraphSpec["mcpServers"]>;
+  /** Server definitions a hub can start: `{ connector }` entries are resolved by the host first. */
+  export type McpServerDefs = Record<string, Exclude<NonNullable<GraphSpec["mcpServers"]>[string], { connector: string }>>;
 
   export interface CreateMcpHubOptions {
     cwd?: string;

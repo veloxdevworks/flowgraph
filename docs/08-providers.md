@@ -186,15 +186,34 @@ providers:
     # binary: claude        # optional override (defaults: claude, cursor-agent, codex, grok)
     # model: claude-sonnet-4.5
     # cwd: ./workspace
+    # timeoutMs: 900000     # one CLI call; default 300000, 0 = only the node's own timeout
+    # strict: true          # refuse nodes the CLI cannot fully honor (see below)
 ```
 
-**Explicit backend:** `claude`, `cursor`, and `langchain` entries always use their declared SDK/API backend. An installed CLI does not change credential selection or billing. Choose `kind: cli` when local-agent execution is intended.
+**Explicit backend:** `claude`, `cursor`, and `langchain` entries always use their declared SDK/API backend in the flowgraph CLI. An installed CLI does not change credential selection or billing. Choose `kind: cli` when local-agent execution is intended. A host may still fall back to a local CLI for those kinds (Flowgraph Desktop does when no API key is set); such an entry takes the same settings under `cliFallback: { strict, timeoutMs, binary }`.
 
-**v1 limits:** the CLI provider is single-shot (prompt → text). It does not mediate flowgraph tools/MCP through the CLI; the installed CLI runs its own agent loop. For hub-and-spoke tool wiring, use the SDK providers (`claude` / `cursor` / `langchain`) with an API key.
+**What reaches the CLI.** The CLI provider is single-shot (prompt → text) and the installed CLI runs its own agent loop. flowgraph passes what each CLI accepts:
 
-Cursor CLI (`vendor: cursor`) is always invoked with `-p --trust` so headless Desktop/sidecar runs skip the workspace-trust prompt. Claude CLI uses `-p --permission-mode dontAsk` (Claude `-p` already skips its trust dialog). Neither path passes `--force` / `--yolo` / `--always-approve` (those auto-allow shell commands).
+| | Claude Code | Codex | Grok Build | Cursor Agent |
+|---|---|---|---|---|
+| `with.thinking.effort` | `--effort` | `-c model_reasoning_effort` (`max` → `xhigh`) | `--effort` | — |
+| `tools.builtin` | `--allowedTools` (Read, Edit, Write, Bash, Glob, Grep, WebSearch, WebFetch, NotebookEdit, TodoWrite, Task) | — | — | — |
+| `tools.mcp` | `--mcp-config` (a 0600 temp file) + `--strict-mcp-config`, tools allowed as `mcp__<server>__<tool>` | — | — | — |
+| `tools.function/skill/node` | — | — | — | — |
+| `with.images` | — | — | — | — |
+| sandbox profile | — | — | — | — |
 
-CLI providers close stdin after passing the prompt in arguments and enforce a five-minute wall-clock timeout. A stalled child fails with the provider/binary name and timeout. Programmatic hosts may set `createCliProvider({ timeoutMs })` to another positive finite limit. Codex uses `exec --skip-git-repo-check`, so ordinary non-git working folders are supported.
+MCP servers reach Claude Code only when the host's MCP hub can hand over a server's resolved launch config (`McpHub.launchConfig`; the flowgraph CLI and Desktop do, for stdio servers and HTTP servers with header auth). An OAuth server stays with the hub, and its tools are not available to the CLI.
+
+**Best effort, or strict.** By default a CLI provider runs a node whose settings it cannot honor, without them: a node with a sandbox profile runs **unsandboxed**, `with.thinking` fields the CLI has no flag for are dropped, and tools it cannot take are left out. Lint warns on each affected node (`SANDBOX_NOT_ENFORCED`, `PROVIDER_SETTING_IGNORED`, `PROVIDER_TOOLS_UNSUPPORTED`) and the run log repeats it. Set `strict: true` (or `cliFallback.strict` on a fallback) to refuse those nodes instead, as before: a sandbox becomes `SANDBOX_UNSUPPORTED` and a thinking field `PROVIDER_CONFIG_ERROR`, both errors. Images are always an error (`PROVIDER_IMAGE_INPUT_UNSUPPORTED`): the node could not do its job without them.
+
+Cursor CLI (`vendor: cursor`) is always invoked with `-p --trust` so headless Desktop/sidecar runs skip the workspace-trust prompt. Claude CLI uses `-p --permission-mode dontAsk` (Claude `-p` already skips its trust dialog), so a tool runs only if it is in `--allowedTools`. Neither path passes `--force` / `--yolo` / `--always-approve` (those auto-allow shell commands).
+
+CLI providers close stdin after passing the prompt in arguments and enforce a five-minute wall-clock timeout per call unless `timeoutMs` says otherwise. A stalled child fails with the provider/binary name and timeout. Programmatic hosts set `createCliProvider({ timeoutMs, strict, env })`; `env` adds variables to the CLI's environment (for example a token: Cursor Agent reads `CURSOR_API_KEY`, Grok Build `XAI_API_KEY`). Codex uses `exec --skip-git-repo-check`, so ordinary non-git working folders are supported.
+
+### Capabilities and lint
+
+Every adapter declares what it supports in `capabilities`: `path` (`sdk`, `api` or `cli`), `toolCalling`, `mcp`, `builtinTools`, `structuredOutput`, `imageInput`, `thinking` (the `with.thinking` fields it maps), `sandboxProfiles`, and `bestEffort`. `flowgraph validate` and `compileGraph` check each agent node against its provider: a sandbox, thinking field or image the provider cannot honor is an error, or a warning on a best-effort provider; tools it cannot take are a warning. Offline validation knows the built-in kinds without loading their packages (`claude`, `cursor` and `langchain` take images; `kind: cli` takes none).
 
 ## 3. Adapter: Claude (`@flowgraph/provider-claude`)
 
