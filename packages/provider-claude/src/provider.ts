@@ -126,6 +126,13 @@ export interface ClaudeProviderOptions {
    * overridden on its own.
    */
   thinking?: ClaudeThinkingDefaults;
+  /**
+   * Extra environment for the Claude Code child process, on top of the
+   * inherited one, read at every call. Hosts use it to turn on the CLI's own
+   * OTel export (`CLAUDE_CODE_ENABLE_TELEMETRY`, `OTEL_*`). It cannot change
+   * the API key or `TRACEPARENT`, which the adapter sets.
+   */
+  env?: Record<string, string> | (() => Record<string, string> | undefined);
   deps?: ClaudeSdkDeps;
 }
 
@@ -462,10 +469,17 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
       const spans = agentSpans(ctx, { provider: name, model });
       const tracker = new ClaudeSpanTracker(spans);
       const apiKey = resolveApiKey(options);
-      queryOptions["env"] = {
+      const extraEnv = typeof options.env === "function" ? options.env() : options.env;
+      const childEnv: Record<string, string | undefined> = {
         ...(apiKey ? claudeChildEnv(apiKey) : { ...process.env }),
+        ...extraEnv,
         TRACEPARENT: spans.traceparent(),
       };
+      if (apiKey) {
+        childEnv[DEFAULT_API_KEY_ENV] = apiKey;
+        for (const name of OVERRIDING_AUTH_ENV) delete childEnv[name];
+      }
+      queryOptions["env"] = childEnv;
       // `thinking` replaces the deprecated `maxThinkingTokens`, which is never sent.
       const thinking = claudeThinkingConfig(req.thinking, options.thinking);
       if (thinking) {

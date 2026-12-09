@@ -167,4 +167,33 @@ describe("Claude agent spans", () => {
     const root = events.find((e) => e.type === "span.start")!.data;
     expect(env!["TRACEPARENT"]).toMatch(new RegExp(`^00-[0-9a-f]{32}-${root["spanId"] as string}-01$`));
   });
+
+  it("adds the host's extra env for the CLI, read at each call, without touching the key or TRACEPARENT", async () => {
+    let env: Record<string, string> | undefined;
+    let port = 1;
+    const provider = createClaudeProvider({
+      apiKey: "sk-set",
+      env: () => ({ OTEL_EXPORTER_OTLP_ENDPOINT: `http://127.0.0.1:${port}`, ANTHROPIC_API_KEY: "sk-other", TRACEPARENT: "x" }),
+      deps: {
+        query: async function* (req) {
+          env = req.options["env"] as Record<string, string>;
+          yield { type: "result", subtype: "success", result: "ok" };
+        },
+        createSdkMcpServer: () => ({}),
+        tool: () => ({}),
+      },
+    });
+    const ctx = {
+      node: { nodeId: "a", meta: { runId: "r" } } as unknown as ProviderRunContext["node"],
+      emit: () => {},
+      invokeTool: async () => undefined,
+      checkToolCall: async (_n: string, a: unknown) => a,
+      reportToolResult: async (_n: string, _a: unknown, r: unknown) => r,
+    };
+    port = 4318;
+    await provider.run({ prompt: "go", tools: [], permission: "auto" }, ctx);
+    expect(env!["OTEL_EXPORTER_OTLP_ENDPOINT"]).toBe("http://127.0.0.1:4318");
+    expect(env!["ANTHROPIC_API_KEY"]).toBe("sk-set");
+    expect(env!["TRACEPARENT"]).toMatch(/^00-/);
+  });
 });
