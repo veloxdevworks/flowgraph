@@ -222,9 +222,12 @@ flowgraph resume ./graph.yaml --thread release-42 --list --json
 | `--from <checkpoint-id>` | Resume from a historical checkpoint; already-recorded decisions cannot be replaced. Fork before the gate instead. |
 | `--replay-workspace <dir>` | Separate output directory required when historical replay may repeat side effects. |
 | `--workspace <dir>` | Confirm the original execution workspace for a legacy thread that predates workspace recording. A recorded thread refuses a different explicit workspace. |
+| `--require-same-graph` | Refuse (exit `2`, `GRAPH_CHANGED_SINCE_START`) when the graph changed since the thread started, instead of warning. |
 | `--no-mcp-oauth` | CI-safe MCP behavior. |
 
 Requires a durable checkpoint backend (`runtime.checkpoint.backend: sqlite` or Postgres). See [07 §HITL](./07-runtime-and-execution.md#5-human-in-the-loop).
+
+**Graph changes.** `flowgraph run` records a fingerprint of the graph a thread starts on in `<workspace>/.flowgraph/runs/<thread>/graph-source.json`. The fingerprint covers the graph file and the local files it inlines for a remote bundle: subgraph files, `with.agent` definitions and script `with.file` sources (skills and plugin modules are not covered). When `resume` finds a different fingerprint it prints a `GRAPH_CHANGED_SINCE_START` warning and resumes on the current graph, then records the new fingerprint. `--require-same-graph` turns the warning into a refusal. Threads started before this record existed resume without a check. Hosts use the same `fingerprintGraphSource()` from `@flowgraph/core`.
 
 ## 10. `flowgraph mcp` — **shipped**
 
