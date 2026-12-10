@@ -13,7 +13,7 @@ import { discoverAgentUses } from "./discover-agents.js";
 import { loadAgentDef } from "./agents/loader.js";
 import type { AgentDef } from "./agents/schema.js";
 import { walkNodes } from "./discover-skills.js";
-import { loadGraph } from "./loader.js";
+import { loadGraph, validateSpec } from "./loader.js";
 import { subgraphAliases } from "./runtime/graph-files.js";
 import { checkBinOnPath } from "./runtime/which.js";
 import { registry } from "./registry.js";
@@ -23,6 +23,8 @@ export interface PreflightGraphOptions {
   cwd: string;
   skillAliases?: Record<string, string>;
   agentAliases?: Record<string, string>;
+  /** Provider names the host registers beyond the graph's `providers:` (quiets AGENT_PROVIDER_UNKNOWN). */
+  providerNames?: readonly string[];
 }
 
 export interface PreflightGraphResult {
@@ -120,7 +122,8 @@ export async function preflightGraphAgents(
       diagnostics.push(...loadDiags);
       if (agent) defs.set(ref, agent);
     }
-    diagnostics.push(...agentDefaultDiagnostics(graph, defs));
+    diagnostics.push(...agentDefaultDiagnostics(graph, defs, opts.providerNames));
+    diagnostics.push(...mergedViewDiagnostics(graph, defs));
 
     const childAliases = subgraphAliases(graph);
     for (const ref of discoverSubgraphFileUses(graph)) {
@@ -227,7 +230,10 @@ async function checkNodeRequires(
  * required sandbox the node does not set, and a default provider the graph
  * does not declare.
  */
-export function agentDefaultDiagnostics(graph: GraphSpec, defs: Map<string, AgentDef>): Diagnostic[] {
+/** Provider names every host registers without a `providers:` entry. */
+const BUILT_IN_PROVIDERS = new Set(["mock", "langchain", "claude", "cursor"]);
+
+export function agentDefaultDiagnostics(graph: GraphSpec, defs: Map<string, AgentDef>, providerNames: readonly string[] = []): Diagnostic[] {
   const out: Diagnostic[] = [];
   walkNodes(graph, (node, nodePath) => {
     const type = String((node as { type?: unknown }).type ?? "");
@@ -251,10 +257,44 @@ export function agentDefaultDiagnostics(graph: GraphSpec, defs: Map<string, Agen
       }
     }
     const provider = (node as { provider?: unknown }).provider;
-    if (fm.provider !== undefined && provider === undefined && fm.provider !== "mock" && !graph.providers?.[fm.provider]) {
+    if (fm.sandbox !== undefined && !graph.sandboxes?.[fm.sandbox]) {
+      out.push({ severity: "error", code: "AGENT_SANDBOX_UNKNOWN", path: where, file: def.path,
+        message: `agent "${fm.name}" requires sandbox "${fm.sandbox}", which this graph does not define under sandboxes:` });
+    }
+    if (fm.provider !== undefined && provider === undefined && !graph.providers?.[fm.provider] && !BUILT_IN_PROVIDERS.has(fm.provider) && !providerNames.includes(fm.provider)) {
       out.push({ severity: "warning", code: "AGENT_PROVIDER_UNKNOWN", path: where, file: def.path,
         message: `agent "${fm.name}" defaults to provider "${fm.provider}", which this graph does not declare under providers:; set provider on the node or add it` });
     }
   });
   return out;
+}
+
+/** The graph as it runs: each node that uses an AGENT.md gets the agent's defaults it does not set itself. */
+export function applyAgentDefaults(graph: GraphSpec, defs: Map<string, AgentDef>): GraphSpec {
+  const merged = JSON.parse(JSON.stringify(graph)) as GraphSpec;
+  walkNodes(merged, (node) => {
+    const type = String((node as { type?: unknown }).type ?? "");
+    if (type !== "agent" && type !== "intelligent") return;
+    const w = (node as { with?: Record<string, unknown> }).with;
+    const def = typeof w?.["agent"] === "string" ? defs.get(w["agent"] as string) : undefined;
+    if (!w || !def) return;
+    const fm = def.frontMatter;
+    if (w["tools"] === undefined && fm.tools !== undefined) w["tools"] = fm.tools;
+    if (w["schema"] === undefined && fm.schema !== undefined) w["schema"] = fm.schema;
+  });
+  return merged;
+}
+
+/**
+ * Run the offline checks on the graph with agent defaults applied, and report
+ * what they find that the graph alone does not show (for example an MCP
+ * server a default tool needs that the node's sandbox denies).
+ */
+function mergedViewDiagnostics(graph: GraphSpec, defs: Map<string, AgentDef>): Diagnostic[] {
+  if (defs.size === 0) return [];
+  const key = (d: Diagnostic) => `${d.code}\u0000${d.path ?? ""}\u0000${d.message}`;
+  const before = new Set(validateSpec(graph).map(key));
+  return validateSpec(applyAgentDefaults(graph, defs))
+    .filter((d) => !before.has(key(d)))
+    .map((d) => ({ ...d, message: `${d.message} (from the agent's AGENT.md defaults)` }));
 }

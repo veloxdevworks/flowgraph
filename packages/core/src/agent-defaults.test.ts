@@ -86,15 +86,68 @@ describe("AGENT.md defaults (S2)", () => {
     const codes = async (node: Record<string, unknown>, extra = {}) =>
       (await preflightGraphAgents(graph(node, extra), { cwd: dir })).diagnostics.map((d) => [d.code, d.severity]);
     const use = { with: { agent: "./agents/classifier", prompt: "x" } };
-    const providers = { providers: { fast: { kind: "plugin" } } };
+    const providers = { providers: { fast: { kind: "plugin" } }, sandboxes: { readonly: { read: ["."] }, wide: { read: ["/"] } } };
     expect(await codes(use, providers)).toEqual([["AGENT_SANDBOX_REQUIRED", "error"]]);
     expect(await codes({ ...use, sandbox: "wide" }, providers)).toEqual([["AGENT_SANDBOX_REQUIRED", "error"]]);
     expect(await codes({ ...use, sandbox: "readonly" }, providers)).toEqual([]);
   });
 
   it("lint: warns when the agent's default provider is not declared", async () => {
-    const result = await preflightGraphAgents(graph({ sandbox: "readonly", with: { agent: "./agents/classifier", prompt: "x" } }, { providers: { other: { kind: "plugin" } } }), { cwd: dir });
+    const result = await preflightGraphAgents(graph({ sandbox: "readonly", with: { agent: "./agents/classifier", prompt: "x" } }, { providers: { other: { kind: "plugin" } }, sandboxes: { readonly: { read: ["."] } } }), { cwd: dir });
     expect(result.diagnostics).toEqual([expect.objectContaining({ code: "AGENT_PROVIDER_UNKNOWN", severity: "warning", path: "nodes.n" })]);
     expect(result.ok).toBe(true);
+  });
+
+  it("does not carry the agent's model or thinking to another provider", async () => {
+    const other: AgentRequest[] = [];
+    const g = await compileGraph(graph({ provider: "other", with: { agent: "./agents/classifier", prompt: "x", output: { to: "answer" } } }), { providers: [capture("fast", []), capture("other", other)], cwd: dir });
+    expect((await g.run()).status).toBe("completed");
+    expect(other[0]!.model).toBeUndefined();
+    expect(other[0]!.thinking).toBeUndefined();
+    // Schema and tools are not provider-specific, so they still apply.
+    expect(other[0]!.schema).toMatchObject({ required: ["label"] });
+  });
+
+  it("never sends input to the model", async () => {
+    const fast: AgentRequest[] = [];
+    const g = await compileGraph(graph({ with: { agent: "./agents/classifier", prompt: "x", output: { to: "answer" } } }), { providers: [capture("fast", fast)], cwd: dir });
+    await g.run();
+    expect(JSON.stringify(fast[0])).not.toContain("A support ticket's text.");
+  });
+
+  it("repairs output against the agent's schema", async () => {
+    let calls = 0;
+    const fast = createScriptedProvider("fast", () => ({ output: calls++ === 0 ? { nope: true } : { label: "bug" }, stopReason: "done" }), { thinking: ["effort"] });
+    const g = await compileGraph(graph({ with: { agent: "./agents/classifier", prompt: "x", outputRepairs: 1, output: { to: "answer" } } }), { providers: [fast], cwd: dir });
+    const r = await g.run();
+    expect(r.status).toBe("completed");
+    expect(calls).toBe(2);
+    expect(r.state["answer"]).toEqual({ label: "bug" });
+  });
+
+  it("loads an AGENT.md written for other tools, ignoring fields it cannot use", async () => {
+    await fs.mkdir(path.join(dir, "agents", "legacy"), { recursive: true });
+    await fs.writeFile(path.join(dir, "agents", "legacy", "AGENT.md"), "---\nname: legacy\ntools: Read, Grep, Glob\n---\nBe careful.\n");
+    const { agent, diagnostics } = await loadAgentDef(path.join(dir, "agents", "legacy"));
+    expect(agent?.frontMatter.name).toBe("legacy");
+    expect(agent?.frontMatter.tools).toBeUndefined();
+    expect(diagnostics).toEqual([expect.objectContaining({ code: "AGENT_FIELD_IGNORED", severity: "warning", path: "tools" })]);
+  });
+
+  it("lint: checks a default MCP tool against the node's sandbox", async () => {
+    await write("jira-bot", "tools: [{ mcp: jira }]\n");
+    const spec = graph(
+      { sandbox: "tight", with: { agent: "./agents/jira-bot", prompt: "x" } },
+      { mcpServers: { jira: { transport: "stdio", command: "jira" } }, sandboxes: { tight: { mcp: [] } } },
+    );
+    const { diagnostics } = await preflightGraphAgents(spec, { cwd: dir });
+    expect(diagnostics.some((d) => d.code.startsWith("SANDBOX_MCP") && d.message.includes("AGENT.md defaults"))).toBe(true);
+  });
+
+  it("lint: a typo in the agent's sandbox name is named, and built-in providers are known", async () => {
+    await write("sandboxed", "provider: cursor\nsandbox: readonyl\n");
+    const { diagnostics } = await preflightGraphAgents(graph({ sandbox: "readonyl", with: { agent: "./agents/sandboxed", prompt: "x" } }, { providers: { other: { kind: "plugin" } } }), { cwd: dir });
+    expect(diagnostics.map((d) => d.code)).toContain("AGENT_SANDBOX_UNKNOWN");
+    expect(diagnostics.map((d) => d.code)).not.toContain("AGENT_PROVIDER_UNKNOWN");
   });
 });

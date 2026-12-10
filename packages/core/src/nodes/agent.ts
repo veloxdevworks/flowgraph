@@ -81,10 +81,13 @@ export const agentNode = defineNode<Config>({
         // AGENT.md defaults; anything the node sets wins (lists and objects are replaced, not merged).
         const defaults = agentDef?.frontMatter;
         const schema = config.schema ?? defaults?.schema;
-        const thinking = config.thinking ?? defaults?.thinking;
-        const model = nodeModel ?? defaults?.model;
         const providerName =
           nodeProvider ?? defaults?.provider ?? ctx.config.defaults?.provider ?? defaultProviderName(ctx);
+        // `model` and `thinking` belong to a provider: use the agent's only when the node
+        // runs on the agent's own provider (or neither names one), never on another.
+        const agentProviderInUse = defaults?.provider !== undefined ? providerName === defaults.provider : nodeProvider === undefined;
+        const thinking = config.thinking ?? (agentProviderInUse ? defaults?.thinking : undefined);
+        const model = nodeModel ?? (agentProviderInUse ? defaults?.model : undefined);
         if (!providerName) {
           throw new Error(
             `agent node "${String(nodeSpec["id"])}": no provider specified and none registered. ` +
