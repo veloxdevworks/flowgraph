@@ -69,6 +69,12 @@ export interface OtelSinkOptions {
   meter?: Meter;
   /** Disable metric recording (spans only). */
   metricsEnabled?: boolean;
+  /**
+   * Export agent span content (tool args and results, thinking text) as `flowgraph.content.*`
+   * attributes, 1 KB each. Off by default: it can hold prompts, file contents and tool output,
+   * and a collector is often shared more widely than the run's own event log.
+   */
+  agentContent?: boolean;
 }
 
 interface NodeSpanState {
@@ -305,7 +311,7 @@ export function otelSink(opts: OtelSinkOptions = {}): EventSink {
             if (u.cacheWriteTokens !== undefined) span.setAttribute("gen_ai.usage.cache_creation_input_tokens", u.cacheWriteTokens);
             if (u.costUSD !== undefined) span.setAttribute("flowgraph.cost_usd", u.costUSD);
           }
-          if (d.content) {
+          if (d.content && opts.agentContent === true) {
             for (const [k, v] of Object.entries(d.content)) {
               if (v === undefined || k === "truncated") continue;
               span.setAttribute(`flowgraph.content.${k}`, (typeof v === "string" ? v : JSON.stringify(v)).slice(0, 1024));

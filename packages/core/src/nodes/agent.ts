@@ -251,12 +251,7 @@ export const agentNode = defineNode<Config>({
               if (!provider.capabilities.callAccounting) reportedUsage = sumUsage(reportedUsage, data as TokenUsage);
               return; // The accounting layer owns usage events; result.usage is a fallback.
             }
-            if (type === "span.end" && buildCtx.agentSpanContent === false && data && typeof data === "object" && "content" in data) {
-              // runtime.telemetry.agentContent: false keeps the span, not what it carried.
-              const { content: _dropped, ...rest } = data as Record<string, unknown>;
-              void _dropped;
-              data = rest;
-            }
+            if (buildCtx.agentSpanContent === false) data = withoutAgentContent(type, data);
             ctx.emit(`agent.${type}` as import("../events.js").EventType, data);
           },
           replay: {
@@ -680,4 +675,42 @@ function maxUsage(a?: TokenUsage, b?: TokenUsage): TokenUsage | undefined {
   const out = { ...a };
   for (const key of ["inputTokens", "outputTokens", "totalTokens", "costUSD"] as const) if (b?.[key] !== undefined) out[key] = Math.max(out[key] ?? 0, b[key]!);
   return out;
+}
+
+/**
+ * `runtime.telemetry.agentContent: false`: keep the shape of what the agent did, not what it
+ * carried. Span content, tool args and results, and provider step payloads (raw messages,
+ * thinking text) are dropped; names, ids, status, durations and counts stay. The answer
+ * (`agent.token`, the node's output) is the node's result and is kept.
+ */
+export function withoutAgentContent(type: string, data: unknown): unknown {
+  if (!data || typeof data !== "object" || Array.isArray(data)) return data;
+  const d = data as Record<string, unknown>;
+  switch (type) {
+    case "span.end": {
+      if (!("content" in d)) return data;
+      const { content: _c, ...rest } = d;
+      void _c;
+      return rest;
+    }
+    case "tool.call": {
+      const { args: _a, ...rest } = d;
+      void _a;
+      return rest;
+    }
+    case "tool.result": {
+      const { result: _r, ...rest } = d;
+      void _r;
+      return rest;
+    }
+    case "step": {
+      const kept: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(d)) {
+        if (k === "type" || k === "status" || typeof v === "number" || typeof v === "boolean") kept[k] = v;
+      }
+      return kept;
+    }
+    default:
+      return data;
+  }
 }

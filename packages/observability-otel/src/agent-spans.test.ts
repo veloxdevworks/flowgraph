@@ -1,10 +1,11 @@
-import { describe, it, expect } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import { BasicTracerProvider, InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { agentSpans, compileGraph, defineProvider, type FlowgraphEvent, type GraphSpec } from "@flowgraph/core";
 import { otelSink } from "./index.js";
 
-const spec = (runtime: Record<string, unknown> = {}): GraphSpec =>
+const spec = (runtime: Record<string, unknown> = {}, extra: Record<string, unknown> = {}): GraphSpec =>
   ({
+    ...extra,
     metadata: { name: "agent-spans" },
     state: { channels: { answer: { type: "object" } } },
     nodes: [{ id: "agent", type: "agent", provider: "spanner", with: { prompt: "go", output: { to: "answer" } } }],
@@ -25,13 +26,40 @@ function spanner(seen: { traceparent?: string }) {
       seen.traceparent = spans.traceparent();
       const turn = spans.start("turn", "turn 1");
       const tool = spans.start("tool", "tool Bash", turn, { attrs: { "gen_ai.tool.name": "Bash" } });
-      spans.end(tool, { content: { args: { command: "ls" }, result: "a\nb" } });
+      // A tool output that echoes a secret the run resolved.
+      const secret = process.env["FG_SPAN_SECRET"] ? await ctx.node.secrets.get("FG_SPAN_SECRET") : undefined;
+      const result = `a\nb${secret ? ` ${secret}` : ""}`;
+      ctx.emit("step", { type: "assistant", message: { content: [{ type: "thinking", thinking: "hmm" }] }, durationMs: 3 });
+      ctx.emit("tool.call", { tool: "Bash", args: { command: "ls" }, callId: "t1" });
+      ctx.emit("tool.result", { tool: "Bash", result, callId: "t1", isError: false });
+      spans.end(tool, { content: { args: { command: "ls" }, result } });
       spans.point("thinking", "thinking", turn, { content: { text: "hmm" } });
       spans.end(turn, { usage: { inputTokens: 10, outputTokens: 5 } });
       spans.finish({ usage: { inputTokens: 10, outputTokens: 5, costUSD: 0.01 } });
       return { output: { text: "ok" }, stopReason: "done" };
     },
   });
+}
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+async function exported(graph: GraphSpec, agentContent?: boolean) {
+  const exporter = new InMemorySpanExporter();
+  const tracerProvider = new BasicTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] });
+  const events: FlowgraphEvent[] = [];
+  const compiled = await compileGraph(graph, {
+    providers: [spanner({})],
+    sinks: [
+      otelSink({ tracer: tracerProvider.getTracer("test"), metricsEnabled: false, ...(agentContent !== undefined ? { agentContent } : {}) }),
+      (e) => { events.push(e); },
+    ],
+  });
+  expect((await compiled.run({})).status).toBe("completed");
+  const spans = exporter.getFinishedSpans();
+  await tracerProvider.shutdown();
+  return { spans, events };
 }
 
 describe("agent spans", () => {
@@ -41,7 +69,7 @@ describe("agent spans", () => {
     const seen: { traceparent?: string } = {};
     const compiled = await compileGraph(spec(), {
       providers: [spanner(seen)],
-      sinks: [otelSink({ tracer: tracerProvider.getTracer("test"), metricsEnabled: false })],
+      sinks: [otelSink({ tracer: tracerProvider.getTracer("test"), metricsEnabled: false, agentContent: true })],
     });
     expect((await compiled.run({})).status).toBe("completed");
 
@@ -88,5 +116,37 @@ describe("agent spans", () => {
     expect(ends).toHaveLength(4);
     expect(ends.some((d) => "content" in d)).toBe(false);
     expect(ends.find((d) => d["kind"] === "turn")!["usage"]).toEqual({ inputTokens: 10, outputTokens: 5 });
+  });
+
+  it("agentContent: false also drops tool args, tool results and step payloads", async () => {
+    const { events } = await exported(spec({ telemetry: { agentContent: false } }));
+    const call = events.find((e) => e.type === "agent.tool.call")!.data as Record<string, unknown>;
+    const result = events.find((e) => e.type === "agent.tool.result")!.data as Record<string, unknown>;
+    const step = events.find((e) => e.type === "agent.step" && (e.data as { type?: string }).type === "assistant")!.data as Record<string, unknown>;
+    expect(call).toEqual({ tool: "Bash", callId: "t1" });
+    expect(result).toEqual({ tool: "Bash", callId: "t1", isError: false });
+    expect(step).toEqual({ type: "assistant", durationMs: 3 });
+    expect(JSON.stringify(events)).not.toContain("hmm");
+    expect(JSON.stringify(events)).not.toContain('"command"');
+  });
+
+  it("are exported to OTel without content unless the sink opts in", async () => {
+    const { spans } = await exported(spec());
+    const tool = spans.find((s) => s.name === "tool Bash")!;
+    expect(tool.attributes["gen_ai.tool.name"]).toBe("Bash");
+    expect(Object.keys(tool.attributes).some((k) => k.startsWith("flowgraph.content."))).toBe(false);
+  });
+
+  it("redact resolved secrets from span content, in the event log and the OTel export", async () => {
+    const secret = "fg-span-secret-90210";
+    vi.stubEnv("FG_SPAN_SECRET", secret);
+    const { spans, events } = await exported(spec({}, { secrets: ["FG_SPAN_SECRET"] }), true);
+    const end = events.find((e) => e.type === "agent.span.end" && (e.data as { kind?: string }).kind === "tool")!;
+    const content = (end.data as { content: { result: string } }).content;
+    expect(content.result.startsWith("a\nb")).toBe(true);
+    expect(JSON.stringify(events)).not.toContain(secret);
+    const tool = spans.find((s) => s.name === "tool Bash")!;
+    expect(String(tool.attributes["flowgraph.content.result"])).not.toContain(secret);
+    expect(String(tool.attributes["flowgraph.content.result"]).startsWith("a\nb")).toBe(true);
   });
 });
