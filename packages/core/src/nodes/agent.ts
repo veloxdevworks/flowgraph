@@ -243,7 +243,7 @@ export const agentNode = defineNode<Config>({
 
         let reportedUsage: TokenUsage | undefined;
         const providerCtx: ProviderRunContext = {
-          ...(ctx.accounting && provider.capabilities.callAccounting ? { meterCall: <T>(invoke: () => Promise<T>, options: import("../usage/ledger.js").MeteredCallOptions<T>) => ctx.accounting!.call(ctx, invoke, options) } : {}),
+          ...(ctx.accounting && provider.capabilities.callAccounting ? { meterCall: <T>(invoke: () => Promise<T>, options: import("../usage/ledger.js").MeteredCallOptions<T>) => ctx.accounting!.call(ctx, invoke, { priced: { provider: providerName, model: req.model, modelSource: req.modelSource }, ...options }) } : {}),
           node: ctx,
           signal: ctx.signal,
           emit: (type, data) => {
@@ -373,7 +373,7 @@ export const agentNode = defineNode<Config>({
             reportedUsage = undefined;
             const out = ctx.accounting && !provider.capabilities.callAccounting
               ? await ctx.accounting.call(ctx, () => provider.run(request, runCtx), {
-                  kind: "provider", usage: r => maxUsage(r.usage, reportedUsage), errorUsage: () => reportedUsage, errorOutcomeUnknown: err => !isGraphInterrupt(err),
+                  kind: "provider", priced: { provider: providerName, model: request.model, modelSource: request.modelSource }, usage: r => maxUsage(r.usage, reportedUsage), errorUsage: () => reportedUsage, errorOutcomeUnknown: err => !isGraphInterrupt(err),
                 })
               : await provider.run(request, runCtx);
             if (ctx.accounting) ctx.accounting.enforce(ctx);

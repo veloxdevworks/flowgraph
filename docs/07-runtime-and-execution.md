@@ -631,8 +631,37 @@ that call's response; configure provider/context limits too. Opaque SDK/legacy
 providers have one admission boundary per provider operation, which may contain
 multiple internal model calls. `warn` deliberately permits continued work and
 concurrency. Exceeded-budget messages preserve small cost differences instead of
-rounding to four decimal places. LangChain has no USD price table; validation
-warns that `maxUSD` cannot cap its unpriced calls.
+rounding to four decimal places.
+
+#### Prices for providers that report tokens only
+
+LangChain vendors and Cursor report tokens but no USD price. List your rates
+under `runtime.budget.prices` so `maxUSD` can cap those calls:
+
+```yaml
+runtime:
+  budget:
+    maxUSD: 2
+    onExceed: fail
+    prices:
+      grok-4-fast:        { inputPerMTok: 0.2, outputPerMTok: 0.5 }  # a model id
+      cursor:             { inputPerMTok: 3,   outputPerMTok: 15 }   # a providers: name
+```
+
+Rates are USD per million tokens. A call is priced by its model (the node's
+`model`, else the provider's `model`, else `config.defaults.model`), then by its
+provider's name. A price the provider reports always wins, and a call that reports
+only a total, not input and output tokens, stays unpriced. Flowgraph ships no
+vendor price list, because vendor prices change without notice and a stale
+built-in number would make a cap look safer than it is. Copy current rates from
+the vendor's pricing page. Validation warns with `BUDGET_USD_UNPRICED` for a
+LangChain or Cursor node under `maxUSD` whose model and provider have no price,
+and names the key to add. Context-summary calls are not priced from the table.
+
+The `mock` and dry-run providers report a known cost of zero, so a `maxUSD`
+budget on a test or dry run neither warns about unpriced calls nor counts them.
+With `onExceed: fail`, the call that crosses `maxUSD` finishes (its output and cost
+are kept) and the next paid call stops the run with `BUDGET_EXCEEDED`.
 
 ### Inspectable diagnostics and public messages
 

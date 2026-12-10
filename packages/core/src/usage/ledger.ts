@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { NodeRunContext } from "../context.js";
 import type { TokenUsage } from "../providers/types.js";
 import { acquireThreadRun } from "../checkpoint/execution-claim.js";
+import { effectiveModel } from "../providers/model-choice.js";
 
 export interface RunUsage {
   inputTokens: number;
@@ -20,7 +21,13 @@ export interface BudgetLimits {
   maxUSD?: number | undefined;
   maxTokens?: number | undefined;
   onExceed?: "warn" | "fail" | "interrupt" | undefined;
+  /** USD per million tokens, keyed by model id or by a `providers:` name (fallback for its unlisted models). */
+  prices?: Record<string, ModelPrice> | undefined;
 }
+export interface ModelPrice { inputPerMTok: number; outputPerMTok: number }
+/** Which provider and model a metered call used, so a price table can cost it. */
+export interface PricedCall { provider?: string | undefined; model?: string | undefined; modelSource?: "node" | "default" | undefined }
+export interface LedgerPricing { providerModels?: Record<string, string | undefined> }
 export interface UsageReceipt {
   reference?: string;
   nodeId: string;
@@ -54,6 +61,8 @@ export interface MeteredCallOptions<T> {
   reference?: string;
   kind?: "model" | "provider" | "summary" | "media";
   estimateUSD?: number | undefined;
+  /** Lets `runtime.budget.prices` cost a call whose provider reports tokens but no USD. */
+  priced?: PricedCall | undefined;
   usage(result: T): TokenUsage | undefined;
   errorUsage?(error: unknown): TokenUsage | undefined;
   errorOutcomeUnknown?(error: unknown): boolean;
@@ -119,9 +128,10 @@ export class UsageLedger {
     private readonly save: (record: UsageRecord) => void | Promise<void>,
     private readonly compare: ((revision: number, record: UsageRecord) => boolean | Promise<boolean>) | undefined,
     private readonly budget?: BudgetLimits,
+    private readonly pricing?: LedgerPricing,
   ) { this.inheritedPending = new Set(Object.keys(record.pending)); }
 
-  static async open(saver: object, threadId: string, budget?: BudgetLimits): Promise<UsageLedger> {
+  static async open(saver: object, threadId: string, budget?: BudgetLimits, pricing?: LedgerPricing): Promise<UsageLedger> {
     const store = saver as Partial<UsageCheckpointStore>;
     let read: () => UsageRecord | undefined | Promise<UsageRecord | undefined>;
     let save: (r: UsageRecord) => void | Promise<void>;
@@ -140,7 +150,7 @@ export class UsageLedger {
         threads.set(threadId, copy(record)); return true;
       };
     }
-    return new UsageLedger(saver, threadId, recordState(await read()), read, save, compare, budget);
+    return new UsageLedger(saver, threadId, recordState(await read()), read, save, compare, budget, pricing);
   }
 
   snapshot(): RunUsage { return { ...this.record.totals, pendingCalls: Object.keys(this.record.pending).length }; }
@@ -223,10 +233,23 @@ export class UsageLedger {
       if (parallel) { unlock?.(); unlock = undefined; }
       let result: T;
       try { result = await invoke(); }
-      catch (err) { await this.complete(ctx, id, kind, options.errorUsage?.(err), options.errorOutcomeUnknown?.(err)); throw err; }
-      await this.complete(ctx, id, kind, options.usage(result));
+      catch (err) { await this.complete(ctx, id, kind, this.price(options.errorUsage?.(err), options.priced), options.errorOutcomeUnknown?.(err)); throw err; }
+      await this.complete(ctx, id, kind, this.price(options.usage(result), options.priced));
       return result;
     } finally { unlock?.(); }
+  }
+
+  /**
+   * Fill in `costUSD` from `runtime.budget.prices` when the provider reported
+   * input and output tokens but no price. A reported price always wins.
+   */
+  private price(usage: TokenUsage | undefined, call: PricedCall | undefined): TokenUsage | undefined {
+    const prices = this.budget?.prices;
+    if (!usage || usage.costUSD !== undefined || !prices || !call) return usage;
+    const model = effectiveModel(call, call.provider ? this.pricing?.providerModels?.[call.provider] : undefined);
+    const rate = (model !== undefined ? prices[model] : undefined) ?? (call.provider !== undefined ? prices[call.provider] : undefined);
+    if (!rate || usage.inputTokens === undefined || usage.outputTokens === undefined) return usage;
+    return { ...usage, costUSD: addUSD(usage.inputTokens * rate.inputPerMTok / 1e6, usage.outputTokens * rate.outputPerMTok / 1e6) };
   }
 
   /** Drain receipt writes/settlements without waiting on an in-flight vendor request. */
@@ -256,7 +279,7 @@ export class UsageLedger {
       if (unknown || kind !== "media" && usage.totalTokens === undefined) this.record.unresolved[id] = { ...receipt, usage, unknown };
     });
     if (reconciled) return;
-    if (usage.costUSD === undefined && this.budget?.maxUSD !== undefined) ctx.logger.warn("A paid call has no USD price; maxUSD limits known costs only. Use maxTokens or a priced provider.");
+    if (usage.costUSD === undefined && this.budget?.maxUSD !== undefined) ctx.logger.warn("A paid call has no USD price; maxUSD limits known costs only. Add the model to runtime.budget.prices, or use maxTokens.");
     if (kind !== "media") ctx.emit("agent.usage", { ...usage, callId: id, purpose: kind, ...(unknown ? { outcome: "unknown" } : {}), ...(usage.costUSD === undefined ? { unpriced: true } : {}) });
   }
 

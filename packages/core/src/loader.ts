@@ -228,10 +228,16 @@ export function validateSpec(spec: GraphSpec, opts: ValidateSpecOptions = {}): D
   if (spec.runtime?.budget?.maxUSD !== undefined) walkNodes(spec, node => {
     const provider = typeof node.provider === "string" ? node.provider : spec.config?.defaults?.provider;
     const modelNode = String(node.type) === "agent" || (node.type === "router" && (node.with as { mode?: string } | undefined)?.mode === "model");
-    if (modelNode && (!provider || provider === "langchain" || spec.providers?.[provider]?.kind === "langchain")) {
-      diagnostics.push({ severity: "warning", code: "BUDGET_USD_UNPRICED", path: `nodes.${node.id}`,
-        message: "LangChain reports tokens without model pricing; maxUSD cannot cap those calls. Use maxTokens or a provider that reports costUSD." });
-    }
+    const kind = provider ? spec.providers?.[provider]?.kind : undefined;
+    const tokensOnly = !provider || provider === "langchain" || kind === "langchain" || kind === "cursor";
+    if (!modelNode || !tokensOnly) return;
+    const prices = spec.runtime?.budget?.prices ?? {};
+    const nodeModel = typeof node.model === "string" ? node.model : undefined;
+    const providerModel = provider ? (spec.providers?.[provider] as { model?: string } | undefined)?.model : undefined;
+    const model = nodeModel ?? providerModel ?? (provider === spec.config?.defaults?.provider ? spec.config?.defaults?.model : undefined);
+    if ((model !== undefined && prices[model]) || (provider !== undefined && prices[provider])) return;
+    diagnostics.push({ severity: "warning", code: "BUDGET_USD_UNPRICED", path: `nodes.${node.id}`,
+      message: `${kind === "cursor" ? "Cursor" : "LangChain"} reports tokens without a USD price; maxUSD cannot cap these calls. Add ${model ? `"${model}"` : `"${provider ?? "<provider>"}"`} to runtime.budget.prices, or use maxTokens.` });
   });
   diagnostics.push(...graphLintDiagnostics(spec, reg));
   diagnostics.push(...reg.runValidators(spec));

@@ -55,6 +55,8 @@ export const mockProvider: ProviderAdapter = defineProvider({
     const usage = {
       inputTokens: estimateTokens(req.prompt + (req.system ?? "")),
       outputTokens: estimateTokens(JSON.stringify(output)),
+      // Nothing is billed; a known zero keeps maxUSD from treating the call as unpriced.
+      costUSD: 0,
     };
     ctx.emit("usage", usage);
 
