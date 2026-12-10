@@ -241,14 +241,20 @@ export class UsageLedger {
 
   /**
    * Fill in `costUSD` from `runtime.budget.prices` when the provider reported
-   * input and output tokens but no price. A reported price always wins.
+   * tokens but no price. A reported price always wins. A call that reports
+   * only `totalTokens` is charged at the higher of the two rates.
    */
   private price(usage: TokenUsage | undefined, call: PricedCall | undefined): TokenUsage | undefined {
     const prices = this.budget?.prices;
     if (!usage || usage.costUSD !== undefined || !prices || !call) return usage;
     const model = effectiveModel(call, call.provider ? this.pricing?.providerModels?.[call.provider] : undefined);
     const rate = (model !== undefined ? prices[model] : undefined) ?? (call.provider !== undefined ? prices[call.provider] : undefined);
-    if (!rate || usage.inputTokens === undefined || usage.outputTokens === undefined) return usage;
+    if (!rate) return usage;
+    if (usage.inputTokens === undefined || usage.outputTokens === undefined) {
+      // Only a total: charge it all at the higher rate, so the cap errs towards stopping early.
+      if (usage.totalTokens === undefined) return usage;
+      return { ...usage, costUSD: usage.totalTokens * Math.max(rate.inputPerMTok, rate.outputPerMTok) / 1e6 };
+    }
     return { ...usage, costUSD: addUSD(usage.inputTokens * rate.inputPerMTok / 1e6, usage.outputTokens * rate.outputPerMTok / 1e6) };
   }
 

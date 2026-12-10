@@ -650,13 +650,21 @@ runtime:
 
 Rates are USD per million tokens. A call is priced by its model (the node's
 `model`, else the provider's `model`, else `config.defaults.model`), then by its
-provider's name. A price the provider reports always wins, and a call that reports
-only a total, not input and output tokens, stays unpriced. Flowgraph ships no
+provider's name. A price the provider reports always wins. A call that reports
+only a total, not input and output tokens, is charged at the higher of the two
+rates, so the cap errs towards stopping early. Flowgraph ships no
 vendor price list, because vendor prices change without notice and a stale
 built-in number would make a cap look safer than it is. Copy current rates from
 the vendor's pricing page. Validation warns with `BUDGET_USD_UNPRICED` for a
 LangChain or Cursor node under `maxUSD` whose model and provider have no price,
-and names the key to add. Context-summary calls are not priced from the table.
+including a node that names the built-in `cursor` provider with no `providers:`
+entry, and names the key to add. Context-summary calls are not priced from the table.
+
+A table price is only as accurate as the token counts behind it. The Cursor
+adapter currently estimates tokens from text length (about four characters per
+token) and cannot see thinking or tool traffic, so Cursor costs, and a `maxUSD`
+cap on Cursor calls, are estimates that can run low. Leave headroom, or add
+`maxTokens`, until Cursor reports real usage.
 
 The `mock` and dry-run providers report a known cost of zero, so a `maxUSD`
 budget on a test or dry run neither warns about unpriced calls nor counts them.

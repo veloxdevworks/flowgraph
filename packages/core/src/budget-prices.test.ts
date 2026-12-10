@@ -60,6 +60,24 @@ describe("runtime.budget.prices", () => {
     expect((await (await compileGraph(s, { providers: [provider] })).run()).usage).toMatchObject({ costUSD: 0.5 });
   });
 
+  it("prices a Cursor-style provider, which reports through the agent's own accounting call", async () => {
+    // Host-registered under the built-in name, as the headless CLI registers Cursor; tokens only, no price.
+    const provider = createScriptedProvider("cursor", () => ({ output: "done", usage: { inputTokens: 1000, outputTokens: 500, totalTokens: 1500 }, stopReason: "done" }));
+    const s = spec([agent("a", { provider: "cursor" }), agent("b", { provider: "cursor" })], { budget: { maxUSD: 0.01, onExceed: "fail", prices: { cursor: { inputPerMTok: 3, outputPerMTok: 15 } } } });
+    const g = await compileGraph(s, { providers: [provider] });
+    const seen = events(g);
+    const result = await g.run();
+    expect(result.status).toBe("error");
+    expect(result.usage).toMatchObject({ costUSD: 0.0105, unpricedCalls: 0, calls: 1 });
+    expect(unpricedWarning(seen)).toBe(false);
+  });
+
+  it("charges a total-only report at the higher rate rather than leaving it unpriced", async () => {
+    const provider = createScriptedProvider("priced", () => ({ output: "done", usage: { totalTokens: 1000 }, stopReason: "done" }));
+    const s = spec([agent("a")], { budget: { maxUSD: 100, prices: { priced: { inputPerMTok: 3, outputPerMTok: 15 } } } });
+    expect((await (await compileGraph(s, { providers: [provider] })).run()).usage).toMatchObject({ costUSD: 0.015, unpricedCalls: 0 });
+  });
+
   it("leaves an unlisted model unpriced and says how to fix it", async () => {
     const s = spec([agent("a")], { budget: { maxUSD: 100, prices: { other: { inputPerMTok: 3, outputPerMTok: 15 } } } });
     const g = await compileGraph(s, { providers: [createLangChainProvider(tokensOnly(), { name: "priced" })] });
@@ -103,5 +121,15 @@ describe("BUDGET_USD_UNPRICED lint", () => {
     expect(found.map(d => d.path)).toEqual(["nodes.a", "nodes.b"]);
     expect(found[0]!.message).toContain('"grok-small"');
     expect(found[1]!.message).toContain("Cursor");
+  });
+  it("treats the built-in cursor name with no providers: entry as tokens-only", () => {
+    const found = unpriced(spec([agent("a", { provider: "cursor" })], { budget: { maxUSD: 1 } }));
+    expect(found).toHaveLength(1);
+    expect(found[0]!.message).toContain("Cursor");
+    expect(unpriced(spec([agent("a", { provider: "cursor" })], { budget: { maxUSD: 1, prices: { cursor: { inputPerMTok: 1, outputPerMTok: 1 } } } }))).toEqual([]);
+  });
+  it("points at the agent inside a map by its place in the graph", () => {
+    const fan = { id: "fan", type: "map", with: { over: "{{ state.items }}", node: { id: "worker", type: "agent", provider: "cur", with: { prompt: "go" } } } };
+    expect(unpriced(spec([fan], { budget: { maxUSD: 1 } }, { providers })).map(d => d.path)).toEqual(["nodes.fan.map.worker"]);
   });
 });
