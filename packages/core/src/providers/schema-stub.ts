@@ -196,7 +196,11 @@ function stubArray(schema: Schema, root: Schema, ctx: StubCtx, depth: number, pa
     return [...fromTools, ...Array.from({ length: min - fromTools.length }, (_, i) =>
       ctx.distinct ? `stub:${childPath(path, fromTools.length + i)}` : `${ctx.text} ${fromTools.length + i + 1}`)];
   }
-  let count = Math.max(min, 1);
+  // A list of plain strings in a dry run is usually references (ids, `after`,
+  // `dependsOn`); invented entries would point at nothing. Emit only what the
+  // schema requires.
+  const plainStrings = ctx.distinct && items["type"] === "string" && items["enum"] === undefined && items["const"] === undefined;
+  let count = plainStrings ? min : Math.max(min, 1);
   if (max !== undefined) count = Math.min(count, max);
   return Array.from({ length: count }, (_, i) => stub(items, root, ctx, depth + 1, i, childPath(path, i)));
 }
