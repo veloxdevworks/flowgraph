@@ -91,6 +91,7 @@ import { createPluginProvider, providerConfigDiagnostics, type ProviderAdapter, 
 import { hostSupportDiagnostics } from "./runtime/host-support.js";
 import { GRAPH_PROVIDERS, type GraphProviders } from "./providers/registry.js";
 import { dryRunFrom, type DryRun, type DryRunOptions } from "./providers/dry-run.js";
+import { dryRunMcpHub } from "./mcp/dry-run-hub.js";
 import { isSameProvider } from "./providers/identity.js";
 import { ReplayStore, RUN_SCOPE_KEY, replayNodeKey, replayStoreFromInterrupts, runScopeOf, runSignalOf, type RunScope } from "./providers/replay-cache.js";
 import { collectMapResults, mapItemDeps, mapSyntheticIds, planMapDependencies, readyMapItems, runMapItem, type MapPlan, type MapTask } from "./nodes/map.js";
@@ -1846,7 +1847,8 @@ async function assembleCompiledLangGraph(
   const pluginCompileError = compileRegistry.runCompileValidators(spec).find((d) => d.severity === "error");
   if (pluginCompileError) throw new Error(`${pluginCompileError.path ?? "graph"}: ${pluginCompileError.message}`);
   // A policy that refuses MCP also withholds the host's hub, so nothing in the run can reach it.
-  const mcpHub = opts.nodePolicy?.blockMcp ? undefined : opts.mcp;
+  // A dry run never reaches MCP either: its hub lists the tool names the graph gives and calls nothing.
+  const mcpHub = opts.nodePolicy?.blockMcp ? undefined : dryRun ? dryRunMcpHub(spec) : opts.mcp;
   const toolWiring: ToolWiring = { mcp: mcpHub };
   const compiledNodes = new Map<string, ReturnType<NodeFactory["build"]>>();
   const sharedHistory = sharedHistoryChannels(spec.nodes as unknown as Array<Record<string, unknown>>);

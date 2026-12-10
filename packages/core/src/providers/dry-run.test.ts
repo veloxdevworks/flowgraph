@@ -191,3 +191,124 @@ describe("compileGraph({ dryRun })", () => {
     expect(JSON.stringify(seen)).toContain("From fixture");
   });
 });
+
+describe("dry run fixtures and stubs (D4)", () => {
+  it("gives every stub string its own value from its path", () => {
+    const out = stubFromSchema(planSchema, { text: "plan", distinctStrings: true }) as { title: string; steps: Array<{ id: string; owner: { name: string; email: string } }> };
+    expect(out.title).toBe("stub:title");
+    expect(out.steps.map((s) => s.id)).toEqual(["stub:steps[0].id", "stub:steps[1].id"]);
+    expect(out.steps[0]!.owner.email).toBe("stub@example.com");
+    expect(contractErrors(out, planSchema)).toBeUndefined();
+    // Without the option the mock keeps repeating its text.
+    expect((stubFromSchema(planSchema, { text: "plan" }) as { title: string }).title).toBe("plan");
+  });
+
+  it("does not report a cycle when a planner's stub items reference ids", async () => {
+    const waveSchema = {
+      type: "object",
+      required: ["items"],
+      properties: {
+        items: {
+          type: "array",
+          minItems: 2,
+          items: { type: "object", required: ["id", "after"], properties: { id: { type: "string" }, after: { type: "array", items: { type: "string" } } } },
+        },
+      },
+    };
+    const out = stubFromSchema(waveSchema, { distinctStrings: true }) as { items: Array<{ id: string; after: string[] }> };
+    for (const item of out.items) expect(item.after).not.toContain(item.id);
+  });
+
+  it("deep-merges a partial fixture output over the schema stub", async () => {
+    const compiled = await compileGraph(graph(), {
+      dryRun: {
+        fixture: {
+          nodes: { plan: { output: { title: "Only the title", meta: { risk: 2 } } } },
+          gates: { approve: { answer: { approved: true } } },
+        },
+      },
+    });
+    const r = await compiled.run({ threadId: "dry-merge", onInterrupt: "fail" });
+    expect(r.status).toBe("completed");
+    const plan = r.state["planOut"] as { title: string; steps: unknown[]; meta: { tags: unknown[]; risk: number } };
+    expect(plan.title).toBe("Only the title");
+    expect(plan.steps).toHaveLength(2);
+    expect(plan.meta).toEqual({ tags: ["stub:meta.tags[0]"], risk: 2 });
+    expect(contractErrors(plan, planSchema)).toBeUndefined();
+  });
+
+  it("keys map items by with.id, ahead of their index", async () => {
+    const spec = {
+      apiVersion: "flowgraph/v1",
+      kind: "Graph",
+      metadata: { name: "waves" },
+      state: { channels: { tasks: { type: "array" }, results: { type: "array" } } },
+      nodes: [
+        {
+          id: "wave",
+          type: "map",
+          with: {
+            over: "{{ state.tasks }}",
+            as: "t",
+            id: "{{ t.name }}",
+            dependsOn: "{{ t.after }}",
+            node: { type: "agent", provider: "opus", with: { prompt: "research {{ t.name }}", schema: { type: "object", required: ["summary"], properties: { summary: { type: "string" } } } } },
+            collect: { to: "results" },
+          },
+        },
+      ],
+      edges: [{ from: "START", to: "wave" }, { from: "wave", to: "END" }],
+      runtime: { checkpoint: { enabled: true, backend: "memory" } },
+    } as unknown as GraphSpec;
+    const compiled = await compileGraph(spec, {
+      dryRun: { fixture: { nodes: { "wave[billing]": { output: { summary: "by id" } }, "wave[1]": { output: { summary: "by index" } }, "wave[0]": { output: { summary: "first" } } } } },
+    });
+    const tasks = [{ name: "auth" }, { name: "billing", after: "auth" }];
+    const r = await compiled.run({ threadId: "dry-map", onInterrupt: "fail", input: { tasks } });
+    expect(r.status).toBe("completed");
+    expect(r.state["results"]).toEqual([{ summary: "first" }, { summary: "by id" }]);
+  });
+});
+
+describe("dry run MCP (D1)", () => {
+  const mcpGraph = () => ({
+    apiVersion: "flowgraph/v1",
+    kind: "Graph",
+    metadata: { name: "mcp-dry" },
+    mcpServers: { jira: { command: "does-not-exist-jira-mcp" } },
+    state: { channels: { out: { type: "object" } } },
+    nodes: [
+      { id: "triage", type: "agent", provider: "opus", with: { prompt: "triage", tools: [{ mcp: "jira", tools: ["search", "get_issue"] }], output: { to: "out" } } },
+    ],
+    edges: [{ from: "START", to: "triage" }, { from: "triage", to: "END" }],
+    runtime: { checkpoint: { enabled: true, backend: "memory" } },
+  }) as unknown as GraphSpec;
+
+  it("runs an agent that lists MCP tools with no MCP hub", async () => {
+    const compiled = await compileGraph(mcpGraph(), { dryRun: true });
+    const r = await compiled.run({ threadId: "dry-mcp-1", onInterrupt: "fail" });
+    expect(r.status).toBe("completed");
+  });
+
+  it("never reaches the host's hub, and offers the stand-in the graph's tool names", async () => {
+    let hubCalls = 0;
+    const hub = {
+      listTools: async () => { hubCalls++; return []; },
+      callTool: async () => { hubCalls++; return {}; },
+      readResource: async () => { hubCalls++; return {}; },
+      close: async () => {},
+    };
+    let offered: string[] = [];
+    const dryRun = new DryRun({});
+    const run = dryRun.provider.run.bind(dryRun.provider);
+    (dryRun.provider as { run: typeof run }).run = async (req, ctx) => {
+      offered = req.tools.map((t) => t.name);
+      return run(req, ctx);
+    };
+    const compiled = await compileGraph(mcpGraph(), { dryRun, mcp: hub });
+    const r = await compiled.run({ threadId: "dry-mcp-2", onInterrupt: "fail" });
+    expect(r.status).toBe("completed");
+    expect(hubCalls).toBe(0);
+    expect(offered).toEqual(["jira:search", "jira:get_issue"]);
+  });
+});

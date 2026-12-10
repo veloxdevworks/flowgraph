@@ -93,14 +93,17 @@ A dry run walks a real graph without calling a model. Every provider name a node
 
 - ignores `with.thinking` (and runs nodes that have a sandbox profile),
 - calls no tools, so no tool or MCP server has side effects,
-- fills `with.schema` at every level: nested objects get their properties (required ones always), arrays get `minItems` items (at least one when `items` is described), and `enum`, `const`, `default`, `format`, length and range limits are honored. `pattern` is not.
+- never connects to MCP servers (and never starts an OAuth flow): an agent that lists `tools: [{ mcp: jira, tools: [search] }]` is offered the tool names the graph gives (`jira:search`), and an `mcp` node gets a placeholder result that says the call was not made. A server named without a tool list offers no tools,
+- fills `with.schema` at every level: nested objects get their properties (required ones always), arrays get `minItems` items (at least one when `items` is described), and `enum`, `const`, `default`, `format`, length and range limits are honored. `pattern` is not. Each string gets its own value from its path, `stub:<path>` (`stub:steps[1].id`), so ids and references to them don't collide.
 
-`--dry-run-fixture` scripts the run. Entries are keyed by node id:
+`--dry-run-fixture` scripts the run. Entries are keyed by node id. A map item is `<map id>[<index>]`, or `<map id>[<item id>]` when the map sets `with.id`; the id form wins, so the fixture survives a reordered list:
 
 ```yaml
 nodes:
   draft-plan:
     output: { title: Plan, steps: [{ id: s1, title: First }] }
+  research-wave[auth]: # the map item whose with.id rendered "auth"
+    output: { summary: Auth notes }
   review:              # one output per call; the last one repeats
     outputs:
       - { verdict: revise }
@@ -112,7 +115,7 @@ gates:
     answers: [a, b]
 ```
 
-A scripted output is still checked against the node's schema. A gated node the fixture answers resumes at once (no `interrupt.raised` is emitted; an `interrupt.resumed` event with `dryRun: true` names the gates it answered); a gate it does not answer, or one that rejected the scripted answer, stops the run as usual. Counters start over in each process, so a `resume` starts from the first entry again. Programmatic hosts pass `compileGraph(spec, { dryRun: true | { fixture } | { fixturePath } })`; `RunService` dry runs use the same stand-in.
+When the node has `with.schema`, an object output is deep-merged over the schema stub (objects merge key by key; arrays and other values replace), so a fixture lists only the fields it cares about. The merged output is still checked against the node's schema. A gated node the fixture answers resumes at once (no `interrupt.raised` is emitted; an `interrupt.resumed` event with `dryRun: true` names the gates it answered); a gate it does not answer, or one that rejected the scripted answer, stops the run as usual. Counters start over in each process, so a `resume` starts from the first entry again. Programmatic hosts pass `compileGraph(spec, { dryRun: true | { fixture } | { fixturePath } })`; `RunService` dry runs use the same stand-in.
 
 **Placement (`--targets`):**
 

@@ -18,18 +18,30 @@ export interface SchemaStubOptions {
    * `properties` (the mock provider passes its tool results).
    */
   toolResults?: Record<string, unknown>;
+  /**
+   * Give every string its own value from its path, `stub:<path>` (such as
+   * `stub:items[1].id`), instead of repeating `text`. Dry runs use this so ids
+   * and the references to them do not collide (a planner would otherwise see
+   * every item depend on itself). `format` strings keep their fixed stubs.
+   */
+  distinctStrings?: boolean;
 }
 
 const MAX_DEPTH = 12;
 
 export function stubFromSchema(schema: unknown, opts: SchemaStubOptions = {}): unknown {
   const root = isSchema(schema) ? schema : {};
-  return stub(root, root, { text: (opts.text ?? "stub").slice(0, 120), toolResults: opts.toolResults ?? {} }, 0, 0);
+  return stub(root, root, { text: (opts.text ?? "stub").slice(0, 120), toolResults: opts.toolResults ?? {}, distinct: opts.distinctStrings === true }, 0, 0, "");
 }
 
 interface StubCtx {
   text: string;
   toolResults: Record<string, unknown>;
+  distinct: boolean;
+}
+
+function childPath(path: string, key: string | number): string {
+  return typeof key === "number" ? `${path}[${key}]` : path ? `${path}.${key}` : key;
 }
 
 function isSchema(value: unknown): value is Schema {
@@ -82,7 +94,7 @@ function primaryType(schema: Schema): string | undefined {
   return undefined;
 }
 
-function stub(raw: Schema, root: Schema, ctx: StubCtx, depth: number, index: number): unknown {
+function stub(raw: Schema, root: Schema, ctx: StubCtx, depth: number, index: number, path: string): unknown {
   if (depth > MAX_DEPTH) return null;
   let schema = raw;
   if (typeof schema["$ref"] === "string") {
@@ -102,7 +114,7 @@ function stub(raw: Schema, root: Schema, ctx: StubCtx, depth: number, index: num
       const pick = branches.find((b) => b["type"] !== "null") ?? branches[0]!;
       const { [key]: _drop, ...rest } = schema;
       void _drop;
-      return stub({ ...rest, ...pick }, root, ctx, depth + 1, index);
+      return stub({ ...rest, ...pick }, root, ctx, depth + 1, index, path);
     }
   }
 
@@ -115,13 +127,13 @@ function stub(raw: Schema, root: Schema, ctx: StubCtx, depth: number, index: num
     case "number":
       return stubNumber(schema, primaryType(schema) === "integer");
     case "string":
-      return stubString(schema, ctx.text, index);
+      return stubString(schema, ctx, index, path);
     case "array":
-      return stubArray(schema, root, ctx, depth);
+      return stubArray(schema, root, ctx, depth, path);
     case "object":
-      return stubObject(schema, root, ctx, depth);
+      return stubObject(schema, root, ctx, depth, path);
     default:
-      return stubString(schema, ctx.text, index);
+      return stubString(schema, ctx, index, path);
   }
 }
 
@@ -158,10 +170,11 @@ const FORMAT_STUBS: Record<string, string> = {
   duration: "PT1M",
 };
 
-function stubString(schema: Schema, text: string, index: number): string {
+function stubString(schema: Schema, ctx: Pick<StubCtx, "text" | "distinct">, index: number, path: string): string {
   const format = typeof schema["format"] === "string" ? FORMAT_STUBS[schema["format"]] : undefined;
   if (format) return format;
-  let value = index > 0 ? `${text} ${index + 1}` : text;
+  const text = ctx.text;
+  let value = ctx.distinct ? (path ? `stub:${path}` : "stub") : index > 0 ? `${text} ${index + 1}` : text;
   const min = typeof schema["minLength"] === "number" ? schema["minLength"] : 0;
   const max = typeof schema["maxLength"] === "number" ? schema["maxLength"] : undefined;
   if (value.length < min) value = value.padEnd(min, "x");
@@ -169,25 +182,26 @@ function stubString(schema: Schema, text: string, index: number): string {
   return value;
 }
 
-function stubArray(schema: Schema, root: Schema, ctx: StubCtx, depth: number): unknown[] {
+function stubArray(schema: Schema, root: Schema, ctx: StubCtx, depth: number, path: string): unknown[] {
   const items = schema["items"];
   const min = typeof schema["minItems"] === "number" ? schema["minItems"] : 0;
   const max = typeof schema["maxItems"] === "number" ? schema["maxItems"] : undefined;
   if (Array.isArray(items)) {
     // Tuple form: one value per position.
-    return items.filter(isSchema).map((s, i) => stub(s, root, ctx, depth + 1, i));
+    return items.filter(isSchema).map((s, i) => stub(s, root, ctx, depth + 1, i, childPath(path, i)));
   }
   if (!isSchema(items) || Object.keys(items).length === 0) {
     const fromTools = Object.values(ctx.toolResults);
     if (fromTools.length >= min) return max !== undefined ? fromTools.slice(0, max) : fromTools;
-    return [...fromTools, ...Array.from({ length: min - fromTools.length }, (_, i) => `${ctx.text} ${fromTools.length + i + 1}`)];
+    return [...fromTools, ...Array.from({ length: min - fromTools.length }, (_, i) =>
+      ctx.distinct ? `stub:${childPath(path, fromTools.length + i)}` : `${ctx.text} ${fromTools.length + i + 1}`)];
   }
   let count = Math.max(min, 1);
   if (max !== undefined) count = Math.min(count, max);
-  return Array.from({ length: count }, (_, i) => stub(items, root, ctx, depth + 1, i));
+  return Array.from({ length: count }, (_, i) => stub(items, root, ctx, depth + 1, i, childPath(path, i)));
 }
 
-function stubObject(schema: Schema, root: Schema, ctx: StubCtx, depth: number): Record<string, unknown> {
+function stubObject(schema: Schema, root: Schema, ctx: StubCtx, depth: number, path: string): Record<string, unknown> {
   const props = isSchema(schema["properties"]) ? (schema["properties"] as Record<string, unknown>) : undefined;
   const required = Array.isArray(schema["required"]) ? (schema["required"] as unknown[]).filter((k): k is string => typeof k === "string") : [];
   if (!props && required.length === 0) {
@@ -195,10 +209,10 @@ function stubObject(schema: Schema, root: Schema, ctx: StubCtx, depth: number): 
   }
   const out: Record<string, unknown> = {};
   for (const [key, def] of Object.entries(props ?? {})) {
-    out[key] = stub(isSchema(def) ? def : {}, root, ctx, depth + 1, 0);
+    out[key] = stub(isSchema(def) ? def : {}, root, ctx, depth + 1, 0, childPath(path, key));
   }
   for (const key of required) {
-    if (!(key in out)) out[key] = stubString({}, ctx.text, 0);
+    if (!(key in out)) out[key] = stubString({}, ctx, 0, childPath(path, key));
   }
   return out;
 }
