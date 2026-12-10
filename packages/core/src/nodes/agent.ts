@@ -67,8 +67,24 @@ export const agentNode = defineNode<Config>({
       capabilities: { streaming: true, interruptible: true, sideEffecting: true, receivesTimeoutSignal: true, hostAccess: false },
 
       async run(state: Record<string, unknown>, ctx: NodeRunContext): Promise<NodeResult> {
+        let agentBody: string | undefined;
+        let agentDef: AgentDef | undefined;
+        if (config.agent) {
+          assertAgentRefAllowed(nodePolicyOf(ctx), `agent node "${String(nodeSpec["id"])}"`);
+          try {
+            agentDef = await loadResolvedAgent(config.agent, ctx);
+            agentBody = agentDef.body;
+          } catch (err) {
+            throw new Error(`agent node "${String(nodeSpec["id"])}": ${String(err)}`);
+          }
+        }
+        // AGENT.md defaults; anything the node sets wins (lists and objects are replaced, not merged).
+        const defaults = agentDef?.frontMatter;
+        const schema = config.schema ?? defaults?.schema;
+        const thinking = config.thinking ?? defaults?.thinking;
+        const model = nodeModel ?? defaults?.model;
         const providerName =
-          nodeProvider ?? ctx.config.defaults?.provider ?? defaultProviderName(ctx);
+          nodeProvider ?? defaults?.provider ?? ctx.config.defaults?.provider ?? defaultProviderName(ctx);
         if (!providerName) {
           throw new Error(
             `agent node "${String(nodeSpec["id"])}": no provider specified and none registered. ` +
@@ -99,17 +115,6 @@ export const agentNode = defineNode<Config>({
           (ctx as NodeRunContext & { _input?: Record<string, unknown> })._input ?? {};
         const scope = { state, input: nodeInput, config: ctx.config, run: ctx.meta };
 
-        let agentBody: string | undefined;
-        let agentDef: AgentDef | undefined;
-        if (config.agent) {
-          assertAgentRefAllowed(nodePolicyOf(ctx), `agent node "${String(nodeSpec["id"])}"`);
-          try {
-            agentDef = await loadResolvedAgent(config.agent, ctx);
-            agentBody = agentDef.body;
-          } catch (err) {
-            throw new Error(`agent node "${String(nodeSpec["id"])}": ${String(err)}`);
-          }
-        }
 
         const contextPolicy = resolveContextPolicy(
           buildCtx.contextDefaults,
@@ -148,7 +153,7 @@ export const agentNode = defineNode<Config>({
         system = prependKnownIssues(system, state, contextPolicy);
         system = appendRecallSection(system, recall);
 
-        const declared = (config.tools ?? []) as ToolRef[];
+        const declared = (config.tools ?? defaults?.tools ?? []) as ToolRef[];
         const reportsIssues = declared.some(t => "function" in t && t.function === "report_issue");
         const { normalized, mcpRefs, skillRefs } = normalizeTools(declared.filter(t => !("function" in t && t.function === "report_issue")), wiring);
         let { specs, executors } = reportsIssues ? mergeTools(normalized, reportIssueTool()) : normalized;
@@ -170,11 +175,11 @@ export const agentNode = defineNode<Config>({
           ...(images?.length ? { images } : {}),
           system,
           tools: specs,
-          schema: config.schema,
-          ...modelRequest(nodeModel, providerName, ctx.config.defaults),
+          schema,
+          ...modelRequest(model, providerName, ctx.config.defaults),
           maxSteps: config.maxSteps,
           maxTokens: config.maxTokens,
-          ...(config.thinking ? { thinking: config.thinking } : {}),
+          ...(thinking ? { thinking } : {}),
           permission: config.permission ?? ctx.config.permission ?? "auto",
           streaming: config.streaming,
         };
@@ -340,7 +345,7 @@ export const agentNode = defineNode<Config>({
           },
         };
 
-        ctx.emit("agent.step", { provider: providerName, model: nodeModel, tools: specs.map((t) => t.name) });
+        ctx.emit("agent.step", { provider: providerName, model, tools: specs.map((t) => t.name) });
 
         try {
           let contextSession: AgentContextSession | undefined;
@@ -379,7 +384,7 @@ export const agentNode = defineNode<Config>({
             if (ctx.accounting) ctx.accounting.enforce(ctx);
             return out;
           };
-          const repairs = config.schema ? config.outputRepairs ?? 0 : 0;
+          const repairs = schema ? config.outputRepairs ?? 0 : 0;
           // A provider that validates its own output throws AGENT_OUTPUT_INVALID instead of
           // returning the reply; with repairs left, that is a rejected reply like any other.
           let thrownProblem: string | undefined;
@@ -419,7 +424,7 @@ export const agentNode = defineNode<Config>({
             throw Object.assign(new Error(`agent node "${ctx.nodeId}" did not complete: ${result.stopReason}${result.stopReason === "maxSteps" ? ` (${req.maxSteps ?? 10} steps)` : ""}`), { code: result.stopReason === "maxSteps" ? "AGENT_MAX_STEPS" : "AGENT_INCOMPLETE", retryable: false, partialOutput: result.output });
           }
           // with.outputRepairs: re-prompt with the validation errors before failing the node.
-          let problem = thrownProblem ?? agentOutputProblem(result.output, config.schema, `agent node "${ctx.nodeId}" schema`);
+          let problem = thrownProblem ?? agentOutputProblem(result.output, schema, `agent node "${ctx.nodeId}" schema`);
           for (let attempt = 1; problem && attempt <= repairs; attempt++) {
             providerCtx.emit("step", { type: "output.repair", attempt, maxAttempts: repairs, errors: problem });
             const repairReq: AgentRequest = {
@@ -453,9 +458,9 @@ export const agentNode = defineNode<Config>({
             }
             if (repaired.stopReason !== "done") break;
             result = repaired;
-            problem = agentOutputProblem(result.output, config.schema, `agent node "${ctx.nodeId}" schema`);
+            problem = agentOutputProblem(result.output, schema, `agent node "${ctx.nodeId}" schema`);
           }
-          validateAgentOutput(result.output, config.schema, `agent node "${ctx.nodeId}" schema`);
+          validateAgentOutput(result.output, schema, `agent node "${ctx.nodeId}" schema`);
 
           replayStore.clear(cacheKey);
 

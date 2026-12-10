@@ -35,6 +35,32 @@ Prefer concrete suggestions over vague praise.
 | `description` | no | Short summary for library listings |
 | `apiVersion` / `kind` | no | Optional metadata (`flowgraph/v1`, `Agent`) |
 | `memory` | no | Memory defaults for nodes that use this agent: `recall`, `agentWrites`, `tools`, `maxTokens`, `maxItems` (same shape as an agent node's `with.memory`; the node's own fields win). See [05 — Memory](./05-state-and-data.md#memory-defaults-in-agentmd) |
+| `input` | no | What the agent expects as input, in a sentence or two. Shown in the library; not sent to the model |
+| `provider` | no | Default provider (a `providers:` name). The node's `provider` wins |
+| `model` | no | Default model. The node's `model` wins; it beats the provider's own model, like a node model |
+| `thinking` | no | Default `with.thinking`. A node's `with.thinking` replaces it as a whole |
+| `tools` | no | Default `with.tools`. A node's `with.tools` replaces the list (`tools: []` turns them off) |
+| `schema` | no | Default output schema (`with.schema`). The node's output is validated against it, and a node `with.schema` replaces it |
+| `sandbox` | no | A graph `sandboxes` name this agent must run under. Lint requires every node using the agent to set `sandbox` to it (`AGENT_SANDBOX_REQUIRED`). It is a requirement, not a default, because a node's sandbox is fixed before the agent loads |
+
+```markdown
+---
+name: ticket-classifier
+description: Labels a support ticket.
+input: A support ticket's subject and body.
+provider: fast
+model: grok-4-fast
+thinking: { effort: low }
+schema:
+  type: object
+  properties: { label: { enum: [bug, billing, question] } }
+  required: [label]
+sandbox: readonly
+---
+Label the ticket. Answer with JSON only.
+```
+
+Defaults are read when the node runs, so offline checks that look only at the graph (provider thinking support, `with.output` against `with.schema`) see the node's own fields. A `thinking` default the provider cannot honor fails the node at run time with `PROVIDER_THINKING_UNSUPPORTED`.
 
 An agent definition also has its own long-term memory, **agent scope**, keyed by `name` and shared by every flow in the org that uses it. Rename an agent and it starts with empty agent memory.
 
@@ -84,4 +110,4 @@ nodes:
 
 ## 5. Preflight
 
-`flowgraph validate --preflight` and `flowgraph run` resolve every top-level `with.agent` reference and fail early if `AGENT.md` is missing or its front-matter is invalid.
+`flowgraph validate --preflight` and `flowgraph run` resolve every top-level `with.agent` reference and fail early if `AGENT.md` is missing or its front-matter is invalid. They also check each node against its agent: `AGENT_SANDBOX_REQUIRED` (error) when the node does not run under the agent's `sandbox`, and `AGENT_PROVIDER_UNKNOWN` (warning) when the agent's default `provider` is not declared under `providers:` and the node sets none.

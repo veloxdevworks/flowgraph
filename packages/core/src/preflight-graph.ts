@@ -11,6 +11,8 @@ import { resolveAgentPath } from "./agent-resolver.js";
 import { discoverSkillUses, discoverSubgraphFileUses } from "./discover-skills.js";
 import { discoverAgentUses } from "./discover-agents.js";
 import { loadAgentDef } from "./agents/loader.js";
+import type { AgentDef } from "./agents/schema.js";
+import { walkNodes } from "./discover-skills.js";
 import { loadGraph } from "./loader.js";
 import { subgraphAliases } from "./runtime/graph-files.js";
 import { checkBinOnPath } from "./runtime/which.js";
@@ -100,6 +102,7 @@ export async function preflightGraphAgents(
 
   const walk = async (graph: GraphSpec, cwd: string): Promise<void> => {
     const graphAliases = { ...(graph === spec ? aliases : {}), ...Object.fromEntries((graph.imports ?? []).flatMap((imp) => "agent" in imp ? [[imp.as ?? imp.agent, imp.agent]] : [])) };
+    const defs = new Map<string, AgentDef>();
     for (const ref of discoverAgentUses(graph)) {
       let agentDir: string;
       try {
@@ -113,9 +116,11 @@ export async function preflightGraphAgents(
         continue;
       }
 
-      const { diagnostics: loadDiags } = await loadAgentDef(agentDir);
+      const { agent, diagnostics: loadDiags } = await loadAgentDef(agentDir);
       diagnostics.push(...loadDiags);
+      if (agent) defs.set(ref, agent);
     }
+    diagnostics.push(...agentDefaultDiagnostics(graph, defs));
 
     const childAliases = subgraphAliases(graph);
     for (const ref of discoverSubgraphFileUses(graph)) {
@@ -217,3 +222,39 @@ async function checkNodeRequires(
   diagnostics.push(...extra);
 }
 
+/**
+ * Check each node that uses an AGENT.md against what the agent declares: a
+ * required sandbox the node does not set, and a default provider the graph
+ * does not declare.
+ */
+export function agentDefaultDiagnostics(graph: GraphSpec, defs: Map<string, AgentDef>): Diagnostic[] {
+  const out: Diagnostic[] = [];
+  walkNodes(graph, (node, nodePath) => {
+    const type = String((node as { type?: unknown }).type ?? "");
+    if (type !== "agent" && type !== "intelligent") return;
+    const ref = (node as { with?: { agent?: unknown } }).with?.agent;
+    const def = typeof ref === "string" ? defs.get(ref) : undefined;
+    if (!def) return;
+    const fm = def.frontMatter;
+    const where = nodePath.replace(/^\./, "");
+    const sandbox = (node as { sandbox?: unknown }).sandbox;
+    if (fm.sandbox !== undefined) {
+      if (sandbox === undefined) {
+        out.push({ severity: "error", code: "AGENT_SANDBOX_REQUIRED", path: where, file: def.path,
+          message: `agent "${fm.name}" must run under sandbox "${fm.sandbox}"; set sandbox: ${fm.sandbox} on this node` });
+      } else if (typeof sandbox === "string" && sandbox !== fm.sandbox) {
+        out.push({ severity: "error", code: "AGENT_SANDBOX_REQUIRED", path: where, file: def.path,
+          message: `agent "${fm.name}" must run under sandbox "${fm.sandbox}", but this node uses "${sandbox}"` });
+      } else if (typeof sandbox !== "string") {
+        out.push({ severity: "warning", code: "AGENT_SANDBOX_REQUIRED", path: where, file: def.path,
+          message: `agent "${fm.name}" asks for sandbox "${fm.sandbox}"; this node has an inline profile, which lint cannot compare` });
+      }
+    }
+    const provider = (node as { provider?: unknown }).provider;
+    if (fm.provider !== undefined && provider === undefined && fm.provider !== "mock" && !graph.providers?.[fm.provider]) {
+      out.push({ severity: "warning", code: "AGENT_PROVIDER_UNKNOWN", path: where, file: def.path,
+        message: `agent "${fm.name}" defaults to provider "${fm.provider}", which this graph does not declare under providers:; set provider on the node or add it` });
+    }
+  });
+  return out;
+}
