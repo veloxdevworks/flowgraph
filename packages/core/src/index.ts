@@ -287,7 +287,7 @@ export { discoverAgentUses } from "./discover-agents.js";
 export { loadAgentDef } from "./agents/loader.js";
 export type { AgentDef, AgentFrontMatter } from "./agents/schema.js";
 export { AgentFrontMatterSchema } from "./agents/schema.js";
-export { preflightGraphSkills, preflightGraphAgents, preflightGraphRequires, graphWithAgentDefaults, applyAgentDefaults } from "./preflight-graph.js";
+export { preflightGraphSkills, preflightGraphAgents, preflightGraphRequires, graphWithAgentDefaults, mcpHostView, applyAgentDefaults } from "./preflight-graph.js";
 export type { PreflightGraphOptions, PreflightGraphResult } from "./preflight-graph.js";
 export { bundleGraphForRemote } from "./runtime/bundle-graph.js";
 export type { BundleResult, BundleGraphOptions } from "./runtime/bundle-graph.js";

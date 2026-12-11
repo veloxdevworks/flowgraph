@@ -109,3 +109,52 @@ it("--dry-run is not refused for an MCP connector the CLI does not have; a real 
   expect(real.status, real.output).not.toBe(0);
   expect(real.output).toMatch(/MCP_CONNECTOR_UNKNOWN/);
 }, 60_000);
+
+it("counts an AGENT.md default MCP tool inside a `uses:` subgraph file, resolved from that file's folder", () => {
+  dir = mkdtempSync(join(tmpdir(), "fg-agent-mcp-sub-"));
+  mkdirSync(join(dir, "child", "agents", "triager"), { recursive: true });
+  writeFileSync(
+    join(dir, "child", "agents", "triager", "AGENT.md"),
+    "---\nname: triager\ndescription: Triage\ntools:\n  - { mcp: linear, tools: [search] }\n---\nTriage.\n",
+  );
+  writeFileSync(
+    join(dir, "child", "child.json"),
+    JSON.stringify({
+      apiVersion: "flowgraph/v1",
+      kind: "Graph",
+      metadata: { name: "child" },
+      nodes: [{ id: "triage", type: "agent", with: { agent: "./agents/triager", prompt: "go" } }],
+      edges: [{ from: "START", to: "triage" }, { from: "triage", to: "END" }],
+    }),
+  );
+  const parent = (mcpServers?: Record<string, unknown>) =>
+    JSON.stringify({
+      apiVersion: "flowgraph/v1",
+      kind: "Graph",
+      metadata: { name: "parent" },
+      ...(mcpServers ? { mcpServers } : {}),
+      nodes: [{ id: "sub", type: "subgraph", uses: "./child/child.json" }],
+      edges: [{ from: "START", to: "sub" }, { from: "sub", to: "END" }],
+    });
+  writeFileSync(join(dir, "flow.yaml"), parent());
+  const missing = cli(["validate", "flow.yaml"], dir);
+  expect(missing.status, missing.output).not.toBe(0);
+  expect(missing.output).toMatch(/MCP_SERVER_UNKNOWN/);
+  expect(missing.output).toMatch(/linear/);
+  // The subgraph uses its caller's servers: declaring it in the parent is enough.
+  writeFileSync(join(dir, "flow.yaml"), parent({ linear: { transport: "stdio", command: "linear-mcp" } }));
+  const declared = cli(["validate", "flow.yaml"], dir);
+  expect(declared.output).not.toMatch(/MCP_SERVER_UNKNOWN/);
+}, 60_000);
+
+it("validate --dry-run accepts what run --dry-run accepts; plain validate still reports the connector", () => {
+  dir = mkdtempSync(join(tmpdir(), "fg-agent-mcp-validate-dry-"));
+  agentDefaultMcpGraph(dir);
+  const plain = cli(["validate", "flow.yaml"], dir);
+  expect(plain.status, plain.output).toBe(2);
+  expect(plain.output).toMatch(/MCP_CONNECTOR_UNKNOWN/);
+  const dry = cli(["validate", "flow.yaml", "--dry-run"], dir);
+  expect(dry.status, dry.output).toBe(0);
+  expect(dry.output).toMatch(/MCP_CONNECTOR_UNKNOWN/);
+  expect(dry.output).toMatch(/dry run: MCP is not connected/);
+}, 60_000);

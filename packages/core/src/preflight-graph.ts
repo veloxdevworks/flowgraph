@@ -313,6 +313,48 @@ export async function graphWithAgentDefaults(
 }
 
 /**
+ * The graph as a host's MCP checks should see it: {@link graphWithAgentDefaults},
+ * with every `uses:` subgraph file loaded and embedded as the node's inline `spec`
+ * (with its own AGENT.md defaults applied, resolved against its own folder). A
+ * subgraph file shares its caller's MCP servers, so `mcpHostDiagnostics` on this
+ * view checks what the subgraph's nodes and agents use against the servers the
+ * run actually has. Files that do not load, and cycles, are left as they are;
+ * the loader and `preflightGraphSkills` report them.
+ *
+ * Use it for MCP host checks only: skill preflight walks `uses:` files itself.
+ */
+export async function mcpHostView(
+  spec: GraphSpec,
+  opts: { cwd: string; agentAliases?: Record<string, string> },
+  seen: ReadonlySet<string> = new Set(),
+): Promise<GraphSpec> {
+  const withDefaults = await graphWithAgentDefaults(spec, opts);
+  const view = (withDefaults === spec ? JSON.parse(JSON.stringify(spec)) : withDefaults) as GraphSpec;
+  const pending: Array<{ node: Record<string, unknown>; ref: string }> = [];
+  walkNodes(view, (node) => {
+    const n = node as Record<string, unknown>;
+    if (n["type"] === "subgraph" && typeof n["uses"] === "string" && n["uses"] && n["spec"] === undefined) {
+      pending.push({ node: n, ref: n["uses"] as string });
+    }
+  });
+  const aliases = subgraphAliases(spec);
+  for (const { node, ref } of pending) {
+    const file = aliases[ref] ?? ref;
+    const resolved = path.resolve(opts.cwd, file);
+    if (seen.has(resolved)) continue;
+    let loaded: Awaited<ReturnType<typeof loadGraph>>;
+    try {
+      loaded = await loadGraph(file, { cwd: opts.cwd });
+    } catch {
+      continue;
+    }
+    if (!loaded.spec) continue;
+    node["spec"] = await mcpHostView(loaded.spec, { cwd: path.dirname(resolved) }, new Set([...seen, resolved]));
+  }
+  return view;
+}
+
+/**
  * Run the offline checks on the graph with agent defaults applied, and report
  * what they find that the graph alone does not show (for example an MCP
  * server a default tool needs that the node's sandbox denies).
