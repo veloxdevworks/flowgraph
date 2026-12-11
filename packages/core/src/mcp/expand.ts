@@ -46,7 +46,7 @@ export async function expandMcpTools(
 
   for (const ref of refs) {
     const server = ref.mcp;
-    const discovered = await hub.listTools(server);
+    const discovered = await hub.listTools(server, ref.tools);
     const allow = ref.tools;
     const tools = (allow?.length
       ? discovered.filter((t) => allow.includes(t.name))
