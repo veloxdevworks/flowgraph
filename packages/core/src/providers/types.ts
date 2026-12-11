@@ -141,7 +141,8 @@ export interface AgentResult {
 }
 
 export interface AgentEvent {
-  type: "step" | "tool.call" | "tool.result" | "token" | "usage";
+  /** `span.start` / `span.end` carry normalized agent spans (see agent-spans.ts). */
+  type: "step" | "tool.call" | "tool.result" | "token" | "usage" | "span.start" | "span.end";
   data: unknown;
 }
 
@@ -167,6 +168,12 @@ export interface ProviderRunContext {
   /** Hook-aware result mutation after a tool call completes. */
   reportToolResult(name: string, args: unknown, result: unknown): Promise<unknown>;
   emit(type: AgentEvent["type"], data: unknown): void;
+  /**
+   * Id of this provider call, when the host records calls (the desktop's
+   * `agent.request` / `agent.response`). Agent spans carry it, so a reader
+   * can hang a call's span tree under that call.
+   */
+  callId?: string | undefined;
   signal?: AbortSignal | undefined;
   /**
    * Per-node replay scratchpad. Providers record LLM responses (and the

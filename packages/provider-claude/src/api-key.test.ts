@@ -71,10 +71,17 @@ describe("Claude API key reaches Claude Code", () => {
     expect(process.env["ANTHROPIC_AUTH_TOKEN"]).toBe("bearer-ambient");
   });
 
-  it("leaves the SDK's own env handling alone when no key is configured", async () => {
+  it("passes the inherited environment untouched, plus TRACEPARENT, when no key is configured", async () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ambient");
+    vi.stubEnv("ANTHROPIC_AUTH_TOKEN", "bearer-ambient");
     const sink: { options?: Record<string, unknown> } = {};
     await runWith(createClaudeProvider({ deps: capturingDeps(sink) }));
-    expect(sink.options).not.toHaveProperty("env");
+    const env = sink.options!["env"] as Record<string, string | undefined>;
+    // Claude Code's own credential lookup sees what it would have seen.
+    expect(env["ANTHROPIC_API_KEY"]).toBe("sk-ambient");
+    expect(env["ANTHROPIC_AUTH_TOKEN"]).toBe("bearer-ambient");
+    expect(env["PATH"]).toBe(process.env["PATH"]);
+    expect(env["TRACEPARENT"]).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
     expect(sink.options).not.toHaveProperty("apiKey");
   });
 

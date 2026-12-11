@@ -58,6 +58,7 @@ agent.step                         // each agent loop iteration
 agent.tool.call    agent.tool.result
 agent.token        // streaming token/chunk (when streaming enabled)
 agent.usage        // token/cost accounting
+agent.span.start   agent.span.end   // normalized spans inside one provider call (see "Agent spans" below)
 memory.recall      memory.write      // memory read into a prompt / a committed long-term write (no value; `undoId` when the host keeps an undo journal)
 memory.proposal                      // an agent write to org scope queued for review (no value)
 skill.preflight          skill.start     skill.end          skill.error
@@ -171,6 +172,23 @@ type HookResult =
 
 Hooks are **ordered** (priority) and **composable**; the first `veto`/`route`/`interrupt` wins, mutations chain. Built-in guardrails (redaction, secret-masking, cost ceilings, max-step limits) are themselves implemented as default hooks, so users can see and override them.
 
+### Agent spans
+
+Providers that run their own agent loop (Claude, Cursor) also report what happens inside one call as a small span tree, emitted as `agent.span.start` and `agent.span.end` with the node's scope:
+
+```
+invoke_agent <provider>     one provider call: provider, model, runtime, session or agent ids, total usage and cost
+└─ turn N                   one loop turn (a Cursor send(), schema repairs included; a Claude assistant message)
+   ├─ tool <name>           a tool call, args and result in `content`
+   ├─ thinking              thinking text, with its duration when the SDK reports one
+   ├─ subagent <tool>       a Claude subagent; its own turns and tools nest under it
+   └─ compaction / marker   context compaction, tasks, status, message types the adapter does not know
+```
+
+Each event's data is `{ spanId, parentSpanId, callId, kind, name, attrs }`; the end adds `status` (`ok`, `error` or `incomplete`), `error`, `usage`, `durationMs` and `content`, plus `startTime` / `endTime` when the span did not start or end when the event was emitted. The `invoke_agent` span's content is the `prompt` and `system` prompt the call was sent, so a headless run's log shows what produced the tool calls under it; leaf spans carry `args`, `result` or `text`. Content is capped at 16 KB per field, and the event bus redacts it before any sink sees it, as for every event: secret values the run has resolved, config values expanded from the environment, and the credential patterns in `runtime.secrets.redact`. Set `runtime.telemetry.agentContent: false` to keep the spans without their content: that also drops `args` from `agent.tool.call`, `result` from `agent.tool.result`, and every payload of `agent.step` but its `type`, `status` and numbers. The answer (`agent.token`, the node's output) is still recorded. `otelSink` exports content as `flowgraph.content.*` attributes (1 KB each) only when given `agentContent: true`. Attribute names follow the OTel GenAI conventions where they exist (`gen_ai.operation.name`, `gen_ai.usage.*`, `gen_ai.tool.name`).
+
+Adapters build spans with `agentSpans(ctx, { provider, model })` from `@flowgraph/core`. `ctx.callId`, when the host sets one, is copied onto every span. The Claude adapter passes `TRACEPARENT` for the `invoke_agent` span to the CLI, so the CLI's own OTel spans join the same trace.
+
 ## 5. Observability: OpenTelemetry first-class ([ADR-0007](./adr/0007-observability-otel.md))
 
 `@flowgraph/observability-otel` maps the event tree to OTel signals with zero user instrumentation:
@@ -178,6 +196,8 @@ Hooks are **ordered** (priority) and **composable**; the first `veto`/`route`/`i
 - **Traces** — a span per run/node/agent-step/tool-call/skill, nested via `parentSpanId`. Span attributes: `flowgraph.graph`, `flowgraph.node.id/type`, `flowgraph.provider`, `flowgraph.attempt`, token usage, etc. This is the end-to-end trace promised in [Vision §Success criteria](./00-vision.md#7-success-criteria).
 - **Metrics** — counters/histograms: node duration, retries, token usage, cost, interrupts raised, hook latency, error rates by node type.
 - **Logs** — structured logs correlated to the active span/trace id.
+
+Agent spans become child spans of the node span (`invoke_agent` → `turn` → leaves) rather than span events, and the sink registers each one's traceparent so an adapter can hand it to a child process.
 
 It uses standard OTel SDK exporters (OTLP), so it drops into any collector (Datadog, Honeycomb, Grafana/Tempo, Jaeger, Langfuse via OTLP, etc.). Semantic conventions: we follow OTel **GenAI** conventions for LLM spans (model, tokens, etc.) where applicable, plus a small `flowgraph.*` namespace.
 
