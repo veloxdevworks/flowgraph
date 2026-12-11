@@ -1,4 +1,4 @@
-export { createClaudeProvider, CLAUDE_BUILTIN_TOOLS } from "./provider.js";
+export { createClaudeProvider, CLAUDE_BUILTIN_TOOLS, CLAUDE_CODE_EXECUTABLE_ENV, claudeCodeExecutable } from "./provider.js";
 export type {
   ClaudeProviderOptions,
   ClaudeQueryFn,

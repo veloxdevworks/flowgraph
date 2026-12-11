@@ -93,14 +93,17 @@ A dry run walks a real graph without calling a model. Every provider name a node
 
 - ignores `with.thinking` (and runs nodes that have a sandbox profile),
 - calls no tools, so no tool or MCP server has side effects,
-- fills `with.schema` at every level: nested objects get their properties (required ones always), arrays get `minItems` items (at least one when `items` is described), and `enum`, `const`, `default`, `format`, length and range limits are honored. `pattern` is not.
+- never connects to MCP servers (and never starts an OAuth flow): an agent that lists `tools: [{ mcp: jira, tools: [search] }]` is offered the tool names the graph gives (`jira:search`), and an `mcp` node gets a placeholder result that says the call was not made. Tool names from an agent's AGENT.md default `tools` are offered the same way. A server named without a tool list offers no tools. Because nothing connects, an MCP server or connector this host cannot provide (`MCP_SERVER_UNKNOWN`, `MCP_CONNECTOR_UNKNOWN`) is a warning in a dry run, not an error, so a graph that uses connectors can be dry-run anywhere (`flowgraph validate --dry-run` checks it the same way); a real run still refuses it,
+- fills `with.schema` at every level: nested objects get their properties (required ones always), arrays get `minItems` items (at least one when `items` is described, except a list of plain strings, which gets exactly `minItems` and is usually empty: such lists are typically references like `after` or `dependsOn`, and an invented entry would point at no item), and `enum`, `const`, `default`, `format`, length and range limits are honored. `pattern` is not. Each string gets its own value from its path, `stub:<path>` (`stub:steps[1].id`), so ids and references to them don't collide. A `maxLength` shorter than the path truncates the value, so two such strings can still be equal.
 
-`--dry-run-fixture` scripts the run. Entries are keyed by node id:
+`--dry-run-fixture` scripts the run. Entries are keyed by node id. A map item is `<map id>[<index>]`, or `<map id>[<item id>]` when the map sets `with.id`; the id form wins, so the fixture survives a reordered list:
 
 ```yaml
 nodes:
   draft-plan:
     output: { title: Plan, steps: [{ id: s1, title: First }] }
+  research-wave[auth]: # the map item whose with.id rendered "auth"
+    output: { summary: Auth notes }
   review:              # one output per call; the last one repeats
     outputs:
       - { verdict: revise }
@@ -112,7 +115,7 @@ gates:
     answers: [a, b]
 ```
 
-A scripted output is still checked against the node's schema. A gated node the fixture answers resumes at once (no `interrupt.raised` is emitted; an `interrupt.resumed` event with `dryRun: true` names the gates it answered); a gate it does not answer, or one that rejected the scripted answer, stops the run as usual. Counters start over in each process, so a `resume` starts from the first entry again. Programmatic hosts pass `compileGraph(spec, { dryRun: true | { fixture } | { fixturePath } })`; `RunService` dry runs use the same stand-in.
+When the node has `with.schema`, an object output is deep-merged over the schema stub (objects merge key by key; arrays and other values replace), so a fixture lists only the fields it cares about. The merged output is still checked against the node's schema, so a fixture value of the wrong type still fails the node. A fixture that left out required fields on purpose to test a schema failure now passes, because the stub fills the gaps; give a wrong-typed value instead. An array in a fixture replaces the stub's array whole, so each item must list every required field. A map item is keyed `<map>[<with.id>]` (a numeric id as its string form) ahead of `<map>[<index>]`. A gated node the fixture answers resumes at once (no `interrupt.raised` is emitted; an `interrupt.resumed` event with `dryRun: true` names the gates it answered); a gate it does not answer, or one that rejected the scripted answer, stops the run as usual. Counters start over in each process, so a `resume` starts from the first entry again. Programmatic hosts pass `compileGraph(spec, { dryRun: true | { fixture } | { fixturePath } })`; `RunService` dry runs use the same stand-in.
 
 **Placement (`--targets`):**
 
@@ -145,6 +148,8 @@ flowgraph validate ./my.graph.yaml --strict --format json
 - Loads and parses the graph, then lints it. It does not run the graph, call a model, or load `imports` modules (`nodes`, `providers`, `reducers`). Skill, agent and subgraph aliases are read as data.
 - Map bodies, inline subgraph `spec` blocks and `uses:` subgraph files are linted like the graph itself; a file's diagnostics name that file ([02 §11](./02-graph-spec.md#11-validation--diagnostics)).
 - A node type that is not already registered is an error. On a graph that declares a `nodes` import, that type — including a typo — is a warning, `PLUGIN_TYPE_UNRESOLVED`, because validate does not load the module. A `custom:` reducer is an error unless a `reducers` import is declared, in which case it is a warning, `UNREGISTERED_REDUCER`. `flowgraph run` loads those modules when the graph executes.
+- MCP host checks (`MCP_SERVER_UNKNOWN`, `MCP_CONNECTOR_UNKNOWN`) count every server a node, an AGENT.md default `tools` list or a `uses:` subgraph file names. A subgraph file shares its caller's servers, so the caller must declare them; each subgraph's agents resolve from that file's folder.
+- `--dry-run` checks the graph as `run --dry-run` will: those two MCP errors are warnings, because a dry run connects to no MCP server. Run it in CI before a dry run of a graph that uses connectors. Plain `validate` still reports them as errors, as a real run would.
 - `--strict` promotes warnings to errors.
 - `--format json` emits machine-readable diagnostics.
 - Exit `2` on errors; `0` on success.

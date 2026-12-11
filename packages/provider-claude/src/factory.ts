@@ -28,6 +28,8 @@ export interface ClaudeProviderFromConfigOptions {
   secrets?: readonly SecretDeclarationEntry[] | undefined;
   /** Host-supplied environment for the Claude Code child (see `ClaudeProviderOptions.env`); never from graph YAML. */
   env?: Record<string, string> | (() => Record<string, string> | undefined);
+  /** Host-chosen Claude Code executable (see ClaudeProviderOptions). Not settable from graph YAML. */
+  pathToClaudeCodeExecutable?: string;
 }
 
 export async function createClaudeProviderFromConfig(
@@ -60,6 +62,7 @@ export async function createClaudeProviderFromConfig(
     // wholesale, so it cannot override apiKey, permissionMode or the like.
     ...(cfg.options?.models ? { models: cfg.options.models } : {}),
     ...(options.env ? { env: options.env } : {}),
+    ...(options.pathToClaudeCodeExecutable ? { pathToClaudeCodeExecutable: options.pathToClaudeCodeExecutable } : {}),
   };
 
   return createClaudeProvider(providerOpts);

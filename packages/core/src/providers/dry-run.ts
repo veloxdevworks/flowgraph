@@ -25,8 +25,13 @@
  *     answers: [a, b]
  * ```
  *
- * Nodes and gates are keyed by node id. A gate the fixture does not answer
- * stops the run as usual. Counters start over in each process that compiles
+ * Nodes and gates are keyed by node id. A map item is `<map id>[<index>]`, or
+ * `<map id>[<item id>]` when the map sets `with.id` (the id wins over the
+ * index, so a fixture keeps working when the list is reordered). When the node
+ * has `with.schema`, an object output is deep-merged over the schema stub, so
+ * it only needs the fields it cares about. Schema stubs give each string its
+ * own value, `stub:<path>` (`stub:items[1].id`), so ids never collide. A gate
+ * the fixture does not answer stops the run as usual. Counters start over in each process that compiles
  * the graph (a Desktop resume compiles again).
  */
 
@@ -164,12 +169,16 @@ export class DryRun {
     return this.fixture.nodes?.[nodeId] !== undefined;
   }
 
-  /** The fixture's next output for a node, or undefined when it has none. */
-  nextOutput(nodeId: string): { value: unknown } | undefined {
-    const entry = this.fixture.nodes?.[nodeId];
+  /**
+   * The fixture's next output for a node, or undefined when it has none. `alias`
+   * is another key for the same node (a map item's `<map>[<item id>]`); it wins.
+   */
+  nextOutput(nodeId: string, alias?: string): { value: unknown } | undefined {
+    const key = alias !== undefined && this.fixture.nodes?.[alias] !== undefined ? alias : nodeId;
+    const entry = this.fixture.nodes?.[key];
     if (!entry) return undefined;
-    const n = this.calls.get(nodeId) ?? 0;
-    this.calls.set(nodeId, n + 1);
+    const n = this.calls.get(key) ?? 0;
+    this.calls.set(key, n + 1);
     return { value: entry.outputs ? pick(entry.outputs, n) : entry.output };
   }
 
@@ -195,14 +204,17 @@ export class DryRun {
         toolResults[tool.name] = result;
       }
     }
-    const scripted = this.nextOutput(ctx.node.nodeId);
+    const scripted = this.nextOutput(ctx.node.nodeId, mapItemAlias(ctx.node));
+    const stubbed = () => stubFromSchema(req.schema, { text: req.prompt, toolResults, distinctStrings: true });
     const output = scripted
-      ? scripted.value
+      ? req.schema && isRecord(scripted.value)
+        ? deepMerge(stubbed(), scripted.value)
+        : scripted.value
       : req.schema
-        ? stubFromSchema(req.schema, { text: req.prompt, toolResults })
+        ? stubbed()
         : { text: req.prompt, toolResults };
     const text = typeof output === "string" ? output : JSON.stringify(output);
-    const usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+    const usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0, costUSD: 0 };
     ctx.emit("usage", usage);
     return {
       output,
@@ -216,6 +228,20 @@ export class DryRun {
       stopReason: "done",
     };
   }
+}
+
+/** `<map id>[<item id>]` for a map item whose map sets `with.id`. */
+function mapItemAlias(node: unknown): string | undefined {
+  const item = (node as { mapItem?: { mapId?: unknown; key?: unknown } } | undefined)?.mapItem;
+  return item && typeof item.mapId === "string" && typeof item.key === "string" ? `${item.mapId}[${item.key}]` : undefined;
+}
+
+/** `over` merged into `base`: objects merge key by key, anything else (arrays included) is replaced. */
+export function deepMerge(base: unknown, over: unknown): unknown {
+  if (!isRecord(base) || !isRecord(over)) return over;
+  const out: Record<string, unknown> = { ...base };
+  for (const [key, value] of Object.entries(over)) out[key] = key in base ? deepMerge(base[key], value) : value;
+  return out;
 }
 
 /** The dry run a compile option asks for, or undefined when it asks for none. */

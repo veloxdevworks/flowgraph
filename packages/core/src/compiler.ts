@@ -35,7 +35,7 @@ import type { NodeResult } from "./registry.js";
 import { createMapMemo, mapMemoGeneration, clearMapMemo } from "./runtime/map-memo.js";
 import { buildStateAnnotation, channelReducerAndDefault, reduceMapCollect, REPLAY_WORKSPACE_CHANNEL, WORKSPACE_CHANNEL, WORKSPACE_NODES_CHANNEL, ONCE_CHANNEL, MAP_COLLECT_CHANNEL, MAP_TASK_CHANNEL, SERVICES_CHANNEL, WORKTREES_CHANNEL, ISSUES_CHANNEL, RESERVED_STATE_CHANNELS, RUN_MEMORY_CHANNEL } from "./runtime/state-annotation.js";
 import { createRunMemory, nodeMemory, RUN_MEMORY, type RunMemoryOp, type RunMemoryState } from "./memory/run-memory.js";
-import { canonicalWorkspace, savedWorkspace, workspaceDeclarations, assertWorkspaceDeclarations, workspaceError } from "./runtime/thread-workspace.js";
+import { canonicalWorkspace, savedWorkspace, workspaceDeclarations, assertWorkspaceDeclarations, inlinedSubgraphPaths, workspaceError } from "./runtime/thread-workspace.js";
 import { FlowgraphMemorySaver } from "./checkpoint/memory-saver.js";
 import {
   checkpointPrunedError,
@@ -91,6 +91,7 @@ import { createPluginProvider, providerConfigDiagnostics, type ProviderAdapter, 
 import { hostSupportDiagnostics } from "./runtime/host-support.js";
 import { GRAPH_PROVIDERS, type GraphProviders } from "./providers/registry.js";
 import { dryRunFrom, type DryRun, type DryRunOptions } from "./providers/dry-run.js";
+import { dryRunMcpHub } from "./mcp/dry-run-hub.js";
 import { isSameProvider } from "./providers/identity.js";
 import { ReplayStore, RUN_SCOPE_KEY, replayNodeKey, replayStoreFromInterrupts, runScopeOf, runSignalOf, type RunScope } from "./providers/replay-cache.js";
 import { collectMapResults, mapItemDeps, mapSyntheticIds, planMapDependencies, readyMapItems, runMapItem, type MapPlan, type MapTask } from "./nodes/map.js";
@@ -607,6 +608,7 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
   }
   const publicNodeId = (id: string): string => authoredMapNames.get(id) ?? id;
   const declarations = await workspaceDeclarations(graphSpec, assembled.graphDir, !opts.nodePolicy?.blockSubgraphFiles);
+  const inlinedSubgraphs = inlinedSubgraphPaths(graphSpec);
   const explicitWorkspace = opts.workspace !== undefined
     ? path.resolve(opts.cwd ?? process.cwd(), opts.workspace)
     : graphSpec.runtime?.workspace?.trim() ? resolveGraphWorkspace(graphSpec, assembled.graphDir) : undefined;
@@ -627,7 +629,7 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
     if (tuple && !pinned && !replay && explicit === undefined) {
       throw workspaceError("THREAD_WORKSPACE_REQUIRED", "This older checkpoint has no saved execution workspace. Recompile with workspace set to the known original folder (or restore its explicit runtime.workspace) before continuing; the current working directory is not safe evidence.");
     }
-    assertWorkspaceDeclarations(values, declarations);
+    assertWorkspaceDeclarations(values, declarations, inlinedSubgraphs);
     return {
       root: pinned ?? explicit ?? replay ?? initialWorkspace,
       replay,
@@ -1339,12 +1341,13 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
         if (pending.length) {
           if (mode === "continue") {
             if (!isPauseInterrupt(pending.map(toInterruptInfo))) throw resumeValueRequiredError(threadId);
-            payload = new Command({ resume: Object.fromEntries(interruptIds(pending).map(id => [id, true])) });
+            payload = pauseContinueCommand(pending);
           } else {
-            let answer = payload instanceof Command ? payload.resume : (runOpts as ResumeOptions).resume;
-            if (answer === undefined && isPauseInterrupt(pending.map(toInterruptInfo))) answer = true;
-            if (answer === undefined) throw resumeValueRequiredError(threadId);
-            payload = resumeCommand(answer, pending, threadId);
+            const answer = payload instanceof Command ? payload.resume : (runOpts as ResumeOptions).resume;
+            // A pause has no answer: whatever was passed, send the value only a pause consumes.
+            if (isPauseInterrupt(pending.map(toInterruptInfo))) payload = pauseContinueCommand(pending);
+            else if (answer === undefined) throw resumeValueRequiredError(threadId);
+            else payload = resumeCommand(answer, pending, threadId);
           }
         } else if (snap.next.length > 0) payload = null;
         else throw threadAdmissionError("THREAD_NOT_WAITING", threadId, "has no pending work or decision; no checkpoint was changed.");
@@ -1376,7 +1379,9 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
       if (!overrides.prepared) adoptThreadRunClaim(checkpointer ?? compiledLg, threadId, claim);
       try {
         payload = await validateAdmission(payload, runOpts, mode);
-        const accounting = await UsageLedger.open(checkpointer ?? compiledLg, threadId, graphSpec.runtime?.budget);
+        const accounting = await UsageLedger.open(checkpointer ?? compiledLg, threadId, graphSpec.runtime?.budget, {
+          providerModels: Object.fromEntries(Object.entries(graphSpec.providers ?? {}).map(([name, cfg]) => [name, (cfg as { model?: string }).model])),
+        });
         return await withSecretRedaction((baseCtx as Record<symbol, unknown>)[SECRET_REDACTION] as SecretRedaction, () => withUsageLedger(accounting, () => invokeOwned(payload, runOpts, mode, overrides)));
       } finally { await claim.release(); }
     }, { from: assembled.runId, to: runId });
@@ -1485,9 +1490,7 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
         // value is not refused when several interrupts are waiting.
         const pending = (snap?.tasks ?? []).flatMap((t) => t.interrupts ?? []);
         if (!isPauseInterrupt(pending.map(toInterruptInfo))) throw resumeValueRequiredError(continueOpts.threadId);
-        payload = new Command({
-          resume: Object.fromEntries(interruptIds(pending).map((id) => [id, true])),
-        });
+        payload = pauseContinueCommand(pending);
       }
     }
     return executeInvoke(payload, continueOpts, "continue", overrides);
@@ -1513,10 +1516,11 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
       if (hasInterrupt) {
         // A missing answer is not a denial: fail before anything runs and leave the interrupt pending.
         const pending = (snap?.tasks ?? []).flatMap((t) => t.interrupts ?? []);
-        const answer = resumeOpts.resume === undefined && isPauseInterrupt(pending.map(toInterruptInfo)) ? true : resumeOpts.resume;
         const expired = timeoutResumeCommand(snap, clock());
-        if (answer === undefined && !expired) throw resumeValueRequiredError(resumeOpts.threadId);
-        payload = answer === undefined ? expired! : resumeCommand(answer, pending, resumeOpts.threadId);
+        // A pause has no answer: whatever was passed, send the value only a pause consumes.
+        if (isPauseInterrupt(pending.map(toInterruptInfo))) payload = pauseContinueCommand(pending);
+        else if (resumeOpts.resume === undefined && !expired) throw resumeValueRequiredError(resumeOpts.threadId);
+        else payload = resumeOpts.resume === undefined ? expired! : resumeCommand(resumeOpts.resume, pending, resumeOpts.threadId);
       }
       // Static breakpoints pause with empty task.interrupts and a non-empty
       // `next`. LangGraph continues those with null input, not Command({ resume }).
@@ -1845,7 +1849,8 @@ async function assembleCompiledLangGraph(
   const pluginCompileError = compileRegistry.runCompileValidators(spec).find((d) => d.severity === "error");
   if (pluginCompileError) throw new Error(`${pluginCompileError.path ?? "graph"}: ${pluginCompileError.message}`);
   // A policy that refuses MCP also withholds the host's hub, so nothing in the run can reach it.
-  const mcpHub = opts.nodePolicy?.blockMcp ? undefined : opts.mcp;
+  // A dry run never reaches MCP either: its hub lists the tool names the graph gives and calls nothing.
+  const mcpHub = opts.nodePolicy?.blockMcp ? undefined : dryRun ? dryRunMcpHub(spec) : opts.mcp;
   const toolWiring: ToolWiring = { mcp: mcpHub };
   const compiledNodes = new Map<string, ReturnType<NodeFactory["build"]>>();
   const sharedHistory = sharedHistoryChannels(spec.nodes as unknown as Array<Record<string, unknown>>);
@@ -2064,6 +2069,7 @@ async function assembleCompiledLangGraph(
       const runMeta = (runScopeOf(lgConfig)?.meta ?? baseCtx.meta ?? { runId, graph: spec.metadata.name, startedAt: "" }) as RunMeta;
 
       // Graceful pause: park before this node so continueRun can resume it.
+      consumePauseContinue(lgConfig);
       const pauseSignal = runScopeOf(lgConfig)?.pauseSignal;
       if (pauseSignal?.aborted) {
         const data = withReplayData(undefined, runScopeOf(lgConfig), nodeSpec.id);
@@ -2441,6 +2447,33 @@ async function assembleCompiledLangGraph(
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
+
+/**
+ * The resume value continue sends for a graceful pause. LangGraph hands resume
+ * values to a node's interrupts by position, so when the node a pause parked
+ * runs again, a gate in it would read a plain `true` as its own answer and pass
+ * unasked. The node takes this value first (`consumePauseContinue`), leaving
+ * the gate to ask.
+ */
+const PAUSE_CONTINUE = Object.freeze({ __flowgraphPauseContinue: true });
+
+/** Continue every pending pause, keyed by interrupt id so each lands in its own node's resume list. */
+function pauseContinueCommand(pending: ReadonlyArray<{ id?: string }>): Command {
+  return new Command({ resume: Object.fromEntries(interruptIds(pending).map((id) => [id, PAUSE_CONTINUE])) });
+}
+
+function isPauseContinue(value: unknown): boolean {
+  return !!value && typeof value === "object" && (value as { __flowgraphPauseContinue?: unknown }).__flowgraphPauseContinue === true;
+}
+
+/** If this task's next resume value is a pause's continue, take it before the node runs. */
+function consumePauseContinue(lgConfig: LangGraphRunnableConfig | undefined): void {
+  const pad = (lgConfig?.configurable as Record<string, unknown> | undefined)?.["__pregel_scratchpad"] as
+    | { interruptCounter?: number; resume?: unknown[] }
+    | undefined;
+  if (!pad || !Array.isArray(pad.resume) || typeof pad.interruptCounter !== "number") return;
+  if (isPauseContinue(pad.resume[pad.interruptCounter + 1])) lgInterrupt({ reason: "paused", __flowgraphPause: true });
+}
 
 function isPauseInterrupt(interrupts: InterruptInfo[]): boolean {
   if (interrupts.length === 0) return false;
@@ -3659,6 +3692,7 @@ function addCheckpointedMap(
       const signal = lgConfig?.signal ?? runSignalOf(lgConfig, ctx.baseCtx.signal);
       const run = await mapLimit(() => ctx.executionLimit(() => {
         const runScope = runScopeOf(lgConfig);
+        consumePauseContinue(lgConfig);
         if (runScope?.pauseSignal?.aborted) {
           const data = withReplayData(undefined, runScope, itemId);
           lgInterrupt({ reason: "paused", __flowgraphPause: true, ...(data !== undefined ? { data } : {}) });

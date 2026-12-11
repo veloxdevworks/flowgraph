@@ -458,9 +458,9 @@ MCP OAuth tokens (`.flowgraph/mcp-oauth/`) and LLM API keys are independent. For
 
 ## 9. Cost & pricing tables
 
-Adapters may report `costUSD`; media providers may also supply pre-call estimates. The runtime does not invent vendor prices or provide an overridable pricing table.
+Adapters may report `costUSD`; media providers may also supply pre-call estimates. The runtime ships no vendor prices; for providers that report tokens only, the graph can list its own rates in `runtime.budget.prices` (see [Prices for providers that report tokens only](07-runtime-and-execution.md#prices-for-providers-that-report-tokens-only)).
 
-**LangChain vendors (including Bedrock):** the adapter records tokens after every real model call, including native structured finalization, before executing tools. It does not populate `costUSD`. Offline validation emits `BUDGET_USD_UNPRICED` when a LangChain node (including a configured alias) uses `budget.maxUSD`; runtime accounting also warns about unpriced calls. Use `maxTokens` or a provider that reports prices. An unpriced call never becomes a known zero-dollar call.
+**LangChain vendors (including Bedrock):** the adapter records tokens after every real model call, including native structured finalization, before executing tools. It does not populate `costUSD`; list the model's rates in `runtime.budget.prices` (see [Prices for providers that report tokens only](07-runtime-and-execution.md#prices-for-providers-that-report-tokens-only)) so `maxUSD` can cap it. Offline validation emits `BUDGET_USD_UNPRICED` when a LangChain or Cursor node (including a configured alias) uses `budget.maxUSD` and neither its model nor its provider has a price; runtime accounting also warns about unpriced calls. An unpriced call never becomes a known zero-dollar call.
 
 ## 10. Agent completion and retries
 

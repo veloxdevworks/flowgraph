@@ -276,6 +276,7 @@ export type { McpHub, McpToolInfo, McpToolAnnotations, McpServerLaunch, McpServe
 export { launchConfigFromDef, withLaunchConfigs } from "./mcp/types.js";
 export { acquireThreadRun, inspectThreadRun, releaseThreadRun, defaultThreadRunOwner, type ThreadRunClaim, type ThreadRunCoordinator, type ThreadRunOwner, type ThreadRunInfo } from "./checkpoint/execution-claim.js";
 export { expandMcpTools, requireMcpHub, mcpToolName, parseMcpToolName, isMcpToolRef } from "./mcp/expand.js";
+export { dryRunMcpHub, mcpToolNamesInSpec } from "./mcp/dry-run-hub.js";
 export type { McpToolRef } from "./mcp/expand.js";
 export { resolveSkillPath } from "./skill-resolver.js";
 export type { SkillAliasMap, SkillResolverOptions } from "./skill-resolver.js";
@@ -286,7 +287,7 @@ export { discoverAgentUses } from "./discover-agents.js";
 export { loadAgentDef } from "./agents/loader.js";
 export type { AgentDef, AgentFrontMatter } from "./agents/schema.js";
 export { AgentFrontMatterSchema } from "./agents/schema.js";
-export { preflightGraphSkills, preflightGraphAgents, preflightGraphRequires } from "./preflight-graph.js";
+export { preflightGraphSkills, preflightGraphAgents, preflightGraphRequires, graphWithAgentDefaults, mcpHostView, applyAgentDefaults } from "./preflight-graph.js";
 export type { PreflightGraphOptions, PreflightGraphResult } from "./preflight-graph.js";
 export { bundleGraphForRemote } from "./runtime/bundle-graph.js";
 export type { BundleResult, BundleGraphOptions } from "./runtime/bundle-graph.js";

@@ -100,3 +100,55 @@ describe("graph source records", () => {
     await expect(fs.stat(path.join(dir, "runs", "t_1", "graph-source.json"))).resolves.toBeTruthy();
   });
 });
+
+describe("resuming on the bundled graph a thread started with", () => {
+  const gated = (uses: Record<string, unknown>): GraphSpec => ({
+    apiVersion: "flowgraph/v1",
+    kind: "Graph",
+    metadata: { name: "gated" },
+    nodes: [
+      { id: "gate", type: "hitl", with: { mode: "approve", message: "Go?" } },
+      { id: "call", type: "subgraph", ...uses },
+    ],
+    edges: [
+      { from: "START", to: "gate" },
+      { from: "gate", to: "call" },
+      { from: "call", to: "END" },
+    ],
+  } as unknown as GraphSpec);
+
+  async function pausedOnFile() {
+    const { MemorySaver } = await import("@langchain/langgraph");
+    const { compileGraph } = await import("../compiler.js");
+    const checkpointer = new MemorySaver();
+    const spec = gated({ uses: "./child.graph.yaml" });
+    const started = await compileGraph(spec, { cwd: dir, checkpointer });
+    expect((await started.run({ threadId: "t", onInterrupt: "fail" })).status).toBe("interrupted");
+    return { checkpointer, spec, compileGraph };
+  }
+
+  it("resumes when the subgraph file is inlined, as a host does after the files changed or moved", async () => {
+    const { checkpointer, spec, compileGraph } = await pausedOnFile();
+    const { bundled } = await fingerprintGraphSource(spec, { graphDir: dir });
+    await fs.rm(path.join(dir, "child.graph.yaml"));
+    const resumed = await compileGraph(bundled, { cwd: dir, checkpointer });
+    const result = await resumed.resume({ threadId: "t", resume: true, onInterrupt: "fail" });
+    expect(result.status).toBe("completed");
+  });
+
+  it("still refuses an inlined child whose workspace declaration changed", async () => {
+    const { checkpointer, spec, compileGraph } = await pausedOnFile();
+    const { bundled } = await fingerprintGraphSource(spec, { graphDir: dir });
+    const call = bundled.nodes.find((n) => n.id === "call") as unknown as { spec: GraphSpec };
+    call.spec = { ...call.spec, runtime: { ...call.spec.runtime, workspace: "./elsewhere" } };
+    const resumed = await compileGraph(bundled, { cwd: dir, checkpointer });
+    await expect(resumed.resume({ threadId: "t", resume: true, onInterrupt: "fail" })).rejects.toThrow("THREAD_WORKSPACE_MISMATCH");
+  });
+
+  it("still refuses a subgraph file swapped for another file", async () => {
+    const { checkpointer, compileGraph } = await pausedOnFile();
+    await fs.writeFile(path.join(dir, "other.graph.yaml"), yaml.stringify(child("two")));
+    const resumed = await compileGraph(gated({ uses: "./other.graph.yaml" }), { cwd: dir, checkpointer });
+    await expect(resumed.resume({ threadId: "t", resume: true, onInterrupt: "fail" })).rejects.toThrow("THREAD_WORKSPACE_MISMATCH");
+  });
+});

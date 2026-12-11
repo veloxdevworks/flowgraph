@@ -4,6 +4,8 @@ import { parseYamlFrontMatter, YamlFrontMatterError } from "@flowgraph/skills";
 import type { Diagnostic } from "@flowgraph/spec";
 import { AgentFrontMatterSchema, type AgentDef } from "./schema.js";
 
+const DEFAULT_FIELDS = ["input", "provider", "model", "thinking", "tools", "schema", "sandbox"] as const;
+
 /**
  * Load and parse an AGENT.md file (or a directory containing one).
  */
@@ -60,7 +62,28 @@ export async function loadAgentDef(
       ],
     };
   }
-  const frontMatterResult = AgentFrontMatterSchema.safeParse(parsed.data);
+  // Defaults added after AGENT.md files were already in use (some written for
+  // other tools, such as Claude Code's `tools: Read, Grep`). A value that does not
+  // fit is dropped with a warning instead of failing the whole agent.
+  let data = parsed.data;
+  if (data && typeof data === "object" && !Array.isArray(data)) {
+    const kept: Record<string, unknown> = { ...(data as Record<string, unknown>) };
+    for (const key of DEFAULT_FIELDS) {
+      if (!(key in kept)) continue;
+      const field = AgentFrontMatterSchema.shape[key].safeParse(kept[key]);
+      if (field.success) continue;
+      delete kept[key];
+      diagnostics.push({
+        severity: "warning",
+        code: "AGENT_FIELD_IGNORED",
+        file: resolvedPath,
+        path: key,
+        message: `${resolvedPath}: ${key} is ignored: ${field.error.issues[0]?.message ?? "invalid value"} (see docs/16-agents.md for the flowgraph shape)`,
+      });
+    }
+    data = kept;
+  }
+  const frontMatterResult = AgentFrontMatterSchema.safeParse(data);
 
   if (!frontMatterResult.success) {
     for (const issue of frontMatterResult.error.issues) {

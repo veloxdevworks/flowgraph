@@ -209,6 +209,9 @@ function isGraphFileRef(ref: string): boolean {
   return ref.endsWith(".yaml") || ref.endsWith(".yml") || ref.startsWith(".") || ref.includes("/") || ref.includes("\\");
 }
 
+/** Built-in providers that report tokens but no USD price. */
+const TOKENS_ONLY_BUILT_INS = new Set(["langchain", "cursor"]);
+
 export interface ValidateSpecOptions {
   /** Optional node/reducer registry (for example the registry returned by `loadGraphImports`). */
   registry?: NodeRegistry;
@@ -225,13 +228,20 @@ export function validateSpec(spec: GraphSpec, opts: ValidateSpecOptions = {}): D
   // The remaining passes walk every place a nested graph is used, without a depth limit.
   if (diagnostics.some((d) => GRAPH_SHAPE_CODES.has(d.code))) return diagnostics;
 
-  if (spec.runtime?.budget?.maxUSD !== undefined) walkNodes(spec, node => {
+  if (spec.runtime?.budget?.maxUSD !== undefined) walkNodes(spec, (node, nodePath) => {
     const provider = typeof node.provider === "string" ? node.provider : spec.config?.defaults?.provider;
     const modelNode = String(node.type) === "agent" || (node.type === "router" && (node.with as { mode?: string } | undefined)?.mode === "model");
-    if (modelNode && (!provider || provider === "langchain" || spec.providers?.[provider]?.kind === "langchain")) {
-      diagnostics.push({ severity: "warning", code: "BUDGET_USD_UNPRICED", path: `nodes.${node.id}`,
-        message: "LangChain reports tokens without model pricing; maxUSD cannot cap those calls. Use maxTokens or a provider that reports costUSD." });
-    }
+    // A name with no `providers:` entry is a built-in or host-registered provider; built-in names keep their kind.
+    const kind = provider ? spec.providers?.[provider]?.kind ?? (TOKENS_ONLY_BUILT_INS.has(provider) ? provider : undefined) : undefined;
+    const tokensOnly = !provider || kind === "langchain" || kind === "cursor";
+    if (!modelNode || !tokensOnly) return;
+    const prices = spec.runtime?.budget?.prices ?? {};
+    const nodeModel = typeof node.model === "string" ? node.model : undefined;
+    const providerModel = provider ? (spec.providers?.[provider] as { model?: string } | undefined)?.model : undefined;
+    const model = nodeModel ?? providerModel ?? (provider === spec.config?.defaults?.provider ? spec.config?.defaults?.model : undefined);
+    if ((model !== undefined && prices[model]) || (provider !== undefined && prices[provider])) return;
+    diagnostics.push({ severity: "warning", code: "BUDGET_USD_UNPRICED", path: nodePath,
+      message: `${kind === "cursor" ? "Cursor" : "LangChain"} reports tokens without a USD price; maxUSD cannot cap these calls. Add ${model ? `"${model}"` : `"${provider ?? "<provider>"}"`} to runtime.budget.prices, or use maxTokens.` });
   });
   diagnostics.push(...graphLintDiagnostics(spec, reg));
   diagnostics.push(...reg.runValidators(spec));

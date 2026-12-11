@@ -232,8 +232,12 @@ export async function runMapItem(
   const innerNodeSpec = { ...innerSpec, id: ctx.nodeId, with: mergedConfig };
   const compiledInner = factory.build(buildCtx, innerNodeSpec, mergedConfig);
 
-  const childCtx: NodeRunContext & { _input: Record<string, unknown> } = {
+  // The item's `with.id`, so a dry-run fixture can key it by id instead of position.
+  const itemKey = config.id !== undefined ? renderDeep(config.id, itemScope) : undefined;
+  const childCtx: NodeRunContext & { _input: Record<string, unknown>; mapItem: { mapId: string; index: number; key?: string } } = {
     ...ctx,
+    // A numeric id (`{{ t.n }}`) keys the item as its string form, as a fixture names it.
+    mapItem: { mapId, index: task.index, ...((typeof itemKey === "string" && itemKey) || typeof itemKey === "number" ? { key: String(itemKey) } : {}) },
     nodeId: `${mapId}[${task.index}]`,
     nodeType: innerType,
     _input: renderedInput,

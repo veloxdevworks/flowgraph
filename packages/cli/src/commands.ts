@@ -3,7 +3,7 @@ import { Command } from "commander";
 import pc from "picocolors";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { graphEdges, loadGraph, readThreadWorkspace, resolveGraphWorkspace, validateSpec, memoryHostDiagnostics, hostSupportDiagnostics, mcpHostDiagnostics, compileGraph, DryRun, consoleSink, loadGraphImports, readGraphImportAliases, withUnresolvedImports, preflightGraphSkills, preflightGraphAgents, preflightGraphRequires, closeWebhookServers, PlacementUnsatisfiedError, decodeCliInput, resolveGraphInput, isInputValidationError, type RunOptions, type ResumeOptions, type InterruptInfo, type RunResult } from "@flowgraph/core";
+import { graphEdges, loadGraph, readThreadWorkspace, resolveGraphWorkspace, validateSpec, memoryHostDiagnostics, hostSupportDiagnostics, mcpHostDiagnostics, compileGraph, DryRun, consoleSink, loadGraphImports, readGraphImportAliases, withUnresolvedImports, preflightGraphSkills, preflightGraphAgents, preflightGraphRequires, graphWithAgentDefaults, mcpHostView, closeWebhookServers, PlacementUnsatisfiedError, decodeCliInput, resolveGraphInput, isInputValidationError, type RunOptions, type ResumeOptions, type InterruptInfo, type RunResult } from "@flowgraph/core";
 import { isError, generateJsonSchema, type Diagnostic } from "@flowgraph/spec";
 import { buildRecoveryCommand } from "./recovery-command.js";
 import { buildMediaCommand } from "./media-command.js";
@@ -180,8 +180,9 @@ program
   .description("Validate a graph spec (offline, no side effects)")
   .option("--preflight", "Also check skill env deps")
   .option("--strict", "Treat warnings as errors")
+  .option("--dry-run", "Check the graph as `run --dry-run` will: MCP host errors are warnings, since a dry run connects to no MCP server")
   .option("--format <format>", "Output format: pretty|json", "pretty")
-  .action(async (graphRef: string, opts: { preflight?: boolean; strict?: boolean; format?: string }) => {
+  .action(async (graphRef: string, opts: { preflight?: boolean; strict?: boolean; dryRun?: boolean; format?: string }) => {
     const graphPath = await resolveCliGraphRef(graphRef, process.cwd());
     const cwd = path.dirname(path.resolve(process.cwd(), graphPath));
     const { spec, diagnostics: loadDiags } = await loadGraph(path.resolve(process.cwd(), graphPath), { cwd });
@@ -190,15 +191,20 @@ program
     if (spec) {
       // Aliases only. nodes/providers/reducers modules stay unloaded.
       const imported = readGraphImportAliases(spec);
+      // Host checks see AGENT.md default tools as uses, as the run will.
+      const hostView = await graphWithAgentDefaults(spec, { cwd, agentAliases: imported.agentAliases });
       allDiags.push(...withUnresolvedImports(spec, [
         ...validateSpec(spec),
         ...memoryHostDiagnostics(spec, { memoryBackends: CLI_MEMORY_BACKENDS, hostName: "flowgraph CLI" }),
         ...hostSupportDiagnostics(spec, { hostName: "flowgraph CLI" }),
-        ...mcpHostDiagnostics(spec, { hostName: "flowgraph CLI" }),
+        ...dryRunMcpSeverity(
+          mcpHostDiagnostics(await mcpHostView(spec, { cwd, agentAliases: imported.agentAliases }), { hostName: "flowgraph CLI" }),
+          opts.dryRun === true,
+        ),
       ]));
 
       if (opts.preflight) {
-        const pf = await preflightGraphSkills(spec, {
+        const pf = await preflightGraphSkills(hostView, {
           cwd,
           skillAliases: imported.skillAliases,
         });
@@ -286,12 +292,19 @@ program
     const graphDir = path.dirname(path.resolve(cwd, graphPath));
 
     const imported = await loadGraphImports(spec, { cwd: graphDir });
+    // Host checks see AGENT.md default tools as uses, as the run will.
+    const hostView = await graphWithAgentDefaults(spec, { cwd: graphDir, agentAliases: imported.agentAliases });
 
     const lintDiags = [
       ...validateSpec(spec, { registry: imported.registry }),
       ...memoryHostDiagnostics(spec, { memoryBackends: CLI_MEMORY_BACKENDS, hostName: "flowgraph CLI" }),
       ...hostSupportDiagnostics(spec, { hostName: "flowgraph CLI" }),
-      ...mcpHostDiagnostics(spec, { hostName: "flowgraph CLI" }),
+      // A dry run connects to no MCP server (its hub lists tool names from the graph), so a
+      // server this host cannot reach is a warning then, not a reason to refuse the run.
+      ...dryRunMcpSeverity(
+        mcpHostDiagnostics(await mcpHostView(spec, { cwd: graphDir, agentAliases: imported.agentAliases }), { hostName: "flowgraph CLI" }),
+        opts.dryRun === true,
+      ),
     ];
     const fatalDiags = uniqueDiagnostics([...loadDiags, ...lintDiags]).filter(isError);
     if (fatalDiags.length > 0) {
@@ -299,10 +312,10 @@ program
       printDiagnostics(fatalDiags, graphPath);
       throw Object.assign(new Error(`Graph validation failed: ${fatalDiags[0]?.message ?? "invalid graph"}`), {code:"GRAPH_VALIDATION_FAILED",exitCode:2});
     }
-    const hostWarnings = lintDiags.filter((d) => d.severity === "warning" && d.code === "TRIGGERS_HOST_UNSUPPORTED");
+    const hostWarnings = lintDiags.filter((d) => d.severity === "warning" && (d.code === "TRIGGERS_HOST_UNSUPPORTED" || dryRunDowngraded.has(d)));
     if (hostWarnings.length) printDiagnostics(hostWarnings, graphPath);
 
-    const preflight = await preflightGraphSkills(spec, {
+    const preflight = await preflightGraphSkills(hostView, {
       cwd: graphDir,
       skillAliases: imported.skillAliases,
     });
@@ -354,12 +367,15 @@ program
         ? [consoleSink({ format: "pretty" })]
         : [];
 
-    const mcpOpt = await mcpHubForRun(
-      spec,
-      cwd,
-      { json: opts.json, noMcpOauth: opts.noMcpOauth },
-      (msg) => opts.json ? console.error(msg) : printInfo(msg),
-    );
+    // A dry run never connects to MCP servers (no OAuth prompt either): compile gives it a stand-in hub.
+    const mcpOpt: Awaited<ReturnType<typeof mcpHubForRun>> = opts.dryRun
+      ? {}
+      : await mcpHubForRun(
+          spec,
+          cwd,
+          { json: opts.json, noMcpOauth: opts.noMcpOauth },
+          (msg) => opts.json ? console.error(msg) : printInfo(msg),
+        );
     if (opts.dryRunFixture && !opts.dryRun) {
       throw Object.assign(new Error("--dry-run-fixture needs --dry-run"), { code: "USAGE", exitCode: 2 });
     }
@@ -495,7 +511,8 @@ program
 
     const graphDir = path.dirname(path.resolve(cwd, graphPath));
     const imported = await loadGraphImports(spec, { cwd: graphDir });
-    const preflight = await preflightGraphSkills(spec, {
+    const hostView = await graphWithAgentDefaults(spec, { cwd: graphDir, agentAliases: imported.agentAliases });
+    const preflight = await preflightGraphSkills(hostView, {
       cwd: graphDir,
       skillAliases: imported.skillAliases,
     });
@@ -958,3 +975,21 @@ function toAscii(spec: import("@flowgraph/spec").GraphSpec): string {
 }
 
 export { program };
+
+const DRY_RUN_MCP_NOTE = "(dry run: MCP is not connected, so this does not stop the run)";
+
+/** The MCP host errors a dry run can ignore: it connects to no server, so an unknown one cannot fail it. */
+const DRY_RUN_MCP_CODES: ReadonlySet<string> = new Set(["MCP_SERVER_UNKNOWN", "MCP_CONNECTOR_UNKNOWN"]);
+/** Diagnostics `dryRunMcpSeverity` turned into warnings, so the run prints them. */
+const dryRunDowngraded = new WeakSet<Diagnostic>();
+
+/** In a dry run, the MCP host errors in DRY_RUN_MCP_CODES become warnings. Any other error stays one. */
+function dryRunMcpSeverity(diagnostics: Diagnostic[], dryRun: boolean): Diagnostic[] {
+  if (!dryRun) return diagnostics;
+  return diagnostics.map((d) => {
+    if (d.severity !== "error" || !d.code || !DRY_RUN_MCP_CODES.has(d.code)) return d;
+    const warning: Diagnostic = { ...d, severity: "warning", message: `${d.message} ${DRY_RUN_MCP_NOTE}` };
+    dryRunDowngraded.add(warning);
+    return warning;
+  });
+}

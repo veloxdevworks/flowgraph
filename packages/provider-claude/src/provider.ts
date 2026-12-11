@@ -133,7 +133,27 @@ export interface ClaudeProviderOptions {
    * the API key or `TRACEPARENT`, which the adapter sets.
    */
   env?: Record<string, string> | (() => Record<string, string> | undefined);
+  /**
+   * The Claude Code executable the SDK spawns. Default: the
+   * `FLOWGRAPH_CLAUDE_CODE_EXECUTABLE` environment variable, else the SDK's own
+   * per-platform package. Hosts set this when they ship the binary elsewhere.
+   */
+  pathToClaudeCodeExecutable?: string;
   deps?: ClaudeSdkDeps;
+}
+
+/** The env variable a host sets to point every Claude provider at its Claude Code binary. */
+export const CLAUDE_CODE_EXECUTABLE_ENV = "FLOWGRAPH_CLAUDE_CODE_EXECUTABLE";
+
+/** The Claude Code executable to pass to the SDK, if the host chose one. */
+export function claudeCodeExecutable(
+  options: Pick<ClaudeProviderOptions, "pathToClaudeCodeExecutable">,
+  env: NodeJS.ProcessEnv = process.env,
+): string | undefined {
+  const explicit = options.pathToClaudeCodeExecutable?.trim();
+  if (explicit) return explicit;
+  const fromEnv = env[CLAUDE_CODE_EXECUTABLE_ENV]?.trim();
+  return fromEnv || undefined;
 }
 
 export type ClaudeThinkingDefaults = Pick<AgentThinking, "mode" | "budgetTokens" | "effort">;
@@ -456,6 +476,11 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
         settingSources: [],
         abortController,
       };
+
+      const executable = claudeCodeExecutable(options);
+      if (executable) {
+        queryOptions["pathToClaudeCodeExecutable"] = executable;
+      }
 
       const model = effectiveModel(req, options.model);
       if (model) {

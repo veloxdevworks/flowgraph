@@ -1926,6 +1926,14 @@ export const RuntimeSchema = z.object({
       maxUSD: z.number().positive().optional(),
       maxTokens: z.number().int().positive().optional(),
       onExceed: z.union([z.literal("interrupt"), z.literal("fail"), z.literal("warn")]).optional(),
+      /**
+       * USD per million tokens for providers that report tokens but no cost
+       * (LangChain, Cursor). Keys are model ids; a key that names a
+       * `providers:` entry prices that provider's other models.
+       */
+      prices: z
+        .record(z.object({ inputPerMTok: z.number().nonnegative(), outputPerMTok: z.number().nonnegative() }).strict())
+        .optional(),
     })
     .optional(),
   /** Graph-wide defaults for every agent node's `with.context`. */
