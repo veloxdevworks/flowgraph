@@ -80,6 +80,8 @@ describe("Cursor stream parsing", () => {
       { tool: "shell", result: "exit 1", callId: "call-2", isError: true, truncated: { result: true } },
     ]);
     expect(result.steps?.filter((s) => s.type === "tool_result")).toHaveLength(2);
+    const root = events.find((e) => e.type === "span.end" && (e.data as { kind: string }).kind === "invoke_agent")!;
+    expect((root.data as { content?: unknown }).content).toMatchObject({ prompt: "Summarize the README" });
   });
 
   it("emits thinking, task, summary and status as steps", async () => {

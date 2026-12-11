@@ -22,12 +22,12 @@ function spanner(seen: { traceparent?: string }) {
     name: "spanner",
     capabilities: { toolCalling: true, structuredOutput: false, streaming: false },
     async run(_req, ctx) {
-      const spans = agentSpans(ctx, { provider: "spanner", model: "m-1" });
+      const secret = process.env["FG_SPAN_SECRET"] ? await ctx.node.secrets.get("FG_SPAN_SECRET") : undefined;
+      const spans = agentSpans(ctx, { provider: "spanner", model: "m-1", prompt: `go${secret ? ` with ${secret}` : ""}`, system: "be brief" });
       seen.traceparent = spans.traceparent();
       const turn = spans.start("turn", "turn 1");
       const tool = spans.start("tool", "tool Bash", turn, { attrs: { "gen_ai.tool.name": "Bash" } });
       // A tool output that echoes a secret the run resolved.
-      const secret = process.env["FG_SPAN_SECRET"] ? await ctx.node.secrets.get("FG_SPAN_SECRET") : undefined;
       const result = `a\nb${secret ? ` ${secret}` : ""}`;
       ctx.emit("step", { type: "assistant", message: { content: [{ type: "thinking", thinking: "hmm" }] }, durationMs: 3 });
       ctx.emit("step", { type: "status", status: "free text about /secret/path" });
@@ -103,6 +103,7 @@ describe("agent spans", () => {
     const ends = events.filter((e) => e.type === "agent.span.end").map((e) => e.data as Record<string, unknown>);
     expect(ends.map((d) => d["kind"])).toEqual(["tool", "thinking", "turn", "invoke_agent"]);
     expect(ends[0]!["content"]).toEqual({ args: { command: "ls" }, result: "a\nb" });
+    expect(ends.at(-1)!["content"]).toEqual({ prompt: "go", system: "be brief" });
     expect(events.find((e) => e.type === "agent.span.start")?.scope.nodeId).toBe("agent");
   });
 
@@ -151,6 +152,11 @@ describe("agent spans", () => {
     expect(JSON.stringify(events)).not.toContain(secret);
     const tool = spans.find((s) => s.name === "tool Bash")!;
     expect(String(tool.attributes["flowgraph.content.result"])).not.toContain(secret);
+    const root = events.find((e) => e.type === "agent.span.end" && (e.data as { kind?: string }).kind === "invoke_agent")!;
+    expect((root.data as { content: { prompt: string } }).content.prompt.startsWith("go with ")).toBe(true);
+    const invoke = spans.find((s) => s.name === "invoke_agent spanner")!;
+    expect(String(invoke.attributes["flowgraph.content.prompt"]).startsWith("go with ")).toBe(true);
+    expect(String(invoke.attributes["flowgraph.content.prompt"])).not.toContain(secret);
     expect(String(tool.attributes["flowgraph.content.result"]).startsWith("a\nb")).toBe(true);
   });
 });

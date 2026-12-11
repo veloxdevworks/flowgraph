@@ -47,6 +47,9 @@ export interface AgentSpanContent {
   args?: unknown;
   result?: unknown;
   text?: string;
+  /** On the `invoke_agent` span: the prompt and system prompt the call was sent. */
+  prompt?: string;
+  system?: string;
   /** Fields that were cut to the cap, or that the SDK itself had truncated. */
   truncated?: string[];
 }
@@ -111,7 +114,7 @@ function capValue(value: unknown, max: number): { value: unknown; cut: boolean }
 export function capSpanContent(content: AgentSpanContent, max = AGENT_SPAN_CONTENT_MAX): AgentSpanContent {
   const out: AgentSpanContent = {};
   const truncated = new Set(content.truncated ?? []);
-  for (const key of ["args", "result", "text"] as const) {
+  for (const key of ["args", "result", "text", "prompt", "system"] as const) {
     if (content[key] === undefined) continue;
     const capped = capValue(content[key], max);
     (out as Record<string, unknown>)[key] = capped.value;
@@ -195,7 +198,14 @@ const OPERATION: Partial<Record<AgentSpanKind, string>> = {
  */
 export function agentSpans(
   ctx: Pick<ProviderRunContext, "emit" | "callId" | "node">,
-  root: { provider: string; model?: string | undefined; attrs?: Record<string, unknown> },
+  root: {
+    provider: string;
+    model?: string | undefined;
+    attrs?: Record<string, unknown>;
+    /** What the call was sent, kept as the `invoke_agent` span's content (capped, redacted, droppable). */
+    prompt?: string | undefined;
+    system?: string | undefined;
+  },
 ): AgentSpanRecorder {
   const open = new Map<string, OpenSpan>();
   const order: string[] = [];
@@ -275,7 +285,11 @@ export function agentSpans(
       for (const id of [...order].reverse()) {
         if (id !== rootId && open.has(id)) end(id, { status: childStatus });
       }
-      end(rootId, opts);
+      const sent: AgentSpanContent = {
+        ...(root.prompt ? { prompt: root.prompt } : {}),
+        ...(root.system ? { system: root.system } : {}),
+      };
+      end(rootId, sent.prompt !== undefined || sent.system !== undefined ? { ...opts, content: { ...sent, ...opts.content } } : opts);
     },
     traceparent(spanId = rootId) {
       return registeredTraceparent(spanId) ?? `00-${traceId}-${spanId}-01`;

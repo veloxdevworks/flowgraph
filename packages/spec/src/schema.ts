@@ -1939,7 +1939,7 @@ export const RuntimeSchema = z.object({
   /** Graph-wide defaults for every agent node's `with.context`. */
   context: RuntimeContextSchema.optional(),
   /**
-   * What agent events keep. `agentContent: false` drops tool args and results,
+   * What agent events keep. `agentContent: false` drops the prompt and system prompt, tool args and results,
    * thinking text and raw provider messages from this graph's agent events
    * (`agent.span.end` content, `agent.tool.call` / `agent.tool.result`,
    * `agent.step`); span names, ids, timings, status and usage are still

@@ -627,7 +627,7 @@ export function createCursorProvider(options: CursorProviderOptions = {}): Provi
 
       const usage: TokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
       const customNames = new Set(Object.keys(customTools));
-      const spans = agentSpans(ctx, { provider: name, model, attrs: { "flowgraph.runtime": runtime } });
+      const spans = agentSpans(ctx, { provider: name, model, attrs: { "flowgraph.runtime": runtime }, prompt: req.prompt, system: req.system });
       let turnIndex = 0;
       let cursorIds: { agentId?: string | undefined; runId?: string | undefined } = {};
 

@@ -491,7 +491,7 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
       // the SDK only injects one when an OTel span is active, and flowgraph's
       // spans never are, so it is set here. `env` replaces the inherited
       // environment in the TypeScript SDK, so it starts from that environment.
-      const spans = agentSpans(ctx, { provider: name, model });
+      const spans = agentSpans(ctx, { provider: name, model, prompt: req.prompt, system: req.system });
       const tracker = new ClaudeSpanTracker(spans);
       const apiKey = resolveApiKey(options);
       const extraEnv = typeof options.env === "function" ? options.env() : options.env;

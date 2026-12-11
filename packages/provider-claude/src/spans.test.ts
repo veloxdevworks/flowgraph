@@ -77,7 +77,7 @@ function run(messages: unknown[]) {
     checkToolCall: async (_n, a) => a,
     reportToolResult: async (_n, _a, r) => r,
   };
-  return { events, done: provider.run({ prompt: "go", tools: [], permission: "auto" }, ctx) };
+  return { events, done: provider.run({ prompt: "go", system: "be brief", tools: [], permission: "auto" }, ctx) };
 }
 
 describe("Claude agent spans", () => {
@@ -90,6 +90,7 @@ describe("Claude agent spans", () => {
     expect(root["callId"]).toBe("call-1");
     expect(root["usage"]).toMatchObject({ inputTokens: 450, outputTokens: 38, costUSD: 0.0123 });
     expect(root["attrs"]).toMatchObject({ "claude.session_id": "sess-1", "flowgraph.turns": 3 });
+    expect(root["content"]).toMatchObject({ prompt: "go", system: "be brief" });
 
     const turns = ends.filter((d) => d["kind"] === "turn");
     // Three top-level turns plus one inside the subagent.
