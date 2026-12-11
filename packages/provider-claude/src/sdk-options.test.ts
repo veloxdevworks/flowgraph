@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { compileGraph, type GraphSpec } from "@flowgraph/core";
-import { createClaudeProvider } from "./provider.js";
+import { CLAUDE_CODE_EXECUTABLE_ENV, claudeCodeExecutable, createClaudeProvider } from "./provider.js";
 
 const spec = {
   metadata: { name: "claude-sdk-options" },
@@ -13,8 +13,13 @@ const spec = {
   runtime: { checkpoint: { enabled: false } },
 } as unknown as GraphSpec;
 
-function provider(result: Record<string, unknown>, sink: { options?: Record<string, unknown> } = {}) {
+function provider(
+  result: Record<string, unknown>,
+  sink: { options?: Record<string, unknown> } = {},
+  extra: { pathToClaudeCodeExecutable?: string } = {},
+) {
   return createClaudeProvider({
+    ...extra,
     deps: {
       query: async function* (req) {
         sink.options = req.options;
@@ -49,5 +54,29 @@ describe("Claude SDK 0.3 options", () => {
     ).run();
     expect(r.status).toBe("error");
     expect(String(r.error)).toContain("Invalid API key");
+  });
+
+  describe("Claude Code executable", () => {
+    it("passes no path by default, so the SDK uses its platform package", async () => {
+      const saved = process.env[CLAUDE_CODE_EXECUTABLE_ENV];
+      delete process.env[CLAUDE_CODE_EXECUTABLE_ENV];
+      try {
+        const sink: { options?: Record<string, unknown> } = {};
+        await (await compileGraph(spec, { providers: [provider({ subtype: "success", result: "ok" }, sink)] })).run();
+        expect(sink.options).not.toHaveProperty("pathToClaudeCodeExecutable");
+      } finally {
+        if (saved !== undefined) process.env[CLAUDE_CODE_EXECUTABLE_ENV] = saved;
+      }
+    });
+
+    it("passes the host's path from the option or the environment", async () => {
+      const sink: { options?: Record<string, unknown> } = {};
+      const p = provider({ subtype: "success", result: "ok" }, sink, { pathToClaudeCodeExecutable: "/opt/claude" });
+      await (await compileGraph(spec, { providers: [p] })).run();
+      expect(sink.options!["pathToClaudeCodeExecutable"]).toBe("/opt/claude");
+      expect(claudeCodeExecutable({}, { [CLAUDE_CODE_EXECUTABLE_ENV]: " /cache/claude " })).toBe("/cache/claude");
+      expect(claudeCodeExecutable({ pathToClaudeCodeExecutable: "/a" }, { [CLAUDE_CODE_EXECUTABLE_ENV]: "/b" })).toBe("/a");
+      expect(claudeCodeExecutable({}, { [CLAUDE_CODE_EXECUTABLE_ENV]: "" })).toBeUndefined();
+    });
   });
 });
