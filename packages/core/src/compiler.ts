@@ -1378,7 +1378,9 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
       if (!overrides.prepared) adoptThreadRunClaim(checkpointer ?? compiledLg, threadId, claim);
       try {
         payload = await validateAdmission(payload, runOpts, mode);
-        const accounting = await UsageLedger.open(checkpointer ?? compiledLg, threadId, graphSpec.runtime?.budget);
+        const accounting = await UsageLedger.open(checkpointer ?? compiledLg, threadId, graphSpec.runtime?.budget, {
+          providerModels: Object.fromEntries(Object.entries(graphSpec.providers ?? {}).map(([name, cfg]) => [name, (cfg as { model?: string }).model])),
+        });
         return await withSecretRedaction((baseCtx as Record<symbol, unknown>)[SECRET_REDACTION] as SecretRedaction, () => withUsageLedger(accounting, () => invokeOwned(payload, runOpts, mode, overrides)));
       } finally { await claim.release(); }
     }, { from: assembled.runId, to: runId });

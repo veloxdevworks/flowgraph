@@ -202,7 +202,7 @@ export class DryRun {
         ? stubFromSchema(req.schema, { text: req.prompt, toolResults })
         : { text: req.prompt, toolResults };
     const text = typeof output === "string" ? output : JSON.stringify(output);
-    const usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };
+    const usage = { inputTokens: 0, outputTokens: 0, totalTokens: 0, costUSD: 0 };
     ctx.emit("usage", usage);
     return {
       output,

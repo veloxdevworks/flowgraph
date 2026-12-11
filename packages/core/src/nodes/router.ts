@@ -165,7 +165,7 @@ async function runModelRouter(
   };
   let reportedUsage: TokenUsage = {};
   const providerCtx: ProviderRunContext = {
-    ...(ctx.accounting && provider.capabilities.callAccounting ? { meterCall: <T>(invoke: () => Promise<T>, options: import("../usage/ledger.js").MeteredCallOptions<T>) => ctx.accounting!.call(ctx, invoke, options) } : {}),
+    ...(ctx.accounting && provider.capabilities.callAccounting ? { meterCall: <T>(invoke: () => Promise<T>, options: import("../usage/ledger.js").MeteredCallOptions<T>) => ctx.accounting!.call(ctx, invoke, { priced: { provider: providerName, model: req.model, modelSource: req.modelSource }, ...options }) } : {}),
     node: ctx,
     signal: ctx.signal,
     emit: (type, data) => {
@@ -187,7 +187,7 @@ async function runModelRouter(
     }),
   );
   const result = ctx.accounting && !provider.capabilities.callAccounting
-    ? await ctx.accounting.call(ctx, () => provider.run(req, providerCtx), { kind: "provider", usage, errorUsage: () => reportedUsage, errorOutcomeUnknown: () => true })
+    ? await ctx.accounting.call(ctx, () => provider.run(req, providerCtx), { kind: "provider", priced: { provider: providerName, model: req.model, modelSource: req.modelSource }, usage, errorUsage: () => reportedUsage, errorOutcomeUnknown: () => true })
     : await provider.run(req, providerCtx);
   if (ctx.accounting) ctx.accounting.enforce(ctx);
   else { const used = usage(result); ctx.emit("agent.usage", used); enforceBudget(ctx, used); }
