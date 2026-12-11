@@ -354,12 +354,15 @@ program
         ? [consoleSink({ format: "pretty" })]
         : [];
 
-    const mcpOpt = await mcpHubForRun(
-      spec,
-      cwd,
-      { json: opts.json, noMcpOauth: opts.noMcpOauth },
-      (msg) => opts.json ? console.error(msg) : printInfo(msg),
-    );
+    // A dry run never connects to MCP servers (no OAuth prompt either): compile gives it a stand-in hub.
+    const mcpOpt: Awaited<ReturnType<typeof mcpHubForRun>> = opts.dryRun
+      ? {}
+      : await mcpHubForRun(
+          spec,
+          cwd,
+          { json: opts.json, noMcpOauth: opts.noMcpOauth },
+          (msg) => opts.json ? console.error(msg) : printInfo(msg),
+        );
     if (opts.dryRunFixture && !opts.dryRun) {
       throw Object.assign(new Error("--dry-run-fixture needs --dry-run"), { code: "USAGE", exitCode: 2 });
     }
