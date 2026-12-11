@@ -14,7 +14,7 @@ import type {
   TokenUsage,
   ToolSpec,
 } from "@flowgraph/core";
-import { assertSandboxHost, assertSandboxPath, currentEnvironment, effectiveModel, loadImageAttachments, sandboxesOf, type ResolvedSandbox } from "@flowgraph/core";
+import { agentChildEnv, assertSandboxHost, assertSandboxPath, currentEnvironment, effectiveModel, loadImageAttachments, sandboxesOf, type ResolvedSandbox } from "@flowgraph/core";
 
 const DEFAULT_API_KEY_ENV = "ANTHROPIC_API_KEY";
 
@@ -40,14 +40,19 @@ function resolveApiKey(options: Pick<ClaudeProviderOptions, "apiKey" | "apiKeyEn
 }
 
 /**
- * The SDK has no `apiKey` option: Claude Code reads ANTHROPIC_API_KEY from the
- * environment it is spawned with (`options.env`, default `process.env`). Pass
- * the key that way, on top of the environment the SDK would use anyway.
+ * The environment Claude Code is spawned with. The SDK has no `apiKey` option:
+ * Claude Code reads ANTHROPIC_API_KEY from this environment. `env` replaces the
+ * child's environment in the TypeScript SDK, so it is always set: it starts
+ * from the agent allowlist ({@link agentChildEnv}) instead of the whole host
+ * environment, so Claude's Bash tool cannot print the host's other secrets.
+ * Names in `inheritEnv` are added on top.
  */
-function claudeChildEnv(apiKey: string, base: NodeJS.ProcessEnv = process.env): Record<string, string | undefined> {
-  const env: Record<string, string | undefined> = { ...base };
-  for (const name of OVERRIDING_AUTH_ENV) delete env[name];
-  env[DEFAULT_API_KEY_ENV] = apiKey;
+function claudeChildEnv(apiKey: string | undefined, inheritEnv: readonly string[] | undefined): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = { ...agentChildEnv("claude", { inheritEnv }) };
+  if (apiKey) {
+    for (const name of OVERRIDING_AUTH_ENV) delete env[name];
+    env[DEFAULT_API_KEY_ENV] = apiKey;
+  }
   return env;
 }
 
@@ -130,6 +135,13 @@ export interface ClaudeProviderOptions {
    * per-platform package. Hosts set this when they ship the binary elsewhere.
    */
   pathToClaudeCodeExecutable?: string;
+  /**
+   * Host variables to pass to Claude Code besides the agent allowlist (PATH,
+   * HOME, locale, proxy and CA settings, `ANTHROPIC_*`, `CLAUDE_CODE_*`,
+   * `OTEL_*` except headers). Nothing else from the host environment reaches
+   * Claude Code or its Bash tool.
+   */
+  inheritEnv?: readonly string[];
   deps?: ClaudeSdkDeps;
 }
 
@@ -477,10 +489,7 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
       if (model) {
         queryOptions["model"] = model;
       }
-      const apiKey = resolveApiKey(options);
-      if (apiKey) {
-        queryOptions["env"] = claudeChildEnv(apiKey);
-      }
+      queryOptions["env"] = claudeChildEnv(resolveApiKey(options), options.inheritEnv);
       // `thinking` replaces the deprecated `maxThinkingTokens`, which is never sent.
       const thinking = claudeThinkingConfig(req.thinking, options.thinking);
       if (thinking) {

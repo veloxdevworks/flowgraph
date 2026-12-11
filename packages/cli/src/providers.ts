@@ -113,6 +113,7 @@ export async function buildProviders(
             ...(cfg.binary ? { binary: cfg.binary } : {}),
             ...(cfg.strict !== undefined ? { strict: cfg.strict } : {}),
             ...(cfg.timeoutMs !== undefined ? { timeoutMs: cfg.timeoutMs } : {}),
+            ...(cfg.inheritEnv?.length ? { inheritEnv: cfg.inheritEnv } : {}),
           }),
         );
         break;
