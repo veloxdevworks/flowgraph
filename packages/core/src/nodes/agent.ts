@@ -683,6 +683,8 @@ function maxUsage(a?: TokenUsage, b?: TokenUsage): TokenUsage | undefined {
  * thinking text) are dropped; names, ids, status, durations and counts stay. The answer
  * (`agent.token`, the node's output) is the node's result and is kept.
  */
+const STEP_LABEL = /^[A-Za-z][\w.-]{0,47}$/;
+
 export function withoutAgentContent(type: string, data: unknown): unknown {
   if (!data || typeof data !== "object" || Array.isArray(data)) return data;
   const d = data as Record<string, unknown>;
@@ -706,7 +708,10 @@ export function withoutAgentContent(type: string, data: unknown): unknown {
     case "step": {
       const kept: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(d)) {
-        if (k === "type" || k === "status" || typeof v === "number" || typeof v === "boolean") kept[k] = v;
+        if (typeof v === "number" || typeof v === "boolean") kept[k] = v;
+        // `type` and `status` are labels in every adapter today; keep them only while they
+        // look like one, so a provider that puts free text there does not leak it.
+        else if ((k === "type" || k === "status") && typeof v === "string" && STEP_LABEL.test(v)) kept[k] = v;
       }
       return kept;
     }

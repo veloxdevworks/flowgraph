@@ -30,6 +30,7 @@ function spanner(seen: { traceparent?: string }) {
       const secret = process.env["FG_SPAN_SECRET"] ? await ctx.node.secrets.get("FG_SPAN_SECRET") : undefined;
       const result = `a\nb${secret ? ` ${secret}` : ""}`;
       ctx.emit("step", { type: "assistant", message: { content: [{ type: "thinking", thinking: "hmm" }] }, durationMs: 3 });
+      ctx.emit("step", { type: "status", status: "free text about /secret/path" });
       ctx.emit("tool.call", { tool: "Bash", args: { command: "ls" }, callId: "t1" });
       ctx.emit("tool.result", { tool: "Bash", result, callId: "t1", isError: false });
       spans.end(tool, { content: { args: { command: "ls" }, result } });
@@ -126,6 +127,9 @@ describe("agent spans", () => {
     expect(call).toEqual({ tool: "Bash", callId: "t1" });
     expect(result).toEqual({ tool: "Bash", callId: "t1", isError: false });
     expect(step).toEqual({ type: "assistant", durationMs: 3 });
+    // A free-text status is not a label, so it goes too.
+    expect(events.some((e) => e.type === "agent.step" && (e.data as { type?: string }).type === "status" && !("status" in (e.data as object)))).toBe(true);
+    expect(JSON.stringify(events)).not.toContain("/secret/path");
     expect(JSON.stringify(events)).not.toContain("hmm");
     expect(JSON.stringify(events)).not.toContain('"command"');
   });
