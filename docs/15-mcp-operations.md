@@ -96,7 +96,7 @@ flowgraph mcp auth status ./atlassian.graph.yaml
 flowgraph mcp auth logout ./atlassian.graph.yaml atlassian
 ```
 
-Tokens are stored under `.flowgraph/mcp-oauth/<server>.json` in the graph's working directory. Refresh tokens enable silent re-auth on subsequent runs.
+Tokens are stored per user, outside the workspace, in one folder per working directory: `~/.local/state/flowgraph/mcp-oauth/<hash>/<server>.json` on Linux (`$XDG_STATE_HOME` when set), `~/Library/Application Support/Flowgraph/mcp-oauth/<hash>/` on macOS and `%LOCALAPPDATA%\Flowgraph\mcp-oauth\<hash>\` on Windows. `FLOWGRAPH_MCP_OAUTH_DIR` overrides the base folder. Agents read, search and commit files in the workspace, so tokens are kept out of it; tokens left in the old `.flowgraph/mcp-oauth/` folder are moved on first use. Refresh tokens enable silent re-auth on subsequent runs.
 
 ## Listing tools
 
