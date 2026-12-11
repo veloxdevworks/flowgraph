@@ -62,7 +62,7 @@ Label the ticket. Answer with JSON only.
 
 A value in one of these fields that does not have the flowgraph shape (for example Claude Code's `tools: Read, Grep`) is ignored with an `AGENT_FIELD_IGNORED` warning, and the agent still loads.
 
-Defaults are read when the node runs. Preflight also runs the graph checks with each node's default `tools` and `schema` applied, so an MCP server a default tool needs that the node's sandbox denies is reported, marked "from the agent's AGENT.md defaults". Checks on provider capabilities (such as thinking support) still see only the node's own fields; a `thinking` default the provider cannot honor fails the node at run time with `PROVIDER_THINKING_UNSUPPORTED`.
+Defaults are read when the node runs. Preflight also runs the graph checks with each node's default `tools` and `schema` applied, so an MCP server a default tool needs that the node's sandbox denies is reported, marked "from the agent's AGENT.md defaults". The CLI's host checks see the same view: `flowgraph validate` and `run` count a default tool's MCP server as a use (`MCP_SERVER_UNKNOWN` when it is not declared), and skill preflight covers default skill tools. Hosts get that view from `graphWithAgentDefaults(spec, { cwd })`. Checks on provider capabilities (such as thinking support) still see only the node's own fields; a `thinking` default the provider cannot honor fails the node at run time with `PROVIDER_THINKING_UNSUPPORTED`.
 
 An agent definition also has its own long-term memory, **agent scope**, keyed by `name` and shared by every flow in the org that uses it. Rename an agent and it starts with empty agent memory.
 

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { GraphSpec } from "@flowgraph/spec";
@@ -391,6 +391,35 @@ describe("dry run MCP (D1)", () => {
     const r = await compiled.run({ threadId: "dry-mcp-2", onInterrupt: "fail" });
     expect(r.status).toBe("completed");
     expect(hubCalls).toBe(0);
+    expect(offered).toEqual(["jira:search", "jira:get_issue"]);
+  });
+
+  it("offers the stand-in MCP tools that come from an AGENT.md's default tools", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "fg-dry-mcp-agent-"));
+    mkdirSync(join(dir, "agents", "triager"), { recursive: true });
+    writeFileSync(join(dir, "agents", "triager", "AGENT.md"), [
+      "---",
+      "name: triager",
+      "description: Triage tickets",
+      "tools:",
+      "  - { mcp: jira, tools: [search, get_issue] }",
+      "---",
+      "Triage the ticket.",
+    ].join("\n"));
+    let offered: string[] = [];
+    const dryRun = new DryRun({});
+    const run = dryRun.provider.run.bind(dryRun.provider);
+    (dryRun.provider as { run: typeof run }).run = async (req, ctx) => {
+      offered = req.tools.map((t) => t.name);
+      return run(req, ctx);
+    };
+    // The graph names no MCP tool itself: only the agent's defaults do.
+    const spec = {
+      ...mcpGraph(),
+      nodes: [{ id: "triage", type: "agent", provider: "opus", with: { agent: "./agents/triager", prompt: "triage", output: { to: "out" } } }],
+    } as unknown as GraphSpec;
+    const r = await (await compileGraph(spec, { dryRun, cwd: dir })).run({ threadId: "dry-mcp-agent", onInterrupt: "fail" });
+    expect(r.error?.message ?? r.status).toBe("completed");
     expect(offered).toEqual(["jira:search", "jira:get_issue"]);
   });
 });

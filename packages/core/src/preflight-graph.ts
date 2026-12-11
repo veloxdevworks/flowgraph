@@ -286,6 +286,33 @@ export function applyAgentDefaults(graph: GraphSpec, defs: Map<string, AgentDef>
 }
 
 /**
+ * The graph as offline host checks should see it: each node that uses an AGENT.md
+ * gets the agent's default `tools` and `schema` it does not set itself. Hosts run
+ * their own checks (MCP servers, skill preflight) on this view, so a default tool
+ * counts as a use. Agents that do not resolve or load are left out here;
+ * `preflightGraphAgents` reports them.
+ */
+export async function graphWithAgentDefaults(
+  spec: GraphSpec,
+  opts: { cwd: string; agentAliases?: Record<string, string> },
+): Promise<GraphSpec> {
+  const aliases = {
+    ...(opts.agentAliases ?? {}),
+    ...Object.fromEntries((spec.imports ?? []).flatMap((imp) => "agent" in imp ? [[imp.as ?? imp.agent, imp.agent]] : [])),
+  };
+  const defs = new Map<string, AgentDef>();
+  for (const ref of discoverAgentUses(spec)) {
+    try {
+      const { agent } = await loadAgentDef(await resolveAgentPath(ref, { cwd: opts.cwd, aliases }));
+      if (agent) defs.set(ref, agent);
+    } catch {
+      // Reported by preflightGraphAgents.
+    }
+  }
+  return defs.size === 0 ? spec : applyAgentDefaults(spec, defs);
+}
+
+/**
  * Run the offline checks on the graph with agent defaults applied, and report
  * what they find that the graph alone does not show (for example an MCP
  * server a default tool needs that the node's sandbox denies).

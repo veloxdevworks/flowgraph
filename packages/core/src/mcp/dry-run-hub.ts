@@ -6,6 +6,8 @@
  * tool names the graph itself names (`tools: [{ mcp: jira, tools: [search] }]`,
  * and `mcp` nodes' `tool`), and answers a call with a placeholder that says it
  * was not made. A server the graph names without a tool list offers no tools.
+ * Tools a ref asks for that the graph does not name (an AGENT.md's default
+ * `tools`, which the graph never spells out) are listed too.
  */
 import type { McpHub, McpToolInfo } from "./types.js";
 
@@ -49,8 +51,10 @@ export function mcpToolNamesInSpec(spec: unknown): Map<string, Set<string>> {
 export function dryRunMcpHub(spec: unknown): McpHub {
   const names = mcpToolNamesInSpec(spec);
   return {
-    async listTools(server: string): Promise<McpToolInfo[]> {
-      return [...(names.get(server) ?? [])].map((name) => ({ name, description: DRY_RUN_NOTE }));
+    async listTools(server: string, requested?: readonly string[]): Promise<McpToolInfo[]> {
+      const listed = new Set(names.get(server) ?? []);
+      for (const name of requested ?? []) if (typeof name === "string" && name.trim()) listed.add(name.trim());
+      return [...listed].map((name) => ({ name, description: DRY_RUN_NOTE }));
     },
     async callTool(server: string, name: string): Promise<unknown> {
       return { dryRun: true, server, tool: name, note: "dry run: this MCP tool was not called" };

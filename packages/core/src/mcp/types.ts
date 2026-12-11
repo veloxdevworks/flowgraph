@@ -19,7 +19,12 @@ export interface McpToolInfo {
 
 export interface McpHub {
   /** List tools exposed by a named server from mcpServers. */
-  listTools(server: string): Promise<McpToolInfo[]>;
+  /**
+   * `requested` is the tool names the caller's ref allows, when it lists them. A
+   * connected hub ignores it; the dry-run hub uses it to list tools that come from
+   * outside the graph (an AGENT.md's default tools).
+   */
+  listTools(server: string, requested?: readonly string[]): Promise<McpToolInfo[]>;
   /**
    * Invoke a tool on a server. `options.signal` aborts when the node times out
    * or the run is cancelled. The hub should cancel the client request.
