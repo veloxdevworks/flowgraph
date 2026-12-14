@@ -59,7 +59,35 @@ describe("APPROVAL_UNSUPPORTED (lint)", () => {
   it("refuses permission ask next to Cursor builtins", () => {
     const diags = approval(graph({ tools: [{ builtin: ["Read"] }], permission: "ask" }, cursor));
     expect(diags).toHaveLength(1);
-    expect(diags[0]!.message).toContain("Read");
+    expect(diags[0]!.message).toContain("always runs its own tools");
+  });
+
+  it("refuses approval on Cursor whatever tools the node lists, unless a hook is scoped to a flowgraph tool", () => {
+    const fn = { tools: [{ function: "lookup" }] };
+    const asked = approval(graph({ ...fn, permission: "ask" }, cursor));
+    expect(asked).toHaveLength(1);
+    expect(asked[0]).toMatchObject({ severity: "error", path: "nodes.agent.with.permission" });
+    expect(asked[0]!.message).toContain("always runs its own tools (shell, file edits, search)");
+    expect(asked[0]!.message).toContain("whatever the node lists");
+    expect(asked[0]!.message).toContain("langchain");
+    expect(asked[0]!.message).not.toContain("provider: claude");
+    expect(asked[0]!.message).not.toContain("(local CLI)");
+    expect(approval(graph({ permission: "ask" }, cursor))).toHaveLength(1);
+    // An unscoped hook, or one on any other tool, would miss Cursor's own tools.
+    const unscoped = approval(graph(fn, { ...cursor, ...beforeToolCall() }));
+    expect(unscoped).toHaveLength(1);
+    expect(unscoped[0]!.message).toContain("an agent:beforeToolCall hook");
+    expect(approval(graph(fn, { ...cursor, ...beforeToolCall({ nodeId: "agent" }) }))).toHaveLength(1);
+    expect(approval(graph(fn, { ...cursor, ...beforeToolCall({ tool: "Shell" }) }))).toHaveLength(1);
+    // A hook scoped to the node's flowgraph tool sees every call it asks about.
+    expect(approval(graph(fn, { ...cursor, ...beforeToolCall({ tool: "lookup" }) }))).toEqual([]);
+    expect(approval(graph({ tools: [{ node: "helper" }] }, { ...cursor, ...beforeToolCall({ tool: "helper" }) }))).toEqual([]);
+    expect(approval(graph({ tools: [{ mcp: "docs", tools: ["search"] }] }, { ...cursor, ...beforeToolCall({ tool: "docs:search" }) }))).toEqual([]);
+    expect(approval(graph({ tools: [{ mcp: "docs" }] }, { ...cursor, ...beforeToolCall({ tool: "docs:search" }) }))).toEqual([]);
+    expect(approval(graph(fn, { ...cursor, ...beforeToolCall({ nodeId: "other" }) }))).toEqual([]);
+    // Nothing asks for approval.
+    expect(approval(graph({ ...fn, permission: "auto" }, cursor))).toEqual([]);
+    expect(approval(graph(fn, cursor))).toEqual([]);
   });
 
   it("refuses permission ask on a local CLI, best-effort or strict, whatever its tools", () => {
@@ -71,12 +99,13 @@ describe("APPROVAL_UNSUPPORTED (lint)", () => {
       expect(diags[0]!.message).toContain("(local CLI)");
       expect(diags[0]!.message).not.toContain("provider: claude");
       expect(approval(graph({}, { ...cli, ...beforeToolCall({ tool: "Bash" }) }))).toHaveLength(1);
+      // The CLI runs function tools too, so a hook scoped to one still misses it.
+      expect(approval(graph({ tools: [{ function: "lookup" }] }, { ...cli, ...beforeToolCall({ tool: "lookup" }) }))).toHaveLength(1);
     }
   });
 
   it("accepts permission ask when every tool goes through flowgraph", () => {
     expect(approval(graph({ tools: [{ function: "lookup" }], permission: "ask" }, claude))).toEqual([]);
-    expect(approval(graph({ tools: [{ function: "lookup" }], permission: "ask" }, cursor))).toEqual([]);
     const langchain = { providers: { p: { kind: "langchain", vendor: "openai", model: "gpt-4o-mini" } } };
     expect(approval(graph({ tools: [{ function: "lookup" }], permission: "ask" }, langchain))).toEqual([]);
     expect(approval(graph({ tools: [{ builtin: ["Read"] }], permission: "ask" }, langchain))).toEqual([]);
@@ -119,6 +148,18 @@ describe("APPROVAL_UNSUPPORTED (compile and run)", () => {
       providers: [provider],
       hooks: [{ name: "gate", phase: "agent:beforeToolCall", where: { tool: "Bash" }, handler: () => undefined }],
     })).rejects.toThrow(/an agent:beforeToolCall hook/);
+  });
+
+  it("a provider whose own tools always run accepts only a hook scoped to a flowgraph tool", async () => {
+    registerTool({ name: "lookup", handler: () => ({}) });
+    const { provider, calls } = nativeProvider({ nativeTools: "always" });
+    const spec = graph({ tools: [{ function: "lookup" }] });
+    const gate = (where?: { tool: string }) => [{ name: "gate", phase: "agent:beforeToolCall" as const, ...(where ? { where } : {}), handler: () => undefined }];
+    await expect(compileGraph(spec, { providers: [provider], hooks: gate() })).rejects.toThrow(/always runs its own tools/);
+    await expect(compileGraph(spec, { providers: [provider], runConfig: { permission: "ask" } })).rejects.toThrow(/always runs its own tools/);
+    const scoped = await compileGraph(spec, { providers: [provider], hooks: gate({ tool: "lookup" }) });
+    expect((await scoped.run({ input: {} })).status).toBe("completed");
+    expect(calls()).toBe(1);
   });
 
   it("the agent node refuses before calling the provider when only the run sees the native tools", async () => {

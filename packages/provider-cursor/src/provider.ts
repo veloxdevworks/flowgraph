@@ -242,13 +242,16 @@ export function createCursorProvider(options: CursorProviderOptions = {}): Provi
       thinking: ["modelParams"],
       // Cursor's own tools have no per-call callback; only custom tools reach invokeTool.
       nativeToolGating: false,
+      // The adapter passes no allow-list, so the local agent keeps its shell,
+      // edits and search whatever the node lists.
+      nativeTools: "always",
       ...(options.models ? { models: options.models } : {}),
     },
 
     validate(config: unknown, node?: { id: string; model?: string | undefined; sandbox?: boolean | undefined }) {
       const diags: Array<{ severity: "error" | "warning"; message: string }> = [];
-      // with.permission: ask or an agent:beforeToolCall hook next to native
-      // builtins is refused by core lint (APPROVAL_UNSUPPORTED, see nativeToolGating).
+      // with.permission: ask, or an agent:beforeToolCall hook not scoped to a
+      // flowgraph tool, is refused by core lint (APPROVAL_UNSUPPORTED, see nativeTools).
 
       if (node?.sandbox) {
         diags.push({

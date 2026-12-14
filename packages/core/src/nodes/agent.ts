@@ -18,7 +18,7 @@ import { expandMcpTools, requireMcpHub } from "../mcp/expand.js";
 import { unsupportedThinking, type AgentRequest, type AgentResult, type AgentThinking, type ProviderRunContext, type TokenUsage } from "../providers/types.js";
 import { askHuman, askHumanTool, legacyAskHuman } from "../providers/ask-human.js";
 import { checkSandboxToolCall, checkToolCall, reportToolResult } from "../providers/governance.js";
-import { approvalUnsupportedMessage, hasUngated, hookReachesUngated, ungatedTools } from "../providers/approval.js";
+import { approvalUnsupportedMessage, gatedToolNames, hasUngated, hookReachesUngated, ungatedTools } from "../providers/approval.js";
 import { loadResolvedAgent } from "./agent-runner.js";
 import { assertAgentRefAllowed, assertToolAllowed, nodePolicyOf } from "../node-policy.js";
 import { applyOutput } from "./output.js";
@@ -214,7 +214,8 @@ export const agentNode = defineNode<Config>({
           const scopes = ctx.hooks?.has("agent:beforeToolCall")
             ? ctx.hooks.scopes?.("agent:beforeToolCall") ?? [undefined]
             : [];
-          const hook = scopes.some((where) => hookReachesUngated(where, { nodeId: ctx.nodeId, nodeType: ctx.nodeType }, ungated));
+          const gated = gatedToolNames(provider.capabilities, specs.filter((t) => t.kind !== "builtin").map((t) => t.name));
+          const hook = scopes.some((where) => hookReachesUngated(where, { nodeId: ctx.nodeId, nodeType: ctx.nodeType }, ungated, gated));
           if (ask || hook) {
             throw Object.assign(
               new Error(approvalUnsupportedMessage({ nodeId: String(nodeSpec["id"] ?? ctx.nodeId), provider: providerName, cli: provider.capabilities.path === "cli", ask, hook, tools: ungated })),

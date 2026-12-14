@@ -50,11 +50,19 @@ export interface ProviderCapabilities {
    * `checkToolCall` before they run. `false`: they do not, so
    * `with.permission: ask` and `agent:beforeToolCall` hooks never see them,
    * and an agent node that asks for approval while it can reach them is
-   * refused (APPROVAL_UNSUPPORTED): a local CLI always, an SDK adapter when
-   * the node lists builtins that stay native. Leave it unset when the adapter
-   * has no native tools (every tool goes through `invokeTool`).
+   * refused (APPROVAL_UNSUPPORTED): always when `nativeTools` is "always"
+   * (unless only a hook scoped to one of its flowgraph tools asks), otherwise
+   * when the node lists builtins that stay native. Leave it unset when the
+   * adapter has no native tools (every tool goes through `invokeTool`).
    */
   nativeToolGating?: boolean;
+  /**
+   * Which of the provider's own tools a node can reach. "always": they run
+   * whatever the node lists (a local agent CLI, Cursor's local agent).
+   * "listed" or unset: only the builtins the node lists (as on Claude, where
+   * `dontAsk` denies anything not pre-approved).
+   */
+  nativeTools?: "listed" | "always";
   /**
    * How the adapter reaches its model: a vendor SDK or HTTP API, or a local
    * agent CLI (Claude Code, Cursor Agent, Codex, Grok Build). Hosts show it in

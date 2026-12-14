@@ -60,7 +60,9 @@ describe("Cursor adapter tool gate", () => {
     const { factory } = toolCallingAgent("cursor_gate_lookup", { q: "x" });
     const counts = { before: 0, after: 0 };
     const hooks: Hook[] = [
-      { name: "count-before", phase: "agent:beforeToolCall", handler: () => { counts.before++; } },
+      // Scoped to the custom tool: an unscoped hook would also cover Cursor's
+      // own tools, which it cannot see (APPROVAL_UNSUPPORTED).
+      { name: "count-before", phase: "agent:beforeToolCall", where: { tool: "cursor_gate_lookup" }, handler: () => { counts.before++; } },
       { name: "count-after", phase: "agent:afterToolCall", handler: () => { counts.after++; } },
     ];
     const compiled = await compileGraph(graph({ tools: [{ function: "cursor_gate_lookup" }] }), {
@@ -80,8 +82,17 @@ describe("Cursor adapter tool gate", () => {
     let runs = 0;
     registerTool({ name: "cursor_gate_write", handler: () => ({ wrote: ++runs }) });
     const { factory, seen } = toolCallingAgent("cursor_gate_write", { path: "a.txt" });
-    const compiled = await compileGraph(graph({ tools: [{ function: "cursor_gate_write" }], permission: "ask" }, true), {
+    // permission: ask is refused on Cursor (its own tools would run unasked);
+    // a hook scoped to the custom tool raises the same approval in invokeTool.
+    const approve: Hook = {
+      name: "approve-write",
+      phase: "agent:beforeToolCall",
+      where: { tool: "cursor_gate_write" },
+      handler: () => ({ kind: "interrupt", reason: "Approve write" }),
+    };
+    const compiled = await compileGraph(graph({ tools: [{ function: "cursor_gate_write" }] }, true), {
       providers: [createCursorProvider({ apiKey: "test-key", agentFactory: factory })],
+      hooks: [approve],
     });
 
     const paused = await compiled.run({ input: {}, threadId: `cursor-gate-${Date.now()}`, onInterrupt: "fail" });
