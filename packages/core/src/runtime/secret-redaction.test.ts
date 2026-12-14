@@ -76,11 +76,18 @@ describe("invalid redaction patterns fail closed", () => {
     expect(nested.some((d) => d.code === "REDACT_PATTERN_INVALID" && d.severity === "error" && d.message.includes('"[a-"'))).toBe(true);
   });
 
-  it("accepts valid patterns", () => {
-    expect(validateSpec(graph(["tok-[0-9]+"])).filter((d) => d.code === "REDACT_PATTERN_INVALID")).toEqual([]);
-  });
+  it.each(["tok-[0-9]+", "\\btoken\\b", "(?<=a)b", "b(?=c)", "^abc", "abc$", "(?<=é)x", "sk-[a-z0-9]{20,}"])(
+    "accepts %j",
+    (pattern) => {
+      expect(validateSpec(graph([pattern])).filter((d) => d.code === "REDACT_PATTERN_INVALID")).toEqual([]);
+    },
+  );
 
-  it.each(["", "x*", "(a|)", "^", "\\b", "(?<=a)", "$", "(?=b)"])("rejects %j, which can match the empty string", async (pattern) => {
+  it.each([
+    "", "x*", "(a|)", "^", "\\b", "(?<=a)", "$", "(?=b)",
+    "(?<=d)", "(?=,)", "(?<=')", "(?<=\\()", "(?<=0)", "(?<=\\r)", "(?<=~)",
+    "(?<=é)", "(?<=\\u00e9)", "(?<=[é])", "(?<=ab)", "(?<=\\x41)", "(?<=[^\\x00-\\x7f])",
+  ])("rejects %j, which can match the empty string", async (pattern) => {
     expect(validateSpec(graph([pattern]))).toContainEqual(expect.objectContaining({
       severity: "error",
       code: "REDACT_PATTERN_INVALID",

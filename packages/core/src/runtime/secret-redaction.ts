@@ -24,11 +24,42 @@ export function redactPatternProblem(pattern: string): string | undefined {
 }
 
 /** Texts a zero-width match shows up in: empty, word boundaries, letters, digits and punctuation. */
-const ZERO_WIDTH_PROBES = ["", "a", "aa", "a b", "Ab1_ -.:/=\n\tZ9", "token=abc123; secret: XYZ_9\nline2"];
+const FIXED_PROBES = ["", "a", "aa", "a b", "Ab1_ -.:/=\n\tZ9", "token=abc123; secret: XYZ_9\nline2"];
 
+/** Every ASCII control-space and printable character, and a few non-ASCII ones, in one text. */
+const ALL_CHARS_PROBE = (() => {
+  let text = "\t\n\v\f\r";
+  for (let code = 0x20; code < 0x7f; code++) text += String.fromCharCode(code);
+  return `${text}\u00a0\u00e9\u00fc\u4e2d\u2028\u{1f600}`;
+})();
+
+/**
+ * The pattern's own text with its escapes decoded, so a lookaround on a character or sequence the
+ * pattern names (`(?<=é)`, `(?<=\\u00e9)`, `(?=ab)`) finds that character in some probe.
+ */
+function decodedPatternText(pattern: string): string {
+  return pattern.replace(/\\(?:u\{([0-9a-f]+)\}|u([0-9a-f]{4})|x([0-9a-f]{2})|c([a-z])|([\s\S]))/gi, (_m, braced, u4, x2, control, other) => {
+    const hex = braced ?? u4 ?? x2;
+    if (hex !== undefined) {
+      const code = Number.parseInt(hex, 16);
+      return code <= 0x10ffff ? String.fromCodePoint(code) : "";
+    }
+    if (control !== undefined) return String.fromCharCode(control.toUpperCase().charCodeAt(0) % 32);
+    const simple: Record<string, string> = { n: "\n", r: "\r", t: "\t", v: "\v", f: "\f", "0": "\0" };
+    return simple[other] ?? other;
+  });
+}
+
+/**
+ * Whether `pattern` produces a zero-length match on any probe. Best effort: it probes every ASCII
+ * character, some non-ASCII ones, and the characters the pattern itself names, which covers
+ * anchors, word boundaries and lookarounds on a literal, an escape or a class member.
+ */
 function matchesZeroWidth(pattern: string): boolean {
   const re = new RegExp(pattern, "gi");
-  for (const probe of ZERO_WIDTH_PROBES) {
+  const decoded = decodedPatternText(pattern);
+  const probes = [...FIXED_PROBES, ALL_CHARS_PROBE, pattern, decoded, `${decoded}${ALL_CHARS_PROBE}${decoded}`];
+  for (const probe of probes) {
     for (const match of probe.matchAll(re)) {
       if (match[0].length === 0) return true;
     }
