@@ -10,7 +10,7 @@ import { resumeValidationInfo } from "./runtime/resume-validation.js";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import { createExecutionLimit, type ExecutionLimit } from "./runtime/concurrency.js";
-import type { Diagnostic, GraphSpec, NodeSpec, OutputMapping } from "@flowgraph/spec";
+import type { ApprovalPolicy, Diagnostic, GraphSpec, NodeSpec, OutputMapping } from "@flowgraph/spec";
 import { applyOutput } from "./runtime/apply-output.js";
 import {mkdir, realpath} from "node:fs/promises";
 import { walkNodes } from "./discover-skills.js";
@@ -2756,7 +2756,12 @@ function placeRemotely(
       const input = (ctx as NodeRunContext & { _input?: Record<string, unknown> })._input ?? {};
       // `execute` stages the artifacts in `input` to the worker; the node's output is fetched back
       // (ADR-0020 section 10), and only that: other files the child wrote stay on the worker.
-      const final = await remote.execute({ ctx, spec: wrapperSpecForNode(nodeSpec, input), input, wrapper: true });
+      // The worker compiles the node alone; carry the host's and graph's approvals with it.
+      const floor = ctx.config?.approvals;
+      const placed = floor !== undefined && nodeSpec.type === "agent"
+        ? ({ ...nodeSpec, approvals: mergeApprovalPolicies(floor, (nodeSpec as { approvals?: ApprovalPolicy }).approvals) } as NodeSpec)
+        : nodeSpec;
+      const final = await remote.execute({ ctx, spec: wrapperSpecForNode(placed, input), input, wrapper: true });
       const outputs = final["outputs"];
       const returned = outputs != null && typeof outputs === "object" ? (outputs as Record<string, unknown>)[nodeSpec.id] : undefined;
       const raw = await remote.stageOut(ctx, returned);

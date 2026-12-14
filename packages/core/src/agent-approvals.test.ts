@@ -283,3 +283,19 @@ describe("ask_human", () => {
     expect(model.seen).toEqual(['{"answer":"one"}', '{"answer":"two"}']);
   });
 });
+
+describe("approvals on a placed agent node", () => {
+  it("travel to the worker folded into the node", async () => {
+    const { createFakeTransport } = await import("./placement/index.js");
+    const transport = createFakeTransport({ w1: { labels: { labels: ["os:windows"], flowgraphVersion: "0.42" }, attach: { outcome: { status: "completed", state: {} } } } as never });
+    const spec = graph({ runsOn: ["os:windows"], approvals: { write: "ask" } }, { config: { defaults: { approvals: { shell: "deny" } } } });
+    const compiled = await compileGraph(spec, {
+      providers: [loop(() => []).provider],
+      runConfig: { approvals: { network: "ask" } },
+      placement: { localLabels: ["os:macos"], topology: { targets: { w1: { url: "http://w1.test" } } }, transport },
+    });
+    await compiled.run({ input: {}, threadId: `apv-placed-${randomUUID()}` });
+    const sent = transport.dispatchCalls[0]!.req.spec.nodes.find((n) => n.id === "agent") as { approvals?: Record<string, string> };
+    expect(sent.approvals).toMatchObject({ shell: "deny", write: "ask", network: "ask", read: "allow" });
+  });
+});
