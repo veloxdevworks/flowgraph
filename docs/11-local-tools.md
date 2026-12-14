@@ -65,7 +65,7 @@ runtime:
       reason: "Approve filesystem write"
 ```
 
-The CLI warns at startup if mutating `operations` are enabled without matching hooks or `permission: ask` on an agent node.
+The CLI warns at startup if mutating `operations` are enabled without matching hooks, an `approvals` policy that asks about or refuses `write`, or `permission: ask` on an agent node.
 
 ### Example
 
