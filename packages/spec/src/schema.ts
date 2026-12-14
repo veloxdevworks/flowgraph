@@ -1198,6 +1198,53 @@ export const McpWithSchema = BaseWithSchema.extend({
   arguments: z.record(z.unknown()).optional().describe("Tool arguments (supports {{ }} templates)"),
 });
 
+// ---------------------------------------------------------------------------
+// Tool approvals (node `approvals`, `config.defaults.approvals`)
+// ---------------------------------------------------------------------------
+
+/**
+ * What an agent tool call does, for approval policies. `shell`: runs a
+ * command or script. `write`: creates, edits or deletes files. `read`: reads
+ * files. `network`: reaches a host. `computer`: screen, mouse, keyboard or
+ * browser control. `mcp`: a call to an MCP server with no narrower tag.
+ * `delegate`: starts a subagent, a skill run as an agent or a slash command.
+ * `other`: anything not tagged.
+ */
+export const ToolCategorySchema = z.enum(["shell", "write", "read", "network", "computer", "mcp", "delegate", "other"]);
+export type ToolCategory = z.infer<typeof ToolCategorySchema>;
+export const TOOL_CATEGORIES: readonly ToolCategory[] = ToolCategorySchema.options;
+
+/** `allow`: run the call. `ask`: suspend for a human approval first. `deny`: refuse it. */
+export const ApprovalModeSchema = z.enum(["allow", "ask", "deny"]);
+export type ApprovalMode = z.infer<typeof ApprovalModeSchema>;
+
+/** One category's rule. A mode today; room for an object form (`{ mode, ... }`) later. */
+const ApprovalRuleSchema = ApprovalModeSchema;
+
+/**
+ * Approval policy for an agent node's tool calls: one mode for every
+ * category (`approvals: ask`), or a mode per category (`approvals: { shell:
+ * ask, write: deny }`; a category left out is `allow`). Policies from the
+ * host, the graph default and the node combine per category, strictest first
+ * (`deny`, then `ask`, then `allow`).
+ */
+export const ApprovalPolicySchema = z.union([
+  ApprovalModeSchema,
+  z
+    .object({
+      shell: ApprovalRuleSchema.optional(),
+      write: ApprovalRuleSchema.optional(),
+      read: ApprovalRuleSchema.optional(),
+      network: ApprovalRuleSchema.optional(),
+      computer: ApprovalRuleSchema.optional(),
+      mcp: ApprovalRuleSchema.optional(),
+      delegate: ApprovalRuleSchema.optional(),
+      other: ApprovalRuleSchema.optional(),
+    })
+    .strict(),
+]);
+export type ApprovalPolicy = z.infer<typeof ApprovalPolicySchema>;
+
 // MCP server connection (top-level mcpServers block)
 export const McpAuthSchema = z.object({
   type: z
@@ -1229,9 +1276,14 @@ export const McpAuthSchema = z.object({
  * so `jira: { connector: atlassian }` exposes the `atlassian` connector as `jira`.
  * Hosts with no connectors (the CLI) refuse it at lint.
  */
+const mcpCategory = ToolCategorySchema.optional().describe(
+  "Approval category of this server's tools (default mcp), e.g. computer for a screen-control server",
+);
+
 export const McpConnectorRefSchema = z
   .object({
     connector: z.string().trim().min(1).describe("Name of a connector the host provides"),
+    category: mcpCategory,
   })
   .strict();
 
@@ -1256,12 +1308,14 @@ export const McpServerSchema = z.union([
     args: z.array(z.string()).optional(),
     env: z.record(z.string()).optional(),
     auth: McpAuthSchema.optional(),
+    category: mcpCategory,
   }),
   z.object({
     transport: z.literal("http"),
     url: z.string(),
     headers: z.record(z.string()).optional(),
     auth: McpAuthSchema.optional(),
+    category: mcpCategory,
   }),
 ]);
 
@@ -1458,6 +1512,9 @@ export const NodeSpecSchema = z.object({
   sandbox: NodeSandboxSchema.optional().describe(
     "What this node's tools, commands and scripts may reach: a graph sandboxes name or an inline profile",
   ),
+  approvals: ApprovalPolicySchema.optional().describe(
+    "Agent nodes: which tool calls need a human approval (ask) or are refused (deny), by tool category. Combines with config.defaults.approvals and the host's, strictest wins",
+  ),
   when: z.string().optional().describe("Guard expression — skip node if false"),
   on: z
     .object({
@@ -1572,6 +1629,8 @@ export const ConfigSchema = z.object({
     .object({
       provider: z.string().optional(),
       model: z.string().optional(),
+      /** Approval policy for every agent node in this graph; a node can tighten it, never loosen it. */
+      approvals: ApprovalPolicySchema.optional(),
     })
     .strict()
     .optional(),

@@ -65,7 +65,7 @@ describe("published Graph JSON Schema", () => {
     expect(text).not.toContain("x-flowgraph-relocated");
     const schema = generateJsonSchema() as { definitions: Record<string, { properties: Record<string, { properties?: Record<string, { properties?: Record<string, unknown> }> }> }> };
     const graphProps = schema.definitions.GraphSpec!.properties;
-    expect(Object.keys(graphProps.config!.properties!.defaults!.properties!)).toEqual(["provider", "model"]);
+    expect(Object.keys(graphProps.config!.properties!.defaults!.properties!)).toEqual(["provider", "model", "approvals"]);
     expect(graphProps.runtime!.properties).not.toHaveProperty("observability");
     expect(graphProps).not.toHaveProperty("input");
     const channelProps = (graphProps.state!.properties!.channels as { additionalProperties: { properties: Record<string, unknown> } }).additionalProperties.properties;
