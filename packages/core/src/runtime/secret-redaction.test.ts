@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import yaml from "yaml";
 import type { GraphSpec } from "@flowgraph/spec";
 import { compileGraph } from "../compiler.js";
-import { validateSpec } from "../loader.js";
+import { defaultGuardrailHooks, hooksFromSpec } from "../hooks/builtin.js";
+import { loadGraph, validateSpec } from "../loader.js";
 import { createRedactor, createSecretSetup } from "../secrets.js";
 import {
   compileRedactPatterns,
@@ -75,6 +80,74 @@ describe("invalid redaction patterns fail closed", () => {
     expect(validateSpec(graph(["tok-[0-9]+"])).filter((d) => d.code === "REDACT_PATTERN_INVALID")).toEqual([]);
   });
 
+  it.each(["", "x*", "(a|)", "^"])("rejects %j, which matches the empty string", async (pattern) => {
+    expect(validateSpec(graph([pattern]))).toContainEqual(expect.objectContaining({
+      severity: "error",
+      code: "REDACT_PATTERN_INVALID",
+      path: "runtime.secrets.redact.patterns[0]",
+      message: expect.stringContaining("matches the empty string"),
+    }));
+    expect(() => compileRedactPatterns([pattern])).toThrow(/matches the empty string/);
+    await expect(compileGraph(graph([pattern]))).rejects.toMatchObject({ code: "REDACT_PATTERN_INVALID" });
+  });
+
+  it("refuses to compile an inline subgraph's bad pattern, at its prefixed path", async () => {
+    const parent = {
+      metadata: { name: "outer" },
+      nodes: [{ id: "child", type: "subgraph", spec: graph(["ok", "[a-"]) }],
+      edges: [{ from: "START", to: "child" }, { from: "child", to: "END" }],
+    } as unknown as GraphSpec;
+    const err = await compileGraph(parent).catch((e: unknown) => e);
+    expect(err).toMatchObject({ code: "REDACT_PATTERN_INVALID" });
+    expect((err as { diagnostics: unknown[] }).diagnostics).toContainEqual(expect.objectContaining({
+      code: "REDACT_PATTERN_INVALID",
+      path: "nodes.child.spec.runtime.secrets.redact.patterns[1]",
+    }));
+  });
+
+  it("hooksFromSpec and defaultGuardrailHooks throw rather than skip", () => {
+    expect(() => hooksFromSpec(graph(["(unclosed"]))).toThrow(expect.objectContaining({ code: "REDACT_PATTERN_INVALID" }));
+    expect(() => defaultGuardrailHooks(graph(["(unclosed"]))).toThrow(expect.objectContaining({ code: "REDACT_PATTERN_INVALID" }));
+    expect(() => defaultGuardrailHooks(graph(["x*"]))).toThrow(/matches the empty string/);
+    expect(() => hooksFromSpec(graph(["tok-[0-9]+"]))).not.toThrow();
+    expect(() => defaultGuardrailHooks(graph(["tok-[0-9]+"]))).not.toThrow();
+  });
+
+  it("a file subgraph's bad pattern is reported by loadGraph and fails closed when the node runs", async () => {
+    // compileGraph loads `uses` files only to check a `with.entry`, so a bad child pattern is
+    // refused when the subgraph node loads the child, before any child node runs.
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "fg-redact-uses-"));
+    try {
+      await fs.writeFile(path.join(dir, "child.yaml"), yaml.stringify({
+        apiVersion: "flowgraph/v1",
+        kind: "Graph",
+        metadata: { name: "child" },
+        runtime: { secrets: { redact: { patterns: ["(unclosed"] } } },
+        nodes: [],
+        edges: [{ from: "START", to: "END" }],
+      }));
+      const parent = {
+        apiVersion: "flowgraph/v1",
+        kind: "Graph",
+        metadata: { name: "parent" },
+        nodes: [{ id: "embed", type: "subgraph", uses: "./child.yaml" }],
+        edges: [{ from: "START", to: "embed" }, { from: "embed", to: "END" }],
+      };
+      await fs.writeFile(path.join(dir, "parent.yaml"), yaml.stringify(parent));
+
+      const loaded = await loadGraph("parent.yaml", { cwd: dir });
+      expect(loaded.diagnostics.some((d) => d.code === "REDACT_PATTERN_INVALID" && d.severity === "error")).toBe(true);
+
+      const spec = parent as unknown as GraphSpec;
+      expect(validateSpec(spec).filter((d) => d.code === "REDACT_PATTERN_INVALID")).toEqual([]);
+      const result = await (await compileGraph(spec, { cwd: dir })).run({ input: {} });
+      expect(result.status).toBe("error");
+      expect(JSON.stringify(result)).toContain("(unclosed");
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("never skips a bad pattern at runtime", async () => {
     expect(() => compileRedactPatterns(["ok", "(unclosed"])).toThrow(/patterns\[1\] "\(unclosed" is not a valid regular expression/);
     await expect(createSecretSetup({ redactPatterns: ["(unclosed"] })).rejects.toMatchObject({ code: "REDACT_PATTERN_INVALID" });
@@ -98,5 +171,6 @@ describe("minimum secret length", () => {
     expect(policy.redact("abcde")).toBe(REDACTED);
     expect(policy.redact("x abcde y")).toBe("x abcde y");
     expect(policy.containsKnown("x abcde y")).toBe(false);
+    expect(createRedactor(["abcde"])("x abcde y")).toBe("x abcde y");
   });
 });

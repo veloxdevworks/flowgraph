@@ -577,6 +577,9 @@ function compileWarningIssue(diag: Diagnostic, raisedAt: string): RunIssue {
 
 export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): Promise<CompiledGraph> {
   throwIfInvalid(graphShapeDiagnostics(spec));
+  // An invalid redaction pattern fails the compile: dropping it would leave its values unredacted.
+  // Inline subgraphs' patterns are checked with the rest of their structure, during assembly.
+  throwIfInvalid(redactPatternDiagnostics(spec));
   const plan = await planPlacements(spec, opts.placement);
   const assembled = await assembleCompiledLangGraph(spec, opts, plan);
   const {
@@ -1694,6 +1697,8 @@ async function assembleCompiledLangGraph(
   // Before any other walk, so a cyclic or heavily shared programmatic spec fails here, not with a
   // RangeError or after exponential work.
   throwIfInvalid(graphShapeDiagnostics(spec));
+  // Here too for an embedded child, which reaches assembly without compileGraph.
+  throwIfInvalid(redactPatternDiagnostics(spec));
   const sourceFile = graphFile(spec);
   const unexpandedEnv = unexpandedEnvDiagnostics(spec);
   // Auto-declare channels targeted by output/collect/stateMap.out so LangGraph
@@ -1719,8 +1724,6 @@ async function assembleCompiledLangGraph(
     ? path.resolve(cwd, opts.workspace)
     : opts.cwd !== undefined && !spec.runtime?.workspace ? path.resolve(cwd) : resolveGraphWorkspace(spec, graphDir);
   const runId = newRunId();
-  // An invalid redaction pattern fails the compile: dropping it would leave its values unredacted.
-  throwIfInvalid(redactPatternDiagnostics(spec));
   const redaction = new SecretRedaction([...DEFAULT_REDACT_PATTERNS, ...compileRedactPatterns(spec.runtime?.secrets?.redact?.patterns)], spec.runtime?.secrets?.redact?.headers);
   for (const value of expandedConfigEnvValues(spec)) {
     redaction.observe(value);

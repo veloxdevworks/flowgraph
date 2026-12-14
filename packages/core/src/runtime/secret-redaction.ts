@@ -12,24 +12,28 @@ export const MIN_REDACTED_SECRET_LENGTH = 6;
 
 /** Why `pattern` cannot be used as a `runtime.secrets.redact.patterns` entry, or `undefined` when it can. */
 export function redactPatternProblem(pattern: string): string | undefined {
+  let re: RegExp;
   try {
-    new RegExp(pattern, "gi");
-    return undefined;
+    re = new RegExp(pattern, "i");
   } catch (err) {
-    return (err as Error).message;
+    return `not a valid regular expression: ${(err as Error).message}`;
   }
+  // A pattern that matches nothing at all would put the marker between every character, and make
+  // every text count as holding a secret.
+  if (re.test("")) return "matches the empty string, so it would redact every text";
+  return undefined;
 }
 
 /**
- * Compile `runtime.secrets.redact.patterns` (case-insensitive, global). An invalid pattern throws
- * `REDACT_PATTERN_INVALID` naming it, rather than being skipped: a dropped pattern would leave the
+ * Compile `runtime.secrets.redact.patterns` (case-insensitive, global). An invalid pattern, or one
+ * that matches the empty string, throws `REDACT_PATTERN_INVALID` naming it, rather than being skipped: a dropped pattern would leave the
  * values it was meant to hide unredacted.
  */
 export function compileRedactPatterns(patterns: readonly string[] | undefined): RegExp[] {
   return (patterns ?? []).map((pattern, index) => {
     const problem = redactPatternProblem(pattern);
     if (problem !== undefined) {
-      throw Object.assign(new Error(`runtime.secrets.redact.patterns[${index}] ${JSON.stringify(pattern)} is not a valid regular expression: ${problem}`), {
+      throw Object.assign(new Error(`runtime.secrets.redact.patterns[${index}] ${JSON.stringify(pattern)} is ${problem}`), {
         code: "REDACT_PATTERN_INVALID",
         retryable: false,
       });

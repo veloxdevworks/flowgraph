@@ -1851,8 +1851,8 @@ export function graphShapeDiagnostics(spec: GraphSpec): Diagnostic[] {
 }
 
 /**
- * `runtime.secrets.redact.patterns` entries that are not valid regular expressions. Each is an
- * error: skipping a bad pattern would leave the values it was meant to hide unredacted.
+ * `runtime.secrets.redact.patterns` entries that are not valid regular expressions, or that match
+ * the empty string. Each is an error: skipping a bad pattern would leave the values it was meant to hide unredacted.
  */
 export function redactPatternDiagnostics(spec: GraphSpec): Diagnostic[] {
   const patterns = (spec.runtime?.secrets?.redact as { patterns?: unknown } | undefined)?.patterns;
@@ -1866,7 +1866,7 @@ export function redactPatternDiagnostics(spec: GraphSpec): Diagnostic[] {
       severity: "error",
       code: "REDACT_PATTERN_INVALID",
       path: `runtime.secrets.redact.patterns[${index}]`,
-      message: `Redaction pattern ${JSON.stringify(pattern)} is not a valid regular expression: ${problem}`,
+      message: `Redaction pattern ${JSON.stringify(pattern)} is ${problem}`,
     });
   }
   return out;
@@ -1892,7 +1892,7 @@ export interface GraphStructureOptions {
  * - nesting and expanded size stay within {@link MAX_GRAPH_NESTING} and
  *   {@link MAX_GRAPH_NODES} (otherwise only that is reported)
  * - hook events and verbs are known
- * - `runtime.secrets.redact.patterns` are valid regular expressions
+ * - `runtime.secrets.redact.patterns` are valid regular expressions that never match the empty string
  * - node ids are unique; edges name known nodes; `END` is never a source and
  *   `START` never an edge, router or hitl route target; there is an edge from `START`
  * - every node type is registered and its `with` matches that type's schema

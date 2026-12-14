@@ -56,11 +56,23 @@ describe("known secret values", () => {
       await expect(
         b.write({ kind: "put", tuple: t, key: "note", value: `the token is ${secret}`, limits: MEMORY_DEFAULT_LIMITS, now: 1 }),
       ).rejects.toMatchObject({ code: "MEMORY_SECRET_DETECTED" });
-      // Short values (under 8 characters) are too likely to be ordinary words.
+      // Short values (under 6 characters) are too likely to be ordinary words.
       observeSecret("abc");
       await b.write({ kind: "put", tuple: t, key: "ok", value: "abc def", limits: MEMORY_DEFAULT_LIMITS, now: 2 });
     });
     // Outside the run the value is just text.
+    await b.write({ kind: "put", tuple: t, key: "later", value: secret, limits: MEMORY_DEFAULT_LIMITS, now: 3 });
+  });
+
+  it.each(["abc123", "abc1234"])("refuses a resolved secret of %s (6 or 7 characters)", async (secret) => {
+    const { SecretRedaction, withSecretRedaction, observeSecret } = await import("../runtime/secret-redaction.js");
+    const b = createInMemoryMemoryBackend();
+    await withSecretRedaction(new SecretRedaction(), async () => {
+      observeSecret(secret);
+      await expect(
+        b.write({ kind: "put", tuple: t, key: "note", value: `the key is ${secret}`, limits: MEMORY_DEFAULT_LIMITS, now: 1 }),
+      ).rejects.toMatchObject({ code: "MEMORY_SECRET_DETECTED" });
+    });
     await b.write({ kind: "put", tuple: t, key: "later", value: secret, limits: MEMORY_DEFAULT_LIMITS, now: 3 });
   });
 });
