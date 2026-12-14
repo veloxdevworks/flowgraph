@@ -69,15 +69,39 @@ describe("@flowgraph/provider-cursor", () => {
     expect(events).toContain("agent.usage");
   });
 
-  it("validate warns when builtin tools combine with permission ask", () => {
-    const provider = createCursorProvider({ apiKey: "test-key", agentFactory: fakeAgentFactory([]) });
-    const diags = provider.validate?.({
-      tools: [{ builtin: ["Read"] }],
-      permission: "ask",
+  it("refuses builtin tools with permission ask (APPROVAL_UNSUPPORTED) instead of warning", async () => {
+    let created = false;
+    const provider = createCursorProvider({
+      apiKey: "test-key",
+      agentFactory: async (options) => {
+        created = true;
+        return fakeAgentFactory([])(options);
+      },
     });
-    expect(diags?.some((d) => d.severity === "warning" && d.message.includes("cannot gate native builtin"))).toBe(
-      true,
-    );
+    // The adapter no longer warns on its own; core lint refuses the node.
+    const diags = provider.validate?.({ tools: [{ builtin: ["Read"] }], permission: "ask" }) ?? [];
+    expect(diags.filter((d) => !d.message.startsWith("Missing "))).toEqual([]);
+    expect(provider.capabilities.nativeToolGating).toBe(false);
+
+    const spec = baseSpec({ prompt: "go", tools: [{ builtin: ["Read"] }], permission: "ask", output: { to: "answer" } });
+    await expect(compileGraph(spec, { providers: [provider] })).rejects.toThrow(/asks for tool approval \(with\.permission: ask\).*Read/);
+    expect(created).toBe(false);
+  });
+
+  it("does not map permission ask onto Cursor's model-based autoReview", async () => {
+    registerTool({ name: "cursor_review_lookup", handler: () => ({ ok: true }) });
+    let created: Record<string, unknown> | undefined;
+    const inner = fakeAgentFactory([]);
+    const provider = createCursorProvider({
+      apiKey: "test-key",
+      agentFactory: async (opts) => {
+        created = opts;
+        return inner(opts);
+      },
+    });
+    const spec = baseSpec({ prompt: "go", tools: [{ function: "cursor_review_lookup" }], permission: "ask", output: { to: "answer" } });
+    await (await compileGraph(spec, { providers: [provider] })).run({ input: {} });
+    expect((created?.["local"] as Record<string, unknown>)["autoReview"]).toBeUndefined();
   });
 
   it("validate checks the configured key, not a hardcoded variable name", () => {

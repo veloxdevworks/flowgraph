@@ -45,6 +45,17 @@ export interface ProviderCapabilities {
    */
   sandboxProfiles?: boolean;
   /**
+   * Whether the adapter's provider-native tools (Claude's Read/Edit/Bash,
+   * Cursor's file edits, everything a local agent CLI runs) pass through
+   * `checkToolCall` before they run. `false`: they do not, so
+   * `with.permission: ask` and `agent:beforeToolCall` hooks never see them,
+   * and an agent node that asks for approval while it can reach them is
+   * refused (APPROVAL_UNSUPPORTED): a local CLI always, an SDK adapter when
+   * the node lists builtins that stay native. Leave it unset when the adapter
+   * has no native tools (every tool goes through `invokeTool`).
+   */
+  nativeToolGating?: boolean;
+  /**
    * How the adapter reaches its model: a vendor SDK or HTTP API, or a local
    * agent CLI (Claude Code, Cursor Agent, Codex, Grok Build). Hosts show it in
    * settings and the run log; lint uses it to say why a setting is ignored.

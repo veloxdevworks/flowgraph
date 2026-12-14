@@ -411,6 +411,8 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
       thinking: ["mode", "budgetTokens", "effort"],
       // Native tools are checked in a PreToolUse hook; flowgraph tools check themselves.
       sandboxProfiles: true,
+      // Builtins are pre-approved through allowedTools, so canUseTool never sees them.
+      nativeToolGating: false,
       ...(options.models ? { models: options.models } : {}),
     },
 
@@ -468,8 +470,14 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
         .map((t) => (t.kind === "mcp" || t.kind === "skill" || t.kind === "node" || t.kind === "function" ? `${FLOWGRAPH_TOOL_PREFIX}${t.name}` : t.name));
 
       // Headless: no TTY for Claude's workspace-trust / permission prompts.
-      // `dontAsk` skips interactive prompts; `canUseTool` still governs tools
-      // when permission is not deny. Explicit providers.*.permissionMode wins.
+      // `dontAsk` denies every tool that is not pre-approved, without calling
+      // `canUseTool`; `default` (permission: ask) sends those to `canUseTool`.
+      // The node's builtins and flowgraph tools are pre-approved through
+      // `allowedTools`, which skips `canUseTool` in either mode: flowgraph
+      // tools are gated in invokeTool, but with.permission: ask and
+      // agent:beforeToolCall hooks never see the builtins, so the agent node
+      // refuses that combination (APPROVAL_UNSUPPORTED). Explicit
+      // providers.*.permissionMode wins.
       const permissionMode =
         options.permissionMode ??
         (req.permission === "ask" ? "default" : "dontAsk");

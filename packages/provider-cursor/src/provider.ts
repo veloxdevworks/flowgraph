@@ -240,29 +240,15 @@ export function createCursorProvider(options: CursorProviderOptions = {}): Provi
       streaming: true,
       mcp: true,
       thinking: ["modelParams"],
+      // Cursor's own tools have no per-call callback; only custom tools reach invokeTool.
+      nativeToolGating: false,
       ...(options.models ? { models: options.models } : {}),
     },
 
     validate(config: unknown, node?: { id: string; model?: string | undefined; sandbox?: boolean | undefined }) {
       const diags: Array<{ severity: "error" | "warning"; message: string }> = [];
-      const cfg = config as {
-        tools?: Array<Record<string, unknown>>;
-        permission?: string;
-        hooks?: Array<{ on?: string }>;
-      } | undefined;
-      const tools = cfg?.tools ?? [];
-      const hasBuiltin = tools.some((t) => "builtin" in t);
-      const permissionAsk = cfg?.permission === "ask";
-      const hasBeforeToolHook = (cfg?.hooks ?? []).some((h) => h.on === "agent:beforeToolCall");
-
-      if (hasBuiltin && (permissionAsk || hasBeforeToolHook)) {
-        diags.push({
-          severity: "warning",
-          message:
-            "Cursor provider cannot gate native builtin tools per-call (no canUseTool callback). " +
-            "Use function tools (@flowgraph/tools-fs) or switch to provider: claude for per-call HITL on Read/Edit/Bash.",
-        });
-      }
+      // with.permission: ask or an agent:beforeToolCall hook next to native
+      // builtins is refused by core lint (APPROVAL_UNSUPPORTED, see nativeToolGating).
 
       if (node?.sandbox) {
         diags.push({
@@ -345,7 +331,6 @@ export function createCursorProvider(options: CursorProviderOptions = {}): Provi
           settingSources: [],
           // Headless embedder: no TTY for Cursor's workspace-trust prompt.
           trust: true,
-          ...(req.permission === "ask" ? { autoReview: true } : {}),
         };
       }
 

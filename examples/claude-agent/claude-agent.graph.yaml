@@ -4,8 +4,13 @@ kind: Graph
 metadata:
   name: claude-agent
   description: >
-    Intelligent agent using Claude Agent SDK native file tools with
-    per-call HITL via permission: ask and canUseTool governance.
+    Intelligent agent on the Claude Agent SDK with flowgraph file tools
+    (@flowgraph/tools-fs) and per-call HITL via permission: ask.
+
+localTools:
+  fs:
+    workspaceRoot: "./workspace"
+    operations: [read, list, write, edit]
 
 providers:
   claude:
@@ -29,13 +34,19 @@ nodes:
     provider: claude
     with:
       system: >
-        You are a coding assistant. Use Read and Edit to inspect and update files
-        inside the workspace only.
+        You are a coding assistant. Use fs_read, fs_list, fs_write and fs_edit to
+        inspect and update files inside the workspace only.
       prompt: >
-        Read workspace/README.md if it exists, then create or update
-        workspace/notes.txt with a one-line summary of this graph.
+        Read README.md if it exists, then create or update notes.txt with a
+        one-line summary of this graph.
+      # Flowgraph function tools pass the approval gate. Claude's native
+      # builtins (Read, Edit, Bash...) would not, so permission: ask next to
+      # them is refused (APPROVAL_UNSUPPORTED).
       tools:
-        - builtin: [Read, Edit, Glob]
+        - function: fs_read
+        - function: fs_list
+        - function: fs_write
+        - function: fs_edit
       maxSteps: 12
       permission: ask
       output:

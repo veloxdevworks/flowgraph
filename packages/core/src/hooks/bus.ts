@@ -22,6 +22,8 @@ export interface HookBus {
   register(hook: Hook): () => void;
   run(phase: HookPhase, ctx: Omit<HookContext, "phase">): Promise<HookRunResult>;
   has(phase: HookPhase): boolean;
+  /** The `where` scope of each hook registered for `phase` (undefined: unscoped). */
+  scopes?(phase: HookPhase): Array<HookWhere | undefined>;
 }
 
 const WHERE_KEYS = new Set(["nodeId", "nodeType", "tool", "channel"]);
@@ -98,5 +100,9 @@ export function createHookBus(events?: EventBus): HookBus {
     return (byPhase.get(phase)?.length ?? 0) > 0;
   }
 
-  return { register, run, has };
+  function scopes(phase: HookPhase): Array<HookWhere | undefined> {
+    return (byPhase.get(phase) ?? []).map((h) => h.where);
+  }
+
+  return { register, run, has, scopes };
 }
