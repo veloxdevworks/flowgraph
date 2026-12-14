@@ -19,6 +19,7 @@ import { assertSecretDeclared, declaredSecretsOf } from "../runtime/secret-scope
 import { assertSecretAllowed, nodePolicyOf } from "../node-policy.js";
 import type { NodeRunContext } from "../context.js";
 import { assertSandboxArgv, SandboxDeniedError, sandboxesOf } from "../sandbox/profile.js";
+import { currentEnvironment } from "../environment.js";
 
 export const DEFAULT_SKILL_MAX_BUFFER = 10 * 1024 * 1024;
 
@@ -56,7 +57,7 @@ export async function runSkill(
   opts: RunSkillOptions = {},
 ): Promise<unknown> {
   ctx.emit("skill.preflight", { skill: skill.frontMatter.name, path: skill.path });
-  const preflight = await preflightSkill(skill);
+  const preflight = await preflightSkill(skill, currentEnvironment());
   if (!preflight.ok) {
     const errors = preflight.diagnostics.filter((d) => d.severity === "error");
     throw new Error(
