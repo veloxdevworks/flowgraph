@@ -155,6 +155,7 @@ export function registerServiceLifecycleTools(): void {
   registerTool({
     name: "start_service",
     sandbox: "checked",
+    category: "shell",
     description:
       "Start a long-running background service (e.g. vite, API, DB) tracked for this run/thread. " +
       "Idempotent: starting an already-running name is a no-op. " +
@@ -182,6 +183,7 @@ export function registerServiceLifecycleTools(): void {
 
   registerTool({
     name: "stop_service",
+    category: "shell",
     // Stopping reads, writes and runs nothing the profile governs. Services are
     // keyed by thread, so any node in the run can stop one another node
     // started; ownership is a separate control from the sandbox profile.
@@ -218,6 +220,7 @@ export function registerServiceLifecycleTools(): void {
   registerTool({
     name: "restart_service",
     sandbox: "checked",
+    category: "shell",
     description:
       "Stop (if running) then start a named background service in this run/thread. " +
       "Same arguments as start_service. Auto-stopped at run end unless keepAlive is true.",

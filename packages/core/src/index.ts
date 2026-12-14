@@ -63,6 +63,7 @@ export {
   assertSandboxUrl,
   commandMatches,
   mcpGrantMatches,
+  nativeToolCategory,
   resolveSandboxProfile,
   sandboxAllowsAnyHost,
   sandboxAllowsMcp,
@@ -377,6 +378,18 @@ export { agentOutputProblem, validateAgentOutput } from "./runtime/agent-output.
 export { loadImageAttachments, type LoadedImage } from "./providers/images.js";
 export { DEFAULT_IMAGE_TOKENS, unsupportedThinking, type AgentThinking } from "./providers/types.js";
 export { providerConfigDiagnostics, offlineProviderValidations, type ProviderValidation } from "./providers/diagnostics.js";
+export {
+  agentApprovals,
+  approvalModeFor,
+  approvalPreview,
+  expandApprovalPolicy,
+  mergeApprovalPolicies,
+  parseApprovalAnswer,
+  restrictedCategories,
+  type ResolvedApprovals,
+  type ToolApprovalClass,
+} from "./providers/approval-policy.js";
+export type { ApprovalLog, ApprovalRequestData } from "./providers/governance.js";
 export type {
   ProviderAdapter,
   ProviderPlugin,

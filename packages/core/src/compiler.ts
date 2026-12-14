@@ -11,7 +11,7 @@ import { resumeValidationInfo } from "./runtime/resume-validation.js";
 import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import { createExecutionLimit, type ExecutionLimit } from "./runtime/concurrency.js";
-import type { Diagnostic, GraphSpec, NodeSpec, OutputMapping } from "@flowgraph/spec";
+import type { ApprovalPolicy, Diagnostic, GraphSpec, NodeSpec, OutputMapping } from "@flowgraph/spec";
 import { applyOutput } from "./runtime/apply-output.js";
 import {mkdir, realpath} from "node:fs/promises";
 import { walkNodes } from "./discover-skills.js";
@@ -91,6 +91,7 @@ import {
 import { createPluginProvider, providerConfigDiagnostics, type ProviderAdapter, type ProviderPlugin } from "./providers/index.js";
 import { hostSupportDiagnostics } from "./runtime/host-support.js";
 import { GRAPH_PROVIDERS, type GraphProviders } from "./providers/registry.js";
+import { mcpServerCategories, mergeApprovalPolicies } from "./providers/approval-policy.js";
 import { dryRunFrom, type DryRun, type DryRunOptions } from "./providers/dry-run.js";
 import { dryRunMcpHub } from "./mcp/dry-run-hub.js";
 import { isSameProvider } from "./providers/identity.js";
@@ -1857,7 +1858,7 @@ async function assembleCompiledLangGraph(
   // A policy that refuses MCP also withholds the host's hub, so nothing in the run can reach it.
   // A dry run never reaches MCP either: its hub lists the tool names the graph gives and calls nothing.
   const mcpHub = opts.nodePolicy?.blockMcp ? undefined : dryRun ? dryRunMcpHub(spec) : opts.mcp;
-  const toolWiring: ToolWiring = { mcp: mcpHub };
+  const toolWiring: ToolWiring = { mcp: mcpHub, mcpCategories: mcpServerCategories(spec.mcpServers) };
   const compiledNodes = new Map<string, ReturnType<NodeFactory["build"]>>();
   const sharedHistory = sharedHistoryChannels(spec.nodes as unknown as Array<Record<string, unknown>>);
 
@@ -1874,6 +1875,10 @@ async function assembleCompiledLangGraph(
       graphDir,
       defaults: { ...(spec.config?.defaults ?? {}), ...(opts.runConfig?.defaults ?? {}) },
       vars: { ...(spec.config?.vars ?? {}), ...(opts.runConfig?.vars ?? {}) },
+      // Host and graph default combined, strictest per category; nodes add their own.
+      ...(opts.runConfig?.approvals !== undefined || spec.config?.defaults?.approvals !== undefined
+        ? { approvals: mergeApprovalPolicies(opts.runConfig?.approvals, spec.config?.defaults?.approvals) }
+        : {}),
       skills: skillAliases,
       agents: agentAliases,
       subgraphs: subgraphAliases,
@@ -1928,7 +1933,7 @@ async function assembleCompiledLangGraph(
 
   const providerDiags = [
     ...pluginWarnings,
-    ...providerConfigDiagnostics(spec, [...allCompileProviders.values()], { checkPluginOptions: false, permission: opts.runConfig?.permission, hooks: opts.hooks }),
+    ...providerConfigDiagnostics(spec, [...allCompileProviders.values()], { checkPluginOptions: false, permission: opts.runConfig?.permission, approvals: opts.runConfig?.approvals, hooks: opts.hooks }),
   ];
   const providerErrors = providerDiags.filter((d) => d.severity === "error");
   if (providerErrors.length > 0) {
@@ -2717,7 +2722,12 @@ function placeRemotely(
       const input = (ctx as NodeRunContext & { _input?: Record<string, unknown> })._input ?? {};
       // `execute` stages the artifacts in `input` to the worker; the node's output is fetched back
       // (ADR-0020 section 10), and only that: other files the child wrote stay on the worker.
-      const final = await remote.execute({ ctx, spec: wrapperSpecForNode(nodeSpec, input), input, wrapper: true });
+      // The worker compiles the node alone; carry the host's and graph's approvals with it.
+      const floor = ctx.config?.approvals;
+      const placed = floor !== undefined && nodeSpec.type === "agent"
+        ? ({ ...nodeSpec, approvals: mergeApprovalPolicies(floor, (nodeSpec as { approvals?: ApprovalPolicy }).approvals) } as NodeSpec)
+        : nodeSpec;
+      const final = await remote.execute({ ctx, spec: wrapperSpecForNode(placed, input), input, wrapper: true });
       const outputs = final["outputs"];
       const returned = outputs != null && typeof outputs === "object" ? (outputs as Record<string, unknown>)[nodeSpec.id] : undefined;
       const raw = await remote.stageOut(ctx, returned);

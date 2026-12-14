@@ -1,7 +1,8 @@
-import type { Diagnostic, GraphSpec, NodeSpec } from "@flowgraph/spec";
+import type { ApprovalPolicy, Diagnostic, GraphSpec, NodeSpec } from "@flowgraph/spec";
 import { unsupportedThinking, type AgentThinking, type ProviderAdapter, type ProviderPlugin } from "./types.js";
 import { getProvider, getProviderPlugin, getTool, validatePluginProviderOptions } from "./registry.js";
-import { approvalUnsupportedMessage, CLAUDE_UNGATED_PERMISSION_MODES, gatedToolNames, hasUngated, hookReachesUngated, ungatedTools } from "./approval.js";
+import { approvalBlockedTools, approvalUnsupportedMessage, CLAUDE_UNGATED_PERMISSION_MODES, gatedToolNames, hasUngated, hookReachesUngated, ungatedTools } from "./approval.js";
+import { agentApprovals, describeApprovals, expandApprovalPolicy, hasRestrictions, type ResolvedApprovals } from "./approval-policy.js";
 import { BUILTIN_TOOL_TARGETS } from "../node-policy.js";
 import type { HookPhase, HookWhere } from "../hooks/types.js";
 import { langchainConfigDiagnostics } from "./langchain/provider.js";
@@ -14,7 +15,7 @@ export type ProviderValidation = Pick<ProviderAdapter, "name" | "validate"> & {
   capabilities: Partial<
     Pick<
       ProviderAdapter["capabilities"],
-      "models" | "thinking" | "sandboxProfiles" | "bestEffort" | "imageInput" | "toolCalling" | "mcp" | "builtinTools" | "path" | "nativeToolGating" | "nativeTools"
+      "models" | "thinking" | "sandboxProfiles" | "bestEffort" | "imageInput" | "toolCalling" | "mcp" | "builtinTools" | "path" | "nativeToolGating" | "nativeTools" | "approvals"
     >
   >;
 };
@@ -89,6 +90,8 @@ export function providerConfigDiagnostics(
     checkPluginOptions?: boolean;
     /** The host's default `with.permission` (compile's `runConfig.permission`). */
     permission?: "auto" | "ask" | "deny" | undefined;
+    /** The host's approval policy (compile's `runConfig.approvals`). */
+    approvals?: ApprovalPolicy | undefined;
     /** Hooks the host registers besides the graph's `runtime.hooks` (compile's `hooks`). */
     hooks?: ReadonlyArray<{ phase: HookPhase; where?: HookWhere | undefined }> | undefined;
   } = {},
@@ -334,17 +337,19 @@ function lintGatedToolNames(spec: GraphSpec, refs: readonly unknown[], scopes: R
 }
 
 /**
- * APPROVAL_UNSUPPORTED: an agent node asks for per-call approval
- * (`with.permission: ask`, or an `agent:beforeToolCall` hook that applies to
- * it) while its provider runs tools the gate never sees. Always an error,
- * also on a best-effort provider: an ignored approval is a false promise.
+ * APPROVAL_UNSUPPORTED: an agent node asks for per-call approval (an
+ * approval policy that asks or refuses a category its provider's own tools
+ * can exercise, including the legacy `with.permission: ask`, or an
+ * `agent:beforeToolCall` hook that applies to it) while its provider runs
+ * tools the gate never sees. Always an error, also on a best-effort
+ * provider: an ignored approval is a false promise.
  */
 function approvalDiagnostics(
   spec: GraphSpec,
   node: NodeSpec,
   name: string,
   adapter: ProviderValidation,
-  opts: { permission?: "auto" | "ask" | "deny" | undefined; hooks?: ReadonlyArray<{ phase: HookPhase; where?: HookWhere | undefined }> | undefined },
+  opts: { permission?: "auto" | "ask" | "deny" | undefined; approvals?: ApprovalPolicy | undefined; hooks?: ReadonlyArray<{ phase: HookPhase; where?: HookWhere | undefined }> | undefined },
 ): Diagnostic[] {
   if (String(node.type) !== "agent") return [];
   const w = (node.with ?? {}) as { permission?: unknown; tools?: unknown };
@@ -357,7 +362,18 @@ function approvalDiagnostics(
   const tools = ungatedTools(adapter.capabilities, builtins);
   if (!hasUngated(tools)) return [];
   const permission = w.permission ?? opts.permission ?? "auto";
-  const ask = permission === "ask";
+  const nodeApprovals = (node as { approvals?: ApprovalPolicy }).approvals;
+  const graphApprovals = spec.config?.defaults?.approvals;
+  let policy: ResolvedApprovals;
+  try {
+    policy = agentApprovals({ host: opts.approvals, graph: graphApprovals, node: nodeApprovals, permission: permission as "auto" | "ask" | "deny" });
+  } catch {
+    // An invalid policy is reported by the schema; the agent node refuses it at run time.
+    return [];
+  }
+  const legacyAsk = permission === "ask";
+  const blocked = permission === "deny" ? [] : approvalBlockedTools(adapter.capabilities, tools, policy);
+  const ask = hasUngated(blocked);
   const scopes = [
     ...(spec.runtime?.hooks ?? []).filter((h) => h.on === "agent:beforeToolCall").map((h) => h.where as HookWhere | undefined),
     ...(opts.hooks ?? []).filter((h) => h.phase === "agent:beforeToolCall").map((h) => h.where),
@@ -367,11 +383,36 @@ function approvalDiagnostics(
   if (!ask && !hook) return [];
   const cfg = spec.providers?.[name];
   const permissionMode = tools === "all" && cfg?.kind === "claude" ? claudeUngatedMode(cfg.permissionMode) : undefined;
+  const restricts = (p: ApprovalPolicy | undefined) => {
+    try {
+      return p !== undefined && hasRestrictions(expandApprovalPolicy(p));
+    } catch {
+      return false;
+    }
+  };
+  const path = !ask
+    ? `nodes.${node.id}.with.tools`
+    : legacyAsk
+      ? `nodes.${node.id}.with.permission`
+      : restricts(nodeApprovals)
+        ? `nodes.${node.id}.approvals`
+        : restricts(graphApprovals)
+          ? "config.defaults.approvals"
+          : `nodes.${node.id}`;
   return [{
     severity: "error",
     code: "APPROVAL_UNSUPPORTED",
-    message: approvalUnsupportedMessage({ nodeId: node.id, provider: name, cli: adapter.capabilities.path === "cli", ask, hook, tools, permissionMode }),
-    path: ask ? `nodes.${node.id}.with.permission` : `nodes.${node.id}.with.tools`,
+    message: approvalUnsupportedMessage({
+      nodeId: node.id,
+      provider: name,
+      cli: adapter.capabilities.path === "cli",
+      ask,
+      hook,
+      tools: ask ? blocked : tools,
+      permissionMode,
+      ...(ask && !legacyAsk ? { approvals: describeApprovals(policy) } : {}),
+    }),
+    path,
   }];
 }
 

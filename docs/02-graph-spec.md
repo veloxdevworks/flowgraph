@@ -241,6 +241,7 @@ nodes:
     timeout: 120s                 # optional; overrides runtime.timeoutDefault
     when: "{{ state.issue != null }}"                  # optional; guard (skip if false)
     sandbox: reviewer             # optional; a sandboxes name or an inline profile (see below)
+    approvals: { shell: ask }     # optional; agent nodes only (see below)
     on:                           # optional; per-node hook bindings (see docs/06)
       error: continue             # continue | fail | route:<nodeId>
 ```
@@ -306,6 +307,25 @@ nodes:
 ```
 
 Anything a profile does not list is refused with `SANDBOX_DENIED`. A `subgraph` or `map` node's profile also applies to every node inside it. What each node type checks, and what a profile cannot see, is in [11 — Local tools §3](./11-local-tools.md#3-sandbox-profiles-per-node).
+
+### `approvals` (which tool calls need a human)
+
+`approvals` on an agent node says which of its tool calls run (`allow`), wait for a human approval (`ask`) or are refused (`deny`), by tool category: `shell`, `write`, `read`, `network`, `computer`, `mcp`, `delegate`, `other`. Write one mode for every category, or a map; a category the map leaves out is `allow`:
+
+```yaml
+config:
+  defaults:
+    approvals: { write: ask }     # every agent node in this graph
+nodes:
+  - id: fix
+    type: agent
+    approvals: { shell: ask, network: deny }
+  - id: audit
+    type: agent
+    approvals: ask                # every category, `other` included
+```
+
+The node's policy, `config.defaults.approvals` and the host's (`compileGraph(spec, { runConfig: { approvals } })`) combine per category, and the strictest wins (`deny`, then `ask`, then `allow`): a node can tighten the graph's or host's policy, never loosen it. An embedded subgraph inherits its parent's host and graph default. The default stays `allow` for everything. `with.permission: ask` (the node's, or the host's `runConfig.permission`) counts as `approvals: ask`. `approvals` on any other node type is an error (`APPROVALS_UNSUPPORTED`). Approvals sit inside the node's `sandbox`: a call the profile refuses is refused before anyone is asked, and an approval never lets it through. Categories, which tools have which, and what each provider can enforce are in [03](./03-node-types.md#approvals), [08](./08-providers.md) and [11](./11-local-tools.md#tool-categories). Not yet supported: per-category exceptions, standing grants and approval timeouts.
 
 ## 6. `edges`
 
@@ -388,7 +408,7 @@ config:
     jiraToken: "${JIRA_TOKEN}"    # expanded at load because JIRA_TOKEN is declared; redacted like any secret
 ```
 
-`config.defaults` may set `provider` and `model` for agent nodes. Retry and timeout are not set here: the graph defaults are `runtime.retry` and `runtime.timeoutDefault`, and a node's own `retry` / `timeout` override those. `config.defaults.retry` and `config.defaults.timeout` are rejected, with an error that names the field to use instead.
+`config.defaults` may set `provider` and `model` for agent nodes, and `approvals`, the graph-wide [approval policy](#approvals-which-tool-calls-need-a-human). Retry and timeout are not set here: the graph defaults are `runtime.retry` and `runtime.timeoutDefault`, and a node's own `retry` / `timeout` override those. `config.defaults.retry` and `config.defaults.timeout` are rejected, with an error that names the field to use instead.
 
 Environment interpolation (`${VAR}` / `${VAR:-default}`) happens at load time for `config`/`runtime` scalars, and only for names the graph lists under its top-level `secrets:` ([§7a](#7a-secrets-declared-credentials)). This is the one rule for `${VAR}`, and it is the same whether the CLI loads a file or the server receives an upload:
 

@@ -10,7 +10,7 @@ import type { z } from "zod";
 import type { MeteredCallOptions } from "../usage/ledger.js";
 import type { NodeRunContext } from "../context.js";
 import type { ProviderContextManager } from "../context/types.js";
-import type { Artifact } from "@flowgraph/spec";
+import type { Artifact, ToolCategory } from "@flowgraph/spec";
 
 /** Immutable image input stored as an Artifact, never inline base64 in history. */
 export type ImageAttachment = Artifact & { role: "image"; sha256: string };
@@ -64,6 +64,16 @@ export interface ProviderCapabilities {
    * `dontAsk` denies anything not pre-approved).
    */
   nativeTools?: "listed" | "always";
+  /**
+   * The categories of the adapter's NATIVE tools it can stop before they run
+   * for an approval policy (node `approvals`). Flowgraph tools always pass
+   * the gate in `invokeTool`, whatever the provider. A node whose policy asks
+   * or refuses a category its provider's ungated native tools can exercise
+   * is refused (APPROVAL_UNSUPPORTED); see `nativeToolGating` and
+   * `nativeTools` for which native tools those are. No adapter declares any
+   * category yet; Claude and Cursor native gating come later.
+   */
+  approvals?: { categories: ToolCategory[] };
   /**
    * How the adapter reaches its model: a vendor SDK or HTTP API, or a local
    * agent CLI (Claude Code, Cursor Agent, Codex, Grok Build). Hosts show it in
@@ -176,13 +186,14 @@ export interface ProviderRunContext {
    * (`reportToolResult`) and the `tool.call` / `tool.result` events itself:
    * an adapter must not call or emit them again around it. A graph interrupt
    * it throws (an approval request) must reach the agent node, not the model.
+   * `opts.callId` is the provider's id for the call, shown to a reviewer.
    */
-  invokeTool(name: string, args: unknown): Promise<unknown>;
+  invokeTool(name: string, args: unknown, opts?: { callId?: string | undefined }): Promise<unknown>;
   /**
    * Permission + hook gate for provider-native tools (not routed through invokeTool).
    * Returns possibly-mutated args; throws on deny/veto.
    */
-  checkToolCall(name: string, args: unknown): Promise<unknown>;
+  checkToolCall(name: string, args: unknown, opts?: { callId?: string | undefined }): Promise<unknown>;
   /**
    * The node's sandbox profile check alone, for an adapter that sees a
    * native tool call before its own permission rules (Claude's PreToolUse

@@ -10,7 +10,7 @@ export const SUBGRAPH_HOST_CONTEXT = Symbol.for("flowgraph.subgraphHostContext")
 
 interface SubgraphHostContext {
   hooks: Hook[];
-  runConfig: Pick<RunConfig, "vars" | "defaults" | "permission">;
+  runConfig: Pick<RunConfig, "vars" | "defaults" | "permission" | "approvals">;
   registry?: NodeRegistry;
   providerPlugins?: ProviderPlugin[];
   providerPluginSources?: Record<string, string>;
@@ -49,12 +49,13 @@ function copyPlainData<T>(value: T, seen = new WeakMap<object, object>()): T {
 }
 
 function copyHostOverrides(
-  runConfig?: Pick<RunConfig, "vars" | "defaults" | "permission">,
+  runConfig?: Pick<RunConfig, "vars" | "defaults" | "permission" | "approvals">,
 ): SubgraphHostContext["runConfig"] {
   return {
     ...(runConfig?.vars ? { vars: copyPlainData(runConfig.vars) } : {}),
     ...(runConfig?.defaults ? { defaults: { ...runConfig.defaults } } : {}),
     ...(runConfig?.permission ? { permission: runConfig.permission } : {}),
+    ...(runConfig?.approvals ? { approvals: copyPlainData(runConfig.approvals) } : {}),
   };
 }
 
@@ -102,12 +103,16 @@ export function subgraphHostOptions(ctx: NodeRunContext): {
 } {
   const host = (ctx as unknown as Record<symbol, unknown>)[SUBGRAPH_HOST_CONTEXT] as
     SubgraphHostContext | undefined;
+  // The parent's approvals (host and graph default combined) are the child's
+  // floor, like a sandbox profile: an embedded graph can tighten them, never loosen.
+  const approvals = ctx.config?.approvals;
   return {
     ...(ctx.mcp ? { mcp: ctx.mcp } : {}),
+    ...(!host && approvals ? { runConfig: { approvals: copyPlainData(approvals) } } : {}),
     ...(host
       ? {
           hooks: host.hooks,
-          runConfig: copyHostOverrides(host.runConfig),
+          runConfig: copyHostOverrides({ ...host.runConfig, ...(approvals ? { approvals } : {}) }),
           ...(host.registry ? { registry: host.registry } : {}),
           ...(host.providerPlugins ? { providerPlugins: host.providerPlugins } : {}),
           ...(host.providerPluginSources ? { providerPluginSources: { ...host.providerPluginSources } } : {}),

@@ -383,9 +383,52 @@ export function toolArgsHash(args: unknown): string {
 /** Marker key of a cached tool result recorded with the call it answers. */
 const TOOL_CALL_MARK = "__fgToolCall";
 
-/** A cached tool result, with the tool name and argument hash of its call. */
-export function recordedToolResult(tool: string, args: unknown, result: unknown): Record<string, unknown> {
-  return { [TOOL_CALL_MARK]: { tool, args: toolArgsHash(args) }, result };
+/**
+ * A cached tool result, with the tool name and argument hash of its call.
+ * `interrupts`: how many `interrupt()` answers the call consumed while it ran
+ * (a question it asked, approvals inside a node called as a tool), so a
+ * replay that skips the call can skip their indices too (see skipInterrupts).
+ */
+export function recordedToolResult(tool: string, args: unknown, result: unknown, interrupts = 0): Record<string, unknown> {
+  return { [TOOL_CALL_MARK]: { tool, args: toolArgsHash(args), ...(interrupts > 0 ? { interrupts } : {}) }, result };
+}
+
+/** How many interrupt answers a cached tool call consumed (0 for entries saved by earlier releases). */
+export function recordedInterrupts(cached: unknown): number {
+  if (!isPlainObject(cached) || !isPlainObject(cached[TOOL_CALL_MARK])) return 0;
+  const n = cached[TOOL_CALL_MARK]["interrupts"];
+  return typeof n === "number" && Number.isInteger(n) && n > 0 ? n : 0;
+}
+
+/** LangGraph's per-task scratchpad (`CONFIG_KEY_SCRATCHPAD`) as flowgraph reads it. */
+export interface TaskScratchpad {
+  /** Index of the last `interrupt()` call of this task run (-1 before the first). */
+  interruptCounter: number;
+  /** Resume answers recorded for this task, by interrupt index. */
+  resume: unknown[];
+  /** A new resume answer not yet taken by an `interrupt()` call. */
+  nullResume?: unknown;
+}
+
+/** The scratchpad of the LangGraph task a node runs in; undefined outside one. */
+export function taskScratchpad(config: unknown): TaskScratchpad | undefined {
+  const conf = isPlainObject(config) ? config["configurable"] : undefined;
+  const pad = isPlainObject(conf) ? conf["__pregel_scratchpad"] : undefined;
+  if (!pad || typeof pad !== "object") return undefined;
+  const p = pad as Partial<TaskScratchpad>;
+  return typeof p.interruptCounter === "number" && Array.isArray(p.resume) ? (pad as TaskScratchpad) : undefined;
+}
+
+/**
+ * Advance the task's interrupt index past `n` answers a replayed tool call
+ * consumed when it ran. LangGraph hands resume answers to `interrupt()` calls
+ * by position; a cached call does not call `interrupt()` again, so without
+ * this every later interrupt of the node would receive an earlier answer.
+ * Only answers already recorded are skipped.
+ */
+export function skipInterrupts(pad: TaskScratchpad | undefined, n: number): void {
+  if (!pad || n <= 0) return;
+  pad.interruptCounter = Math.min(pad.interruptCounter + n, pad.resume.length - 1);
 }
 
 /** Raised when a replayed tool result was recorded for a different call. */

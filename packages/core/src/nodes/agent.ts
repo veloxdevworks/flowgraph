@@ -13,18 +13,19 @@ import { defineNode, type CompiledNode, type BuildContext, type NodeResult } fro
 import type { NodeRunContext } from "../context.js";
 import { getTool, providerFor, providerNamesFor } from "../providers/registry.js";
 import { modelRequest } from "../providers/model-choice.js";
-import { normalizeTools, expandSkillTools, mergeTools, type ToolRef, type ToolWiring } from "../providers/tools.js";
+import { normalizeTools, expandSkillTools, mergeTools, toolApprovalClass, type ToolRef, type ToolWiring } from "../providers/tools.js";
 import { expandMcpTools, requireMcpHub } from "../mcp/expand.js";
 import { unsupportedThinking, type AgentRequest, type AgentResult, type AgentThinking, type ProviderRunContext, type TokenUsage } from "../providers/types.js";
 import { askHuman, askHumanTool, legacyAskHuman } from "../providers/ask-human.js";
 import { checkSandboxToolCall, checkToolCall, reportToolResult } from "../providers/governance.js";
-import { approvalUnsupportedMessage, gatedToolNames, hasUngated, hookReachesUngated, ungatedTools } from "../providers/approval.js";
+import { approvalBlockedTools, approvalUnsupportedMessage, gatedToolNames, hasUngated, hookReachesUngated, ungatedTools } from "../providers/approval.js";
+import { agentApprovals, describeApprovals, hasRestrictions, type ApprovalPolicy } from "../providers/approval-policy.js";
 import { loadResolvedAgent } from "./agent-runner.js";
 import { assertAgentRefAllowed, assertToolAllowed, nodePolicyOf } from "../node-policy.js";
 import { applyOutput } from "./output.js";
 import { createLegacyWriteCursor, LEGACY_TOOL_SCOPE, type LegacyToolScope } from "../memory/handle.js";
 import { MEMORY_RUNTIME, type MemoryRuntime } from "../memory/runtime.js";
-import { childRunConfig, isGraphInterrupt, recordedToolResult, ReplayMismatchError, ReplayStore, replayNodeKey, replayedToolResult, runScopeOf, toolArgsHash } from "../providers/replay-cache.js";
+import { childRunConfig, isGraphInterrupt, recordedInterrupts, recordedToolResult, ReplayMismatchError, ReplayStore, replayNodeKey, replayedToolResult, runScopeOf, skipInterrupts, taskScratchpad, toolArgsHash } from "../providers/replay-cache.js";
 import { ISSUES_CHANNEL } from "../runtime/state-annotation.js";
 import { nodeMemory, runMemoryOf } from "../memory/run-memory.js";
 import type { AgentDef } from "../agents/schema.js";
@@ -44,6 +45,12 @@ import { flowFailure } from "../runtime/failure.js";
 import { imageError, resolveAgentImages } from "../providers/images.js";
 
 import {bindNodeReplay,isPendingStep,pendingStep,uncertainStep} from "../providers/replay-persistence.js";
+
+/** Replay entry marking a node execution that records its approval requests. */
+const APPROVALS_RECORDED = "approval:recorded";
+
+/** The agent node's own bookkeeping tools, which approval policies never ask about. */
+const BOOKKEEPING_TOOLS: ReadonlySet<string> = new Set(["report_issue"]);
 
 const configSchema = AgentWithSchema;
 type Config = z.infer<typeof configSchema>;
@@ -205,12 +212,22 @@ export const agentNode = defineNode<Config>({
           );
         }
 
+        // The node's approval policy: host and graph default (ctx.config.approvals),
+        // the node's own, and a blanket ask for the legacy with.permission: ask.
+        const approvals = agentApprovals({
+          host: ctx.config?.approvals,
+          node: nodeSpec["approvals"] as ApprovalPolicy | undefined,
+          permission: req.permission,
+        });
+        const toolClasses = new Map(specs.map((t) => [t.name, toolApprovalClass(t, { mcpCategories: wiring.mcpCategories, exempt: BOOKKEEPING_TOOLS })]));
+
         // Approval the provider cannot enforce is refused before any call
         // (lint reports the same: APPROVAL_UNSUPPORTED). Unlike a sandbox,
         // a best-effort provider does not run the node without it.
         const ungated = ungatedTools(provider.capabilities, specs.filter((t) => t.kind === "builtin").map((t) => t.name));
         if (hasUngated(ungated) && req.permission !== "deny") {
-          const ask = req.permission === "ask";
+          const blocked = approvalBlockedTools(provider.capabilities, ungated, approvals);
+          const ask = hasUngated(blocked);
           const scopes = ctx.hooks?.has("agent:beforeToolCall")
             ? ctx.hooks.scopes?.("agent:beforeToolCall") ?? [undefined]
             : [];
@@ -218,7 +235,15 @@ export const agentNode = defineNode<Config>({
           const hook = scopes.some((where) => hookReachesUngated(where, { nodeId: ctx.nodeId, nodeType: ctx.nodeType }, ungated, gated));
           if (ask || hook) {
             throw Object.assign(
-              new Error(approvalUnsupportedMessage({ nodeId: String(nodeSpec["id"] ?? ctx.nodeId), provider: providerName, cli: provider.capabilities.path === "cli", ask, hook, tools: ungated })),
+              new Error(approvalUnsupportedMessage({
+                nodeId: String(nodeSpec["id"] ?? ctx.nodeId),
+                provider: providerName,
+                cli: provider.capabilities.path === "cli",
+                ask,
+                hook,
+                tools: ask ? blocked : ungated,
+                ...(ask && req.permission !== "ask" ? { approvals: describeApprovals(approvals) } : {}),
+              })),
               { code: "APPROVAL_UNSUPPORTED", retryable: false },
             );
           }
@@ -230,6 +255,9 @@ export const agentNode = defineNode<Config>({
           permission: req.permission ?? "auto",
           // Unmapped builtins have a placeholder executor; they are provider-native.
           isFlowgraphTool: (name) => executors.has(name) && specs.some((t) => t.name === name && t.kind !== "builtin"),
+          approvals,
+          classify: (name) => toolClasses.get(name),
+          provider: providerName,
         };
 
         // Replay entries belong to this execution of the graph (see RunScope);
@@ -256,6 +284,19 @@ export const agentNode = defineNode<Config>({
             return askHuman(args, toolCtx, true);
           });
         }
+        // Approval requests are recorded with the call they were raised for
+        // (see governance.ts). A node resumed from a run an older release
+        // suspended has a saved request but no marker, and no records.
+        const legacyApprovals = savedIdentity !== undefined && replayStore.get(cacheKey, APPROVALS_RECORDED) === undefined;
+        if (savedIdentity === undefined && (hasRestrictions(approvals) || ctx.hooks?.has("agent:beforeToolCall"))) {
+          replayStore.set(cacheKey, APPROVALS_RECORDED, 1);
+        }
+        governance.approvalLog = {
+          get: (index) => replayStore.get(cacheKey, index),
+          set: async (index, value) => { replayStore.set(cacheKey, index, value); await replayStore.flush(cacheKey); },
+          callPrefix: [...(runScope?.path ?? []), ctx.nodeId].join("/"),
+          ...(legacyApprovals ? { legacy: true } : {}),
+        };
         replayStore.set(cacheKey, "agent:request", requestIdentity);
         await replayStore.flush(cacheKey);
         let toolSeq = 0;
@@ -266,8 +307,19 @@ export const agentNode = defineNode<Config>({
         const inherited = (ctx as unknown as Record<symbol, unknown>)[LEGACY_TOOL_SCOPE] as LegacyToolScope | undefined;
         const legacyWrites = inherited?.cursor ?? createLegacyWriteCursor();
         // A provider may hand a tool error back to the model; a replay
-        // mismatch must fail the node instead.
-        let mismatch: ReplayMismatchError | undefined;
+        // mismatch (or an approval answer resumed onto another call) must
+        // fail the node instead.
+        let mismatch: Error | undefined;
+        const gate = async (name: string, args: unknown, opts?: { callId?: string | undefined }): Promise<unknown> => {
+          // The node is going to fail; a provider that hands the error to the model runs nothing more.
+          if (mismatch) throw mismatch;
+          try {
+            return await checkToolCall(governance, name, args, opts);
+          } catch (err) {
+            if ((err as { code?: unknown } | null)?.code === "APPROVAL_CALL_MISMATCH") mismatch ??= err as Error;
+            throw err;
+          }
+        };
 
         let reportedUsage: TokenUsage | undefined;
         const providerCtx: ProviderRunContext = {
@@ -285,22 +337,25 @@ export const agentNode = defineNode<Config>({
             get: (index) => replayStore.get(cacheKey, index),
             set: async (index, value) => { replayStore.set(cacheKey, index, value); await replayStore.flush(cacheKey); },
           },
-          checkToolCall: (name, args) => checkToolCall(governance, name, args),
+          checkToolCall: (name, args, opts) => gate(name, args, opts),
           checkSandbox: (name, args, opts) => checkSandboxToolCall(governance, name, args, opts),
           reportToolResult: (name, args, result) => reportToolResult(governance, name, args, result),
-          async invokeTool(name, args) {
+          async invokeTool(name, args, opts) {
             const exec = executors.get(name);
             if (!exec) throw new Error(`agent node: tool "${name}" is not available.`);
 
             // Always run permission/HITL so LangGraph interrupt indices stay aligned on replay.
-            const callArgs = await checkToolCall(governance, name, args);
+            const callArgs = await gate(name, args, opts);
             const toolIndex = `tool:${toolSeq++}`;
             // A cached result is reused only for the same tool and arguments.
             const cached = replayStore.get(cacheKey, toolIndex);
             if (isPendingStep(cached)) throw uncertainStep(cached);
             if (cached !== undefined) {
               try {
-                return replayedToolResult(cached, name, args, `agent node "${ctx.nodeId}" ${toolIndex}`);
+                const replayed = replayedToolResult(cached, name, args, `agent node "${ctx.nodeId}" ${toolIndex}`);
+                // The call is not run again, so neither are the interrupts it answered.
+                skipInterrupts(taskScratchpad(lgConfigOf(ctx)), recordedInterrupts(cached));
+                return replayed;
               } catch (err) {
                 if (err instanceof ReplayMismatchError) mismatch ??= err;
                 throw err;
@@ -346,6 +401,8 @@ export const agentNode = defineNode<Config>({
             let result: unknown;
             replayStore.set(cacheKey,toolIndex,pendingStep("tool",{tool:name,args}));
             await replayStore.flush(cacheKey);
+            const pad = taskScratchpad(lgConfig);
+            const interruptsBefore = pad?.interruptCounter;
             try {
               result = await exec(callArgs, toolCtx, state);
             } catch (err) {
@@ -362,7 +419,8 @@ export const agentNode = defineNode<Config>({
             ctx.emit("agent.tool.result", { tool: name, result });
 
             result = await reportToolResult(governance, name, callArgs, result);
-            replayStore.set(cacheKey, toolIndex, recordedToolResult(name, args, result));
+            const interrupts = pad && interruptsBefore !== undefined ? pad.interruptCounter - interruptsBefore : 0;
+            replayStore.set(cacheKey, toolIndex, recordedToolResult(name, args, result, interrupts));
             await replayStore.flush(cacheKey);
             return result;
           },

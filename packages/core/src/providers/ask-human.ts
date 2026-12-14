@@ -31,6 +31,9 @@ export const legacyAskHuman = {
 export const askHumanTool = {
   name: "ask_human",
   sandbox: "none" as const,
+  category: "other" as const,
+  // It is the human channel: asking a reviewer to approve a question to them adds nothing.
+  approval: "exempt" as const,
   description: "Check the available context first. Ask the operator only when their answer would materially change the next step. " +
     "Briefly explain the missing or conflicting information and how the answer will affect your work.",
   schema: {

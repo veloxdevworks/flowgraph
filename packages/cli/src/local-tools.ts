@@ -24,6 +24,18 @@ function hasPermissionAskOnAgent(spec: GraphSpec): boolean {
   );
 }
 
+/** An approvals policy that asks about or refuses `write` tools (fs_write, fs_edit, fs_delete). */
+function gatesWrites(policy: unknown): boolean {
+  if (policy === "ask" || policy === "deny") return true;
+  const write = policy && typeof policy === "object" ? (policy as { write?: unknown }).write : undefined;
+  return write === "ask" || write === "deny";
+}
+
+function hasWriteApprovals(spec: GraphSpec): boolean {
+  return gatesWrites(spec.config?.defaults?.approvals) ||
+    spec.nodes.some((n) => n.type === "agent" && gatesWrites((n as { approvals?: unknown }).approvals));
+}
+
 export interface LocalToolsRegistration {
   warnings: string[];
 }
@@ -62,12 +74,13 @@ export async function registerLocalTools(
   if (
     enabledMutating.length > 0 &&
     !hasMutatingFsHook(spec, mutatingToolNames) &&
-    !hasPermissionAskOnAgent(spec)
+    !hasPermissionAskOnAgent(spec) &&
+    !hasWriteApprovals(spec)
   ) {
     warnings.push(
       `localTools.fs enables mutating operations (${enabledMutating.join(", ")}) without ` +
-        `runtime.hooks gating (agent:beforeToolCall + do: interrupt or do: deny) or permission: ask ` +
-        `on an agent node. Consider adding approval gates before running in production.`,
+        `runtime.hooks gating (agent:beforeToolCall + do: interrupt or do: deny), approvals: { write: ask } ` +
+        `or permission: ask on an agent node. Consider adding approval gates before running in production.`,
     );
   }
 

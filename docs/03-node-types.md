@@ -131,7 +131,7 @@ An LLM-driven agent that runs a tool-calling loop. **This is the hub in hub-and-
     # --- agent loop controls ---
     maxSteps: 25                   # tool-call iterations before forced stop
     maxTokens: 200000
-    permission: auto               # auto | ask | deny  (tool-use approval policy; "ask" ⇒ HITL)
+    permission: auto               # auto | ask | deny  ("ask" ⇒ HITL; see approvals below)
     thinking:                      # optional reasoning control; see docs/08 §3–4
       effort: high                 # Claude: low | medium | high | xhigh | max
       mode: adaptive               # Claude: adaptive | enabled | disabled
@@ -150,11 +150,36 @@ An LLM-driven agent that runs a tool-calling loop. **This is the hub in hub-and-
 - A `node` tool may be any node type except `map` (a map is expanded into the graph when it is compiled; put it in a `subgraph` and expose that instead). The model's arguments become the node's input. An interrupt anywhere below a node tool (an asking agent, a `hitl` node, a node inside a subgraph or map item it runs, or a node tool it calls in turn) saves the replay entries of the whole top-level node, so on resume every model turn and tool result already produced is reused and only the approved call runs. A reused tool result must have been recorded for the same tool name and arguments; if the model asks for a different call at that point the run fails with `REPLAY_MISMATCH` rather than reusing it.
 - `permission: ask` raises a **HITL interrupt before every tool call** on that node. `permission: deny` blocks all tool calls. `permission: auto` allows tools unless a hook vetoes or interrupts. A node without `permission` uses the host's default (`runConfig.permission` in `compileGraph`, inherited by embedded subgraphs), which is `auto` unless the host sets `ask` or `deny`. The host value is only a default, not a ceiling: a node that sets `permission: auto`, or a Claude provider with `permissionMode` such as `bypassPermissions`, still runs tools without asking. Gate untrusted graphs with `runtime.hooks`, a node policy, or by rejecting those settings before compiling.
 - Approval (`permission: ask`, or an `agent:beforeToolCall` hook that applies to the node) only covers tools that pass flowgraph's tool gate: function, skill, node and MCP tools on every provider, and every tool on LangChain and Deep Agents. A node that asks for approval while its provider runs tools the gate never sees is refused, by `flowgraph validate` and compile and again by the node before any call, with `APPROVAL_UNSUPPORTED`: on Claude when it lists native builtins (`tools: [{ builtin: [...] }]` that are not mapped onto a registered `@flowgraph/tools-fs` tool); on Cursor whatever tools it lists, since Cursor's own shell, edits and search always run, unless the only approval is an `agent:beforeToolCall` hook scoped with `where.tool` to one of the node's flowgraph tools; and on a local CLI provider always, even a best-effort one. On Claude, give such a node flowgraph function tools (for files, `@flowgraph/tools-fs`); otherwise use a provider that routes every tool through flowgraph.
+- `approvals` (on the node, beside `sandbox`, not under `with`) asks or refuses by tool category; see [Approvals](#approvals) below.
 - `thinking` sets reasoning per node and overrides the provider's `thinking` field by field (Cursor `modelParams` merge key by key). Each field maps onto one SDK option: `mode` and `budgetTokens` onto Claude's `thinking` object (as a pair: a node that sets either replaces both provider defaults), `effort` onto Claude's `effort`, and `modelParams` onto Cursor's `model.params`. A provider that cannot honor a field fails `flowgraph validate` and compile with `PROVIDER_CONFIG_ERROR`, and the node fails with `PROVIDER_THINKING_UNSUPPORTED` before any call, rather than ignoring it. The LangChain adapter supports none of these fields; use `providers.<name>.options` there. See [08 — Providers](./08-providers.md).
 - `outputRepairs` (0–5, default 0) applies when the reply does not match `with.schema`, with any provider. The node sends the provider another turn whose prompt repeats the task, shows the rejected reply and lists the validation errors, with no tools. It checks the new reply and repeats up to `outputRepairs` times; if the last reply still fails, the node fails with `AGENT_OUTPUT_INVALID`. A provider that checks its own output and throws `AGENT_OUTPUT_INVALID` gets the same repairs. Each repair is a model call, counted in usage and budgets, and emits an `agent.step` event with `type: "output.repair"`, the attempt number and the errors. Repair turns are kept for replay, so a resumed node does not repeat them. The Cursor adapter's own `outputRepairs` (default 2) runs first, inside each call. An invalid schema (`AGENT_SCHEMA_INVALID`) is never repaired.
 - Per-tool gates use `runtime.hooks` on `agent:beforeToolCall` (e.g. require approval only for `fs_write`). See [11 — Local Tools](./11-local-tools.md).
 - In CI, interrupt behavior is governed by the host: `--on-interrupt`, or `onInterrupt` in run options (default `fail`).
 - When a richer, *visible-in-the-graph* decomposition is wanted, use a `router` + explicit nodes or a `subgraph` instead of (or in addition to) agent tools. The two compose.
+
+### Approvals
+
+An agent node's `approvals` decides, per tool category, whether a call runs (`allow`), waits for a human (`ask`) or is refused (`deny`):
+
+```yaml
+- id: fix
+  type: agent
+  provider: langchain
+  approvals: { shell: ask, write: ask, network: deny }   # or one mode: approvals: ask
+  with:
+    prompt: "Fix the failing test"
+    tools: [{ function: fs_read }, { function: fs_write }, { function: run_tests }]
+```
+
+- Categories: `shell` (runs a command or script), `write` (creates, edits or deletes files), `read` (reads files), `network` (reaches a host), `computer` (screen, mouse, keyboard or browser control), `mcp` (an MCP server call with no narrower tag), `delegate` (starts a subagent, a skill run as an agent or a slash command), `other`. Which tool has which category is in [11 — Local tools](./11-local-tools.md#tool-categories).
+- The node's policy combines with `config.defaults.approvals` and the host's `runConfig.approvals` per category, strictest first, so a node can only tighten them ([02](./02-graph-spec.md#approvals-which-tool-calls-need-a-human)). Without any, every call runs as before.
+- `with.permission` still works: `deny` refuses every tool call, `ask` (or the host's `runConfig.permission: ask`) is the same as `approvals: ask` and goes through the same gate.
+- Every tool call passes one gate, once, before it runs: `permission: deny`, then the [sandbox profile](./11-local-tools.md#3-sandbox-profiles-per-node), then the category's mode (`deny` comes back to the model as a tool error; `ask` suspends the node with an `approval` interrupt, [06](./06-events-and-hooks.md#approval-interrupts)), then `agent:beforeToolCall` hooks.
+- A denial reaches the model as a tool error, with the reviewer's `reason` when the answer has one. Adapters that hand tool errors to the model (Claude, Cursor, a custom tool loop) let it continue; the LangChain adapter fails the node on a tool-gate error, as it does for a hook veto.
+- An approval releases only the call the reviewer saw. Before it asks, the gate records the call (tool and a hash of its arguments) with the node's replay entries. When the node resumes and re-runs, the answer is applied only if the agent asks for that same call at that point; if it asks for a different one first, the node fails with `APPROVAL_CALL_MISMATCH` (not retried) and runs nothing more, so run the node again to be asked about the new call. Providers that replay model turns on resume (LangChain) ask for the same call again; Claude and Cursor start a new model session on resume, so their model may ask differently.
+- `ask_human` (it is the human channel) and `report_issue` are never asked about; `agent:beforeToolCall` hooks still see them.
+- A provider whose own tools bypass the gate cannot enforce a policy on them, so the node is refused with `APPROVAL_UNSUPPORTED` ([08](./08-providers.md)): on Cursor, a local CLI, or Claude with a bypassing `permissionMode`, any category set to `ask` or `deny`; on Claude, a category of one of the node's native builtins (`network: ask` on a node that lists only `Read` is fine). LangChain, Deep Agents, `mock` and dry runs route every tool through flowgraph and accept every category.
+- Not yet supported: approval of Claude's and Cursor's own tools, per-category exceptions (`except`), standing grants and approval timeouts.
 
 ### Provider mapping
 
