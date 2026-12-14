@@ -9,6 +9,7 @@
 import { appendFileSync, mkdirSync, readFileSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { runScopedKey, sanitizeRunKey } from "./run-key.js";
+import { isMapItemRoute } from "./routing-policy.js";
 
 export type RunIssueSeverity = "warning" | "error";
 
@@ -135,24 +136,58 @@ export function errorRoutedIssue(
 /**
  * The latest recovered node failure among `issues`, for `{{ lastError }}`:
  * `ERROR_ROUTED` and `ERROR_SWALLOWED` issues, newest last. `null` when none.
+ *
+ * When several items of one map route, the lowest item index's route wins
+ * (see `reduceRouting`), but the items record their issues in the order they
+ * finish. `routing` (the `__routing` channel) names the winning item, so the
+ * error read is the winning item's, not the item that happened to finish last.
  */
-export function lastErrorOf(issues: ReadonlyArray<RunIssue> | undefined): LastError | null {
+export function lastErrorOf(issues: ReadonlyArray<RunIssue> | undefined, routing?: unknown): LastError | null {
   if (!Array.isArray(issues)) return null;
   for (let i = issues.length - 1; i >= 0; i--) {
     const issue = issues[i];
-    if (!issue || (issue.code !== ISSUE_CODE.ERROR_ROUTED && issue.code !== ISSUE_CODE.ERROR_SWALLOWED) || !issue.nodeId) continue;
-    const detail = issue.detail ?? {};
-    const message = typeof detail["error"] === "string" ? detail["error"] : issue.message;
-    return {
-      nodeId: issue.nodeId,
-      ...(issue.nodeType ? { nodeType: issue.nodeType } : {}),
-      code: typeof detail["code"] === "string" ? detail["code"] : "NODE_ERROR",
-      message,
-      ...(typeof detail["routedTo"] === "string" ? { routedTo: detail["routedTo"] } : {}),
-      at: issue.raisedAt,
-    };
+    if (!isRecovered(issue)) continue;
+    return toLastError(winningItemIssue(issues, i, routing) ?? issue);
   }
   return null;
+}
+
+function isRecovered(issue: RunIssue | undefined): issue is RunIssue {
+  return !!issue && (issue.code === ISSUE_CODE.ERROR_ROUTED || issue.code === ISSUE_CODE.ERROR_SWALLOWED) && !!issue.nodeId;
+}
+
+/**
+ * When `issues[newest]` is a map item's (`<map>[<i>]`) and the routing channel
+ * holds that map's winning item route, the winner's ERROR_ROUTED issue,
+ * searched back while the recovered issues are the map's items'.
+ */
+function winningItemIssue(issues: ReadonlyArray<RunIssue>, newest: number, routing: unknown): RunIssue | undefined {
+  const item = /^(.*)\[\d+\]$/.exec(issues[newest]!.nodeId ?? "");
+  if (!item || !routing || typeof routing !== "object") return undefined;
+  const mapId = item[1]!;
+  const route = (routing as Record<string, unknown>)[mapId];
+  if (!isMapItemRoute(route)) return undefined;
+  const winner = `${mapId}[${route.index}]`;
+  for (let i = newest; i >= 0; i--) {
+    const issue = issues[i];
+    if (!isRecovered(issue)) continue;
+    if (!issue.nodeId!.startsWith(`${mapId}[`)) return undefined;
+    if (issue.nodeId === winner && issue.code === ISSUE_CODE.ERROR_ROUTED && issue.detail?.["routedTo"] === route.mapRoute) return issue;
+  }
+  return undefined;
+}
+
+function toLastError(issue: RunIssue): LastError {
+  const detail = issue.detail ?? {};
+  const message = typeof detail["error"] === "string" ? detail["error"] : issue.message;
+  return {
+    nodeId: issue.nodeId!,
+    ...(issue.nodeType ? { nodeType: issue.nodeType } : {}),
+    code: typeof detail["code"] === "string" ? detail["code"] : "NODE_ERROR",
+    message,
+    ...(typeof detail["routedTo"] === "string" ? { routedTo: detail["routedTo"] } : {}),
+    at: issue.raisedAt,
+  };
 }
 
 export function stampIssue(

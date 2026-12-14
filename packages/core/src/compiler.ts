@@ -2065,7 +2065,7 @@ async function assembleCompiledLangGraph(
         lgInterrupt({ reason: "paused", __flowgraphPause: true, ...(data !== undefined ? { data } : {}) });
       }
 
-      const lastError = lastErrorOf(state[ISSUES_CHANNEL] as RunIssue[] | undefined);
+      const lastError = lastErrorOf(state[ISSUES_CHANNEL] as RunIssue[] | undefined, state[ROUTING_CHANNEL]);
       const renderedInput = nsRecord["input"] !== undefined
         ? renderDeep(nsRecord["input"], { state, config: baseCtx.config, run: runMeta, lastError })
         : {};
@@ -2227,7 +2227,7 @@ async function assembleCompiledLangGraph(
       _input: toolArgs,
       render(template: string, extra: Record<string, unknown> = {}) {
         const issues = (state[ISSUES_CHANNEL] as RunIssue[] | undefined) ?? [];
-        return renderDeep(template, { state, input: toolArgs, config: ctx.config, run: ctx.meta, issues, lastError: lastErrorOf(issues), ...extra });
+        return renderDeep(template, { state, input: toolArgs, config: ctx.config, run: ctx.meta, issues, lastError: lastErrorOf(issues, state[ROUTING_CHANNEL]), ...extra });
       },
       issue(input: IssueInput) {
         const targetType = spec.nodes.find((n) => n.id === id)?.type;
@@ -3163,7 +3163,7 @@ function buildNodeCtx(
   // top graph's run and thread (from the run scope in the invoke config).
   const runScope = runScopeOf(lgConfig);
   const meta = (runScope?.meta ?? base.meta) as RunMeta | undefined;
-  const scope = { state, config: base.config ?? {}, run: meta ?? {}, lastError: lastErrorOf(state[ISSUES_CHANNEL] as RunIssue[] | undefined) };
+  const scope = { state, config: base.config ?? {}, run: meta ?? {}, lastError: lastErrorOf(state[ISSUES_CHANNEL] as RunIssue[] | undefined, state[ROUTING_CHANNEL]) };
   // Rendered `input` and node:before replacements alike lose `__` keys.
   const _input = withoutReservedKeys(
     inputOverride
@@ -3221,7 +3221,7 @@ function buildNodeCtx(
         config: base.config,
         run: meta,
         issues,
-        lastError: lastErrorOf(existingIssues),
+        lastError: lastErrorOf(existingIssues, state[ROUTING_CHANNEL]),
         ...extra,
       });
     },
@@ -3565,7 +3565,7 @@ function addCheckpointedMap(
         ...info,
         ...(decision.action === "fail" ? {} : { swallowed: true, policy: decision.action === "route" ? `route:${decision.to}` : "continue" }),
       }),
-      swallowed: () => ({ message: `map item/node "${itemId}" failed: ${error.message}`, impact: "Failed items have no collected value; admitted siblings finish before recovery.", nodeType: innerType }),
+      swallowed: (_decision, _info, failed) => ({ message: `map item/node "${itemId}" failed: ${failed.message}`, impact: "Failed items have no collected value; admitted siblings finish before recovery.", nodeType: innerType }),
       emit: (type, payload) => ctx.events.emit(type, payload, type === "run.issue" ? { nodeId: itemId, nodeType: innerType } : { nodeId: itemId, nodeType: isItem ? innerType : "map" }),
       record: (issue) => appendRunIssue(runScopeOf(lgConfig)?.replayWorkspace ?? (!ctx.embedded ? runScopeOf(lgConfig)?.workspace : undefined) ?? ctx.graphWorkspace, runIssuesKey(meta), issue),
     });
@@ -3633,7 +3633,8 @@ function addCheckpointedMap(
     const itemScope = { nodeId: itemId, nodeType: innerType, parentSpanId: mapId };
     const itemLgConfig = namespacedRunnableConfig(lgConfig, itemId);
 
-    const runItem = async (): Promise<Record<string, unknown>> => {
+    // A hook retry runs the item again without a second node.start, as for a plain node.
+    const runItem = async (hookRetry = false): Promise<Record<string, unknown>> => {
       const executeItem = () => runWithPolicy(
         (attempt, signal) => {
           const nodeCtx = buildNodeCtx(
@@ -3678,7 +3679,7 @@ function addCheckpointedMap(
           const data = withReplayData(undefined, runScope, itemId);
           lgInterrupt({ reason: "paused", __flowgraphPause: true, ...(data !== undefined ? { data } : {}) });
         }
-        ctx.events.emit("node.start", { nodeId: itemId, type: innerType, mapId, index: task.index }, itemScope);
+        if (!hookRetry) ctx.events.emit("node.start", { nodeId: itemId, type: innerType, mapId, index: task.index }, itemScope);
         return executeItem();
       }, lgConfig, signal), lgConfig, signal);
       ctx.events.emit("node.end", { nodeId: itemId, mapId, index: task.index }, itemScope);
@@ -3698,7 +3699,7 @@ function addCheckpointedMap(
       // A node:error hook may ask for one more run of the item, as for a plain node.
       const retry = async () => {
         try {
-          return await runItem();
+          return await runItem(true);
         } catch (retryErr) {
           throw ctx.events.redact?.(retryErr) ?? retryErr;
         }

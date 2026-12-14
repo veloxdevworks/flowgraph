@@ -21,6 +21,10 @@ export function routedTarget(value: unknown): string | string[] | null | undefin
   return isMapItemRoute(value) ? value.mapRoute : (value as string | string[] | null | undefined);
 }
 
+function singleTarget(goto: unknown): unknown {
+  return Array.isArray(goto) ? (goto.length === 1 ? goto[0] : undefined) : goto;
+}
+
 /** Later writes replace earlier ones, except that a map item route keeps the lowest index. */
 export function reduceRouting(cur: Record<string, unknown> = {}, inc: Record<string, unknown> = {}): Record<string, unknown> {
   const out = { ...cur };
@@ -231,9 +235,12 @@ export function exclusiveRouting<T extends Record<string, unknown>, C>(
     ) {
       return command ? ((command.update as Record<string, unknown>) ?? {}) : result;
     }
+    const goto = command?.goto ?? null;
+    // A map's winning item route stays tagged, so `{{ lastError }}` can name the item that won.
+    const prior = (state[ROUTING_CHANNEL] as Record<string, unknown> | undefined)?.[id];
     return {
       ...(command ? ((command.update as Record<string, unknown>) ?? {}) : result),
-      [ROUTING_CHANNEL]: { [id]: command?.goto ?? null },
+      [ROUTING_CHANNEL]: { [id]: isMapItemRoute(prior) && singleTarget(goto) === prior.mapRoute ? prior : goto },
     };
   };
 }

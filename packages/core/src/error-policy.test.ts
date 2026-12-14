@@ -321,4 +321,229 @@ describe("reduceRouting", () => {
     expect(reduceRouting({ fan: { mapRoute: "h0", index: 0 } }, { fan: null })).toEqual({ fan: null });
     expect(reduceRouting({ fan: { mapRoute: "h0", index: 0 } }, { fan: "next" })).toEqual({ fan: "next" });
   });
+
+  it("replaces a legacy plain-string route with an item route, then keeps the lowest index", async () => {
+    const { reduceRouting, routedTarget } = await import("./runtime/routing-policy.js");
+    // A checkpoint written before item routes were tagged holds a plain string.
+    let state = reduceRouting({ fan: "h-old" }, { fan: { mapRoute: "h2", index: 2 } });
+    expect(state["fan"]).toEqual({ mapRoute: "h2", index: 2 });
+    state = reduceRouting(state, { fan: { mapRoute: "h1", index: 1 } });
+    state = reduceRouting(state, { fan: { mapRoute: "h3", index: 3 } });
+    expect(state["fan"]).toEqual({ mapRoute: "h1", index: 1 });
+    expect(routedTarget(state["fan"])).toBe("h1");
+    expect(routedTarget("h-old")).toBe("h-old");
+  });
+});
+
+describe("{{ lastError }} after several map items route", () => {
+  const lastErrorMark = (id: string, sink: unknown[]) => {
+    registerFunction(`epLast_${id}`, (input) => {
+      sink.push(input);
+      return [id];
+    });
+    return {
+      id,
+      type: "function",
+      with: { fn: `epLast_${id}`, output: { to: "seen" } },
+      input: { id, from: "{{ lastError.nodeId }}", message: "{{ lastError.message }}", routedTo: "{{ lastError.routedTo }}" },
+    };
+  };
+
+  for (const order of ["lowest first", "lowest last"] as const) {
+    it(`is the winning item's error (${order})`, async () => {
+      registerFunction(`epLastItem_${order}`, async (input) => {
+        const n = (input as { n: number }).n;
+        const delay = order === "lowest first" ? n * 15 : (4 - n) * 15;
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        throw new Error(`item ${n} down`);
+      });
+      const hook: Hook = {
+        phase: "node:error",
+        where: { nodeId: "fan" },
+        handler: (ctx) => ({ kind: "route", to: `h${(ctx.payload.error as Error).message.split(" ")[1]}` }),
+      };
+      const sink: unknown[] = [];
+      const handlers = [0, 1, 2, 3].map((i) => lastErrorMark(`h${i}`, sink));
+      const after = lastErrorMark("after", sink);
+      const spec = graph(
+        [fan(`epLastItem_${order}`, undefined, "{{ [0, 1, 2, 3] }}"), mark("next"), ...handlers, after],
+        [
+          { from: "START", to: "fan" },
+          { from: "fan", to: "next" },
+          { from: "next", to: "END" },
+          { from: "h0", to: "after" },
+          { from: "after", to: "END" },
+          ...handlers.slice(1).map((h) => ({ from: h.id, to: "END" })),
+        ],
+      );
+      const r = await (await compileGraph(spec, { hooks: [hook] })).run();
+      expect(r.status).toBe("completed");
+      expect(r.state["seen"]).toEqual(["h0", "after"]);
+      // The handler and the nodes after it read the item whose route won.
+      expect(sink).toEqual([
+        { id: "h0", from: "fan[0]", message: "item 0 down", routedTo: "h0" },
+        { id: "after", from: "fan[0]", message: "item 0 down", routedTo: "h0" },
+      ]);
+    });
+  }
+});
+
+describe("map item hook retry details", () => {
+  it("records the retry's error when on.error is continue", async () => {
+    let calls = 0;
+    registerFunction("epItemContinue", (input) => {
+      const n = (input as { n: number }).n;
+      if (n !== 1) return `item ${n}`;
+      calls++;
+      throw new Error(`attempt ${calls}`);
+    });
+    const spec = graph(
+      [fan("epItemContinue", "continue"), mark("next")],
+      [
+        { from: "START", to: "fan" },
+        { from: "fan", to: "next" },
+        { from: "next", to: "END" },
+      ],
+      retryHook("fan"),
+    );
+    const r = await (await compileGraph(spec)).run();
+    expect(r.status).toBe("completed");
+    expect(calls).toBe(2);
+    expect(r.state["seen"]).toEqual(["next"]);
+    const issue = r.issues?.find((i) => i.code === "ERROR_SWALLOWED" && i.nodeId === "fan[1]");
+    expect(issue?.message).toBe('map item/node "fan[1]" failed: attempt 2');
+    expect(issue?.detail).toEqual(expect.objectContaining({ error: "attempt 2" }));
+  });
+
+  it("emits node.start once for a retried item", async () => {
+    let calls = 0;
+    registerFunction("epItemEvents", (input) => {
+      const n = (input as { n: number }).n;
+      if (n === 0 && ++calls === 1) throw new Error("flaky");
+      return n;
+    });
+    const spec = graph(
+      [fan("epItemEvents", undefined, "{{ [0] }}")],
+      [
+        { from: "START", to: "fan" },
+        { from: "fan", to: "END" },
+      ],
+      retryHook("fan"),
+    );
+    const compiled = await compileGraph(spec);
+    const events: string[] = [];
+    compiled.events.subscribe((e) => {
+      if ((e.data as { nodeId?: string }).nodeId === "fan[0]" && e.type.startsWith("node.")) events.push(e.type);
+    });
+    const r = await compiled.run();
+    expect(r.status).toBe("completed");
+    expect(events).toEqual(["node.start", "node.retry", "node.end"]);
+  });
+});
+
+describe("a failed hook retry that must not be recovered", () => {
+  it("passes a flow fail through", async () => {
+    let calls = 0;
+    registerFunction("epRetryFails", async () => {
+      calls++;
+      if (calls === 1) throw new Error("down");
+      const { FlowFailureError } = await import("./runtime/failure.js");
+      throw new FlowFailureError("give up");
+    });
+    const spec = graph(
+      [{ id: "work", type: "function", with: { fn: "epRetryFails" }, on: { error: "route:h" } }, mark("h")],
+      [
+        { from: "START", to: "work" },
+        { from: "work", to: "END" },
+        { from: "h", to: "END" },
+      ],
+      retryHook("work"),
+    );
+    const r = await (await compileGraph(spec)).run();
+    expect(r.status).toBe("error");
+    expect(calls).toBe(2);
+    expect(r.state["seen"] ?? []).toEqual([]);
+    expect(r.issues ?? []).not.toContainEqual(expect.objectContaining({ code: "ERROR_ROUTED" }));
+  });
+
+  it("passes a routing failure through", async () => {
+    let calls = 0;
+    registerFunction("epRetryNoMatch", () => {
+      calls++;
+      if (calls === 1) throw new Error("down");
+      throw Object.assign(new Error("router has no matching route and no default"), { code: "NO_MATCH" });
+    });
+    const spec = graph(
+      [{ id: "work", type: "function", with: { fn: "epRetryNoMatch" }, on: { error: "route:h" } }, mark("h")],
+      [
+        { from: "START", to: "work" },
+        { from: "work", to: "END" },
+        { from: "h", to: "END" },
+      ],
+      retryHook("work"),
+    );
+    const r = await (await compileGraph(spec)).run();
+    expect(r.status).toBe("error");
+    expect(calls).toBe(2);
+    expect(r.state["seen"] ?? []).toEqual([]);
+    expect(r.issues ?? []).not.toContainEqual(expect.objectContaining({ code: "ERROR_ROUTED" }));
+  });
+});
+
+describe("an interrupt during a hook retry", () => {
+  const checkpointed = { checkpoint: { enabled: true, backend: "memory" } };
+
+  it("suspends a plain node and resumes it", async () => {
+    let calls = 0;
+    registerFunction("epRetryAsks", (_input, ctx) => {
+      calls++;
+      if (calls % 2 === 1) throw new Error("down");
+      return [ctx.interrupt<string>({ reason: "approve retry" })];
+    });
+    const spec = graph(
+      [{ id: "work", type: "function", with: { fn: "epRetryAsks", output: { to: "out" } }, on: { error: "route:h" } }, mark("h")],
+      [
+        { from: "START", to: "work" },
+        { from: "work", to: "END" },
+        { from: "h", to: "END" },
+      ],
+      { ...retryHook("work"), ...checkpointed },
+    );
+    const compiled = await compileGraph(spec);
+    const threadId = `ep-interrupt-${Date.now()}`;
+    const first = await compiled.run({ threadId });
+    expect(first.status).toBe("interrupted");
+    const resumed = await compiled.resume({ threadId, resume: "ok" });
+    expect(resumed.status).toBe("completed");
+    expect(resumed.state["out"]).toEqual(["ok"]);
+    expect(resumed.state["seen"] ?? []).toEqual([]);
+  });
+
+  it("suspends a map item and resumes it", async () => {
+    let calls = 0;
+    registerFunction("epItemRetryAsks", (input, ctx) => {
+      const n = (input as { n: number }).n;
+      if (n !== 0) return `item ${n}`;
+      calls++;
+      if (calls % 2 === 1) throw new Error("down");
+      return ctx.interrupt<string>({ reason: "approve retry" });
+    });
+    const spec = graph(
+      [fan("epItemRetryAsks", "route:h", "{{ [0, 1] }}"), mark("h")],
+      [
+        { from: "START", to: "fan" },
+        { from: "fan", to: "END" },
+        { from: "h", to: "END" },
+      ],
+      { ...retryHook("fan"), ...checkpointed },
+    );
+    const compiled = await compileGraph(spec);
+    const threadId = `ep-item-interrupt-${Date.now()}`;
+    const first = await compiled.run({ threadId });
+    expect(first.status).toBe("interrupted");
+    const resumed = await compiled.resume({ threadId, resume: "ok" });
+    expect(resumed.status).toBe("completed");
+    expect(resumed.state["out"]).toEqual(["ok", "item 1"]);
+    expect(resumed.state["seen"] ?? []).toEqual([]);
+  });
 });
