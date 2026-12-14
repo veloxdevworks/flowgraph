@@ -5,7 +5,8 @@
  * Everything here is plain files, so the CLI, the server, Desktop and git all see
  * the same thing. A version folder is a copy of the flow folder at save time (minus
  * other drafts, `versions/` and tool folders), so relative references inside the
- * folder keep working from the copy.
+ * folder keep working from the copy. Secret files (`.env`, private keys, …) and whatever
+ * the flow's `.flowignore` names are never copied; see ./ignore.ts.
  */
 
 import { cp, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
@@ -35,6 +36,7 @@ import {
   type FlowTarget,
   type FlowVersionRecord,
 } from "./refs.js";
+import { findIgnored, readFlowIgnore, removeRelative } from "./ignore.js";
 
 
 /**
@@ -321,18 +323,31 @@ export async function saveFlowVersion(
   const otherDrafts = new Set(
     manifest.drafts.filter((d) => d.name !== draft.name).map((d) => path.resolve(flowDir, d.file)),
   );
+  const ignore = await readFlowIgnore(flowDir);
+  const sourceAbs = path.resolve(source);
   await mkdir(path.dirname(dest), { recursive: true });
   const tmp = `${dest}.tmp-${process.pid}`;
   await mkdir(tmp, { recursive: true });
-  for (const entry of await readdir(flowDir)) {
-    if (COPY_SKIP.has(entry)) continue;
-    const from = path.join(flowDir, entry);
-    await cp(from, path.join(tmp, entry), {
+  const left: string[] = [];
+  for (const entry of await readdir(flowDir, { withFileTypes: true })) {
+    if (COPY_SKIP.has(entry.name)) continue;
+    const from = path.join(flowDir, entry.name);
+    if (path.resolve(from) !== sourceAbs && (await ignore.leavesOut(flowDir, from))) {
+      left.push(entry.name);
+      continue;
+    }
+    await cp(from, path.join(tmp, entry.name), {
       recursive: true,
-      filter: (src) => {
+      filter: async (src) => {
         const abs = path.resolve(src);
         if (otherDrafts.has(abs)) return false;
-        return abs === from || !NESTED_SKIP.has(path.basename(abs));
+        if (abs === from) return true;
+        if (NESTED_SKIP.has(path.basename(abs))) return false;
+        if (abs !== sourceAbs && (await ignore.leavesOut(flowDir, abs))) {
+          left.push(path.relative(flowDir, abs).split(path.sep).join("/"));
+          return false;
+        }
+        return true;
       },
     });
   }
@@ -368,7 +383,13 @@ export async function saveFlowVersion(
   };
   await writeFlowManifest(flowDir, next);
 
-  const warnings = relocated.notes;
+  const warnings = [...relocated.notes];
+  if (left.length) warnings.push(`Left out of v${id} (secret or .flowignore): ${left.sort().join(", ")}.`);
+  const stale = await scrubFlowVersions(flowDir, { dryRun: true });
+  if (stale.length) {
+    const ids = [...new Set(stale.map((s) => `v${s.version}`))].join(", ");
+    warnings.push(`${ids} still hold files a save now leaves out. Run "flowgraph flow scrub" to remove them.`);
+  }
   return { version: record, manifest: next, graphPath: path.join(dest, draft.file), warnings };
 }
 
@@ -433,4 +454,44 @@ export async function setCurrentFlowVersion(flowDir: string, id: number): Promis
   const next = { ...manifest, current: id };
   await writeFlowManifest(flowDir, next);
   return next;
+}
+
+/** A file or folder that `scrubFlowVersions` removed (or would remove) from a version. */
+export interface ScrubbedFile {
+  version: number;
+  /** Relative to the version folder. */
+  path: string;
+}
+
+/**
+ * Remove from every saved version the files a save would now leave out: the default
+ * secret files and what the flow's `.flowignore` names. Versions saved before secrets
+ * were excluded may hold a `.env`; this cleans them in place. The version's graph file
+ * and `version.yaml` are never removed. With `dryRun`, only report.
+ *
+ * This changes files only. Anything already committed to git or copied elsewhere stays
+ * there; rotate secrets that were shared.
+ */
+export async function scrubFlowVersions(
+  flowDir: string,
+  opts: { dryRun?: boolean | undefined } = {},
+): Promise<ScrubbedFile[]> {
+  const manifest = await readFlowManifest(flowDir);
+  const ignore = await readFlowIgnore(flowDir);
+  const out: ScrubbedFile[] = [];
+  for (const v of manifest.versions) {
+    const dir = versionDir(flowDir, v.id);
+    if (!(await isDir(dir))) continue;
+    const keep = new Set([FLOW_VERSION_FILE]);
+    try {
+      const meta = parseYaml(await readFile(path.join(dir, FLOW_VERSION_FILE), "utf8")) as { file?: unknown };
+      if (typeof meta?.file === "string") keep.add(path.normalize(meta.file).split(path.sep).join("/"));
+    } catch {
+      // No version.yaml: keep only what the defaults allow.
+    }
+    const found = await findIgnored(dir, ignore, keep);
+    if (!opts.dryRun) await removeRelative(dir, found);
+    for (const p of found) out.push({ version: v.id, path: p });
+  }
+  return out;
 }

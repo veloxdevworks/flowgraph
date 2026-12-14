@@ -44,9 +44,45 @@ Each `versions/v<N>/version.yaml` repeats its entry and adds `file`, the graph f
 ## Saving a version
 
 Saving a draft copies the flow folder into `versions/v<N>/`: the saved draft keeps its file name, the other drafts,
-`versions/`, `flow.yaml`, `.flowgraph/`, `.git/` and `node_modules/` are left out. Relative references inside the
+`versions/`, `flow.yaml`, `.flowgraph/`, `.git/`, `node_modules/` and secret files (below) are left out. Relative references inside the
 folder (`./agents/…`, `./scripts/…`, `./subgraphs/…`) therefore resolve to the copies, and a version never changes
 after it is saved.
+
+### Secrets and `.flowignore`
+
+Versions are meant to be run side by side, reverted, upgraded and shared, so secrets are never frozen into them. A save
+leaves out, at any depth:
+
+- dotenv files: `.env`, `.env.*`, `*.env` and `.envrc` (templates `.env.example`, `.env.sample` and
+  `.env.template` are kept);
+- private keys and keystores: `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `id_rsa`, `id_dsa`,
+  `id_ecdsa`, `id_ed25519`;
+- credential files: `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.git-credentials`, `credentials.json`,
+  `service-account*.json`, `secrets.json`, `secrets.yaml`, `secrets.yml`, `secrets.toml`;
+- credential folders: `.aws/`, `.ssh/`, `.gnupg/`, `.kube/`, `.docker/`, `.secrets/`.
+
+Matching ignores case (`.ENV` and `server.PEM` are left out too, as macOS and Windows treat them as the same files). A
+symbolic link is left out when what it points at would be, inside the flow folder or outside it, so a version never
+holds a link back to the live `.env`.
+
+This is a list of file names, not a secret scanner. It cannot name every secret file, and a secret written inline in a
+graph, agent or script file is not detected. Add anything else that must not be frozen to `.flowignore`, and keep
+secrets in the environment (`secrets:` in the graph) rather than in the flow's files.
+
+The draft's own files are not touched, and each save lists what it left out in its notes. Runs read secrets from the
+environment (the CLI loads `.env` from the working directory, not from the graph's folder), so a version still runs
+with the same keys.
+
+A `.flowignore` file in the flow folder adds patterns in gitignore syntax: `#` comments, a trailing `/` for folders
+only, a leading or inner `/` to anchor to the flow folder, `*`, `?`, `**` and `[abc]` / `[!abc]`. Its lines come after the defaults, so
+`!` brings a default back (`!.env.shared`). The saved draft's graph file is always copied.
+
+Versions saved before this existed may still hold a `.env`. `flowgraph flow scrub [flow] [--dry-run]` (or
+`scrubFlowVersions(flowDir)`) removes from every saved version whatever a save would now leave out, keeping each
+version's graph file and `version.yaml`; a save warns when an older version needs it. It applies the *current*
+defaults and `.flowignore` to every old version, so a later `.flowignore` line such as `data/` removes that folder from
+old versions too, subgraph files included: run `--dry-run` first. Scrubbing changes the files on
+disk only: rotate any secret that was committed or shared.
 
 References that leave the flow folder are not copied. Saving rewrites them in the copy so they still point at the
 same place from `versions/v<N>/` (`../shared/child.graph.yaml` becomes `../../../shared/child.graph.yaml`), and lists
@@ -111,6 +147,7 @@ A child reference that cannot be resolved is a load error with the flow error co
 | `flowgraph flow promote <flow> <version>` | Make a version current. |
 | `flowgraph flow draft <flow> <name> [--from 3\|draft/<name>] [--note]` | Start a draft from the current version, another version or a draft. |
 | `flowgraph flow diff <a> <b>` | Line diff of two references' graph files, e.g. `notes@2 notes@draft/main`. |
+| `flowgraph flow scrub [flow] [--dry-run]` | Remove secret files and `.flowignore` matches from saved versions. |
 
 `[flow]` defaults to the current directory. The group is `flow`, not `version`, so it does not collide with
 `flowgraph --version`.
@@ -139,6 +176,7 @@ Version references make pinning simple for the CLI as well: `flowgraph run relea
 | `saveFlowVersion(flowDir, { draft?, note? })` | Freeze a draft as the next version, re-pointing outside references and pinning child flows. Returns the version, the new manifest, the version's graph path and notes (`warnings`). |
 | `createFlowDraft(flowDir, { name, from?, note? })` | Start a draft from a version (`{ kind: "version", id }`) or a draft (`{ kind: "draft", name }`). |
 | `setCurrentFlowVersion(flowDir, id)` | Promote a version. |
+| `scrubFlowVersions(flowDir, { dryRun? })` | Remove secret files and `.flowignore` matches from saved versions; returns `{ version, path }[]`. |
 | `resolveFlowRef(ref, { cwd })` / `resolveGraphRef(ref, { cwd })` | Resolve a reference; `resolveGraphRef` passes plain graph paths through. |
 | `flowOfGraphFile(path)` | Which flow, draft or version a graph file belongs to. |
 | `readFlowManifest(dir)` / `writeFlowManifest(dir, m)` | Read and write `flow.yaml` (validated by `FlowManifestSchema` from `@flowgraph/spec`). |
