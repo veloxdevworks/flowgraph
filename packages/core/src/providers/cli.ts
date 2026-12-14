@@ -17,6 +17,8 @@ import { promisify } from "node:util";
 import type { McpServerLaunch } from "../mcp/types.js";
 import { currentEnvironment } from "../environment.js";
 import { cliProviderEnv } from "../runtime/child-env.js";
+import { assertEnvNameReadable } from "../runtime/secret-scope.js";
+import { observeSecret } from "../runtime/secret-redaction.js";
 import {
   defineProvider,
   type AgentRequest,
@@ -76,6 +78,15 @@ export interface CliProviderOptions {
    * otherwise gets only an allowlist of the host environment: see cliProviderEnv.
    */
   env?: Record<string, string>;
+  /**
+   * Host variables the CLI process inherits by name (`providers.<name>.inheritEnv`), such as
+   * AWS_* for Claude Code on Bedrock or GH_TOKEN for its tools. A name that is a secret (by its
+   * name or because the host resolved it as one) must be in the running graph's `secrets:`, and
+   * a declared one is redacted; node policy `blockSecrets` applies.
+   */
+  inheritEnv?: readonly string[];
+  /** The provider's `apiKeyEnv` (a CLI fallback): passed to the CLI even when host-resolved. */
+  apiKeyEnv?: string;
   /** Injected for tests. */
   execFileFn?: typeof execFile;
   /** Injected for tests. */
@@ -133,16 +144,31 @@ export function apiKeyEnvForProviderKind(kind: string, vendor?: string): string 
  * CLI settings for a `providers:` entry: top-level on `kind: cli`, under
  * `cliFallback` on the kinds a host may run through a local CLI.
  */
-export function cliFallbackOptions(cfg: unknown): { strict?: boolean; timeoutMs?: number; binary?: string } {
+export interface CliFallbackSettings {
+  strict?: boolean;
+  timeoutMs?: number;
+  binary?: string;
+  /** Host variables the CLI inherits by name; pass to createCliProvider as `inheritEnv`. */
+  inheritEnv?: string[];
+  /** The provider's `apiKeyEnv` (not on `kind: cli`); pass to createCliProvider as `apiKeyEnv`. */
+  apiKeyEnv?: string;
+}
+
+export function cliFallbackOptions(cfg: unknown): CliFallbackSettings {
   if (!cfg || typeof cfg !== "object") return {};
   const c = cfg as Record<string, unknown>;
   const raw = c["kind"] === "cli" ? c : c["cliFallback"];
   const src = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-  const out: { strict?: boolean; timeoutMs?: number; binary?: string } = {};
+  const out: CliFallbackSettings = {};
   if (typeof src["strict"] === "boolean") out.strict = src["strict"];
   if (typeof src["timeoutMs"] === "number") out.timeoutMs = src["timeoutMs"];
   const binary = src["binary"] ?? (c["kind"] !== "cli" ? c["binary"] : undefined);
   if (typeof binary === "string" && binary) out.binary = binary;
+  if (Array.isArray(src["inheritEnv"])) {
+    const names = src["inheritEnv"].filter((n): n is string => typeof n === "string" && n.length > 0);
+    if (names.length > 0) out.inheritEnv = names;
+  }
+  if (c["kind"] !== "cli" && typeof c["apiKeyEnv"] === "string" && c["apiKeyEnv"]) out.apiKeyEnv = c["apiKeyEnv"];
   return out;
 }
 
@@ -430,6 +456,12 @@ export function createCliProvider(options: CliProviderOptions): ProviderAdapter 
         );
       }
       const binary = detected.binary;
+      // A secret inherited by name needs the running graph's own declaration and is redacted.
+      for (const name of options.inheritEnv ?? []) {
+        if (assertEnvNameReadable(ctx.node, name, `CLI provider "${options.name}" inheritEnv`)) {
+          observeSecret(currentEnvironment()[name]);
+        }
+      }
 
       let prompt = req.system ? `${req.system}\n\n${req.prompt}` : req.prompt;
       if (req.schema) {
@@ -493,7 +525,10 @@ export function createCliProvider(options: CliProviderOptions): ProviderAdapter 
           maxBuffer: 20 * 1024 * 1024,
           timeout: timeoutMs,
           signal: ctx.signal,
-          env: cliProviderEnv(vendor, options.env),
+          env: cliProviderEnv(vendor, options.env, {
+            ...(options.inheritEnv ? { inherit: options.inheritEnv } : {}),
+            ...(options.apiKeyEnv ? { apiKeyEnv: options.apiKeyEnv } : {}),
+          }),
         });
         // The prompt is in argv. Leaving execFile's stdin pipe open makes
         // non-interactive CLIs wait forever for additional input.

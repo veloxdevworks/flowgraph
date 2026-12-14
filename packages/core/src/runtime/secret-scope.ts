@@ -17,6 +17,14 @@ export function undeclaredSecretMessage(name: string, where: string): string {
   return `${where} reads secret "${name}", which the graph does not declare. Add ${name} to the top-level secrets: list.`;
 }
 
+/**
+ * SECRET_UNDECLARED for a host variable read by name (shell `inheritEnv`, a skill's `env.vars`,
+ * a CLI provider's `inheritEnv`) whose name classifies it as a secret.
+ */
+export function undeclaredEnvNameMessage(name: string, where: string): string {
+  return `${undeclaredSecretMessage(name, where)} Its name (or the host) marks it as a secret, so declare it there even if it isn't sensitive.`;
+}
+
 export function undeclaredBaseUrlKeyMessage(provider: string, key: string): string {
   return `Provider "${provider}" sends its default API key ${key} to baseUrl, which the graph does not declare. Add ${key} to the top-level secrets: list, or set apiKeyEnv to a declared secret.`;
 }
@@ -74,8 +82,15 @@ export const BUILTIN_PROVIDER_KEY_ENVS: ReadonlySet<string> = new Set([
   "GROK_API_KEY",
 ]);
 
-/** Names that look like credentials: *_KEY, *_TOKEN, *_SECRET, or containing PASSWORD or CREDENTIAL. */
-const SECRET_LOOKING_NAME = /(?:_KEY|_TOKEN|_SECRET)$|PASSWORD|CREDENTIAL/i;
+/**
+ * Names that look like credentials, matched by `_`-separated segment (any case): a KEY, API_KEY,
+ * APIKEY, TOKEN, AUTHTOKEN, SECRET, PAT, PASSWD or DSN segment, or PASSWORD, CREDENTIAL or
+ * PRIVATE_KEY anywhere. KEYBOARD_LAYOUT, TOKENIZER_MODE and PATH do not match.
+ */
+const SECRET_LOOKING_NAME = /(?:^|_)(?:API_?KEY|KEY|TOKEN|AUTHTOKEN|SECRET|PAT|PASSWD|DSN)(?:_|$)|PASSWORD|CREDENTIAL|PRIVATE_KEY/i;
+
+/** Credentials whose names the pattern alone would not catch reliably. */
+const SECRET_NAMES: ReadonlySet<string> = new Set(["AWS_ACCESS_KEY_ID", "DATABASE_URL"]);
 
 /**
  * True when an environment variable name is a credential by its name alone: a built-in provider
@@ -83,7 +98,7 @@ const SECRET_LOOKING_NAME = /(?:_KEY|_TOKEN|_SECRET)$|PASSWORD|CREDENTIAL/i;
  * name. This is the part of {@link isSecretEnvName} that validate can check without a run.
  */
 export function isSecretLikeEnvName(name: string, providerKeyEnvs: Iterable<string> = []): boolean {
-  if (BUILTIN_PROVIDER_KEY_ENVS.has(name) || SECRET_LOOKING_NAME.test(name)) return true;
+  if (BUILTIN_PROVIDER_KEY_ENVS.has(name) || SECRET_NAMES.has(name.toUpperCase()) || SECRET_LOOKING_NAME.test(name)) return true;
   for (const key of providerKeyEnvs) if (key === name) return true;
   return false;
 }
@@ -94,7 +109,7 @@ export function isSecretLikeEnvName(name: string, providerKeyEnvs: Iterable<stri
  * A graph's `providers.*.apiKeyEnv` names need no run-time check: validate already requires
  * the graph to declare them.
  */
-export function isSecretEnvName(name: string, _ctx?: object): boolean {
+export function isSecretEnvName(name: string): boolean {
   return isHostSecretName(name) || isSecretLikeEnvName(name);
 }
 
@@ -107,8 +122,8 @@ export function isSecretEnvName(name: string, _ctx?: object): boolean {
 export function assertEnvNameReadable(ctx: NodeRunContext, name: string, where: string): boolean {
   assertSecretAllowed(nodePolicyOf(ctx), name, where);
   const declared = declaredSecretsOf(ctx);
-  if (isSecretEnvName(name, ctx)) {
-    assertSecretDeclared(declared, name, where);
+  if (isSecretEnvName(name)) {
+    if (!declared.has(name)) throw new UndeclaredSecretError(undeclaredEnvNameMessage(name, where));
     return true;
   }
   return declared.has(name);

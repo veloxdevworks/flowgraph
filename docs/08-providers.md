@@ -188,9 +188,10 @@ providers:
     # cwd: ./workspace
     # timeoutMs: 900000     # one CLI call; default 300000, 0 = only the node's own timeout
     # strict: true          # refuse nodes the CLI cannot fully honor (see below)
+    # inheritEnv: [AWS_REGION, AWS_PROFILE]   # extra host variables (see below)
 ```
 
-**Explicit backend:** `claude`, `cursor`, and `langchain` entries always use their declared SDK/API backend in the flowgraph CLI. An installed CLI does not change credential selection or billing. Choose `kind: cli` when local-agent execution is intended. A host may still fall back to a local CLI for those kinds (Flowgraph Desktop does when no API key is set); such an entry takes the same settings under `cliFallback: { strict, timeoutMs, binary }`.
+**Explicit backend:** `claude`, `cursor`, and `langchain` entries always use their declared SDK/API backend in the flowgraph CLI. An installed CLI does not change credential selection or billing. Choose `kind: cli` when local-agent execution is intended. A host may still fall back to a local CLI for those kinds (Flowgraph Desktop does when no API key is set); such an entry takes the same settings under `cliFallback: { strict, timeoutMs, binary, inheritEnv }`.
 
 **What reaches the CLI.** The CLI provider is single-shot (prompt → text) and the installed CLI runs its own agent loop. flowgraph passes what each CLI accepts:
 
@@ -214,9 +215,9 @@ CLI providers close stdin after passing the prompt in arguments and enforce a fi
 **The CLI's environment.** A CLI process does not get the whole host environment, so one vendor's CLI never sees another vendor's key or the secrets a host resolved for the graph. It gets (`cliProviderEnv` in `@flowgraph/core`):
 
 - the default child allowlist: `PATH`, `HOME`, `TMPDIR`, `TEMP`, `TMP`, `LANG`, `LC_ALL`, `SystemRoot`, `WINDIR`;
-- proxy and CA settings: `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` (upper and lower case), `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `SSL_CERT_DIR`;
-- profile locations the CLI finds its own login in: `USER`, `LOGNAME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`;
-- its own vendor's variables, by prefix:
+- proxy and CA settings: `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY`, `ALL_PROXY` (upper and lower case), `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`;
+- profile, terminal and system settings the CLI finds its own login and shell with: `USER`, `LOGNAME`, `SHELL`, `TERM`, `COLORTERM`, `NO_COLOR`, `TZ`, `LC_CTYPE`, `LANGUAGE`, `SSH_AUTH_SOCK`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`, and on Windows `USERPROFILE`, `USERNAME`, `APPDATA`, `LOCALAPPDATA`, `HOMEDRIVE`, `HOMEPATH`, `ComSpec`, `PATHEXT`, `SystemDrive`, `ProgramFiles`, `ProgramFiles(x86)`, `ProgramData` (matched in any case on Windows, where variable names are case-insensitive);
+- its own vendor's variables, by prefix, except a secret the host resolved for a graph (`resolveSecretLayers`) other than the vendor's default key (`ANTHROPIC_API_KEY`, `CURSOR_API_KEY`, `OPENAI_API_KEY`, `XAI_API_KEY`/`GROK_API_KEY`) or the provider's own `apiKeyEnv`, so an `ANTHROPIC_ADMIN_KEY` resolved for another graph stays out:
 
   | vendor | prefixes |
   |---|---|
@@ -225,9 +226,21 @@ CLI providers close stdin after passing the prompt in arguments and enforce a fi
   | `codex` | `OPENAI_`, `CODEX_` |
   | `grok` | `XAI_`, `GROK_` |
 
-- then the provider's `env` option, which wins.
+- the names in the provider's `inheritEnv` (`cliFallback.inheritEnv` on a fallback);
+- then the provider's `env` option (programmatic hosts), which wins.
 
-Anything else the CLI needs (for example AWS or Google Cloud credentials for Claude Code on Bedrock or Vertex) must be passed through `createCliProvider({ env })`.
+Anything else the CLI needs goes in `inheritEnv`: for Claude Code on Bedrock `CLAUDE_CODE_USE_BEDROCK` is already passed by prefix, add `AWS_REGION`, `AWS_PROFILE` (or `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`); on Vertex `CLOUD_ML_REGION`, `ANTHROPIC_VERTEX_PROJECT_ID` (by prefix) and `GOOGLE_APPLICATION_CREDENTIALS`; for a tool that calls GitHub, `GH_TOKEN`. `inheritEnv` follows the same rule as shell `with.inheritEnv` ([02 §7a](./02-graph-spec.md#7a-secrets-declared-credentials)): a name that is a secret by its name (`AWS_ACCESS_KEY_ID`, `GH_TOKEN`, `GOOGLE_APPLICATION_CREDENTIALS`) or that the host resolved as a secret must be in the graph's `secrets:` list, or validate and the run fail with `SECRET_UNDECLARED`; a declared name's value is redacted from logs and outputs, and node policy `blockSecrets` refuses it. Other names (`AWS_REGION`, `CLOUD_ML_REGION`) pass by name.
+
+```yaml
+secrets: [AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN]
+providers:
+  bedrock:
+    kind: cli
+    vendor: claude
+    inheritEnv: [AWS_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN]
+```
+
+The flowgraph CLI passes `inheritEnv` for `kind: cli`. A host that builds CLI providers itself passes `cliFallbackOptions(cfg).inheritEnv` (and `.apiKeyEnv`) to `createCliProvider({ inheritEnv, apiKeyEnv })`.
 
 ### Capabilities and lint
 

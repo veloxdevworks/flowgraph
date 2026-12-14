@@ -15,7 +15,13 @@ import { resolveSkillPath } from "../skill-resolver.js";
 import { contractErrors } from "../runtime/json-schema.js";
 import { parseDuration } from "../runtime/duration.js";
 import { DEFAULT_INHERITED_ENV, pickHostEnv } from "../runtime/child-env.js";
-import { assertSecretDeclared, declaredSecretsOf, isSecretEnvName } from "../runtime/secret-scope.js";
+import {
+  declaredSecretsOf,
+  isSecretEnvName,
+  UndeclaredSecretError,
+  undeclaredEnvNameMessage,
+  undeclaredSecretMessage,
+} from "../runtime/secret-scope.js";
 import { observeSecret } from "../runtime/secret-redaction.js";
 import { currentEnvironment } from "../environment.js";
 import { assertSecretAllowed, nodePolicyOf } from "../node-policy.js";
@@ -212,7 +218,7 @@ function validateSkillOutputs(skill: SkillDef, result: unknown): void {
  * declared `env.vars`. A secret var (marked `secret`, or a name that is a
  * secret by {@link isSecretEnvName}: a credential-looking name, a provider key
  * or one the host resolved as a secret) passes only when the graph declares
- * it, and its value is redacted; a required one that is not declared fails
+ * it; a declared var's value is redacted, whatever its name; a required one that is not declared fails
  * the skill, an optional one is left out.
  */
 export function skillEnvNames(skill: SkillDef, ctx: NodeRunContext): string[] {
@@ -220,10 +226,14 @@ export function skillEnvNames(skill: SkillDef, ctx: NodeRunContext): string[] {
   const where = `skill "${skill.frontMatter.name}"`;
   const names: string[] = [];
   for (const v of skill.frontMatter.env?.vars ?? []) {
-    if (v.secret || isSecretEnvName(v.name, ctx)) {
+    // A declared name is a secret of this graph whatever it looks like (an apiKeyEnv such as
+    // ACME_LLM), so it is redacted too.
+    if (v.secret || isSecretEnvName(v.name) || declared.has(v.name)) {
       if (!declared.has(v.name) && v.optional) continue;
       assertSecretAllowed(nodePolicyOf(ctx), v.name, where);
-      assertSecretDeclared(declared, v.name, where);
+      if (!declared.has(v.name)) {
+        throw new UndeclaredSecretError(v.secret ? undeclaredSecretMessage(v.name, where) : undeclaredEnvNameMessage(v.name, where));
+      }
       observeSecret(currentEnvironment()[v.name]);
     }
     names.push(v.name);

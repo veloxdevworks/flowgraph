@@ -190,6 +190,7 @@ describe("collectSecretDeclarations: spawn targets", () => {
     await file("grandchild", ["GRANDCHILD_ONLY"]);
     await file("mapped", ["MAPPED_ONLY"]);
     await file("nested", ["NESTED_ONLY"]);
+    await file("mapmap", ["MAP_IN_MAP_ONLY"]);
     const spec = {
       apiVersion: "flowgraph/v1",
       kind: "Graph",
@@ -198,6 +199,13 @@ describe("collectSecretDeclarations: spawn targets", () => {
       nodes: [
         { id: "kick", type: "spawn", uses: "./child.graph.yaml" },
         { id: "each", type: "map", with: { over: "{{ state.items }}", node: { id: "one", type: "spawn", uses: "./mapped.graph.yaml" } } },
+        {
+          id: "outer",
+          type: "map",
+          with: { over: "{{ state.items }}", node: { id: "innerMap", type: "map", with: { over: "{{ item }}", node: { id: "two", type: "spawn", uses: "./mapmap.graph.yaml" } } } },
+        },
+        // A templated target is not known before the run: not collected.
+        { id: "dyn", type: "spawn", uses: "{{ state.flow }}" },
         {
           id: "inline",
           type: "subgraph",
@@ -213,7 +221,7 @@ describe("collectSecretDeclarations: spawn targets", () => {
       edges: [],
     } as unknown as GraphSpec;
     const out = await collectSecretDeclarations(spec, { graphDir: dir });
-    expect(out.map((d) => d.name).sort()).toEqual(["CHILD_ONLY", "GRANDCHILD_ONLY", "MAPPED_ONLY", "NESTED_ONLY", "ROOT"]);
+    expect(out.map((d) => d.name).sort()).toEqual(["CHILD_ONLY", "GRANDCHILD_ONLY", "MAPPED_ONLY", "MAP_IN_MAP_ONLY", "NESTED_ONLY", "ROOT"]);
     await fs.rm(dir, { recursive: true, force: true });
   });
 });

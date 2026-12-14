@@ -186,7 +186,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 /**
- * `spawn` nodes in a graph and in every inline subgraph below it (map bodies included), each with
+ * `spawn` nodes in a graph and in every inline subgraph below it (map bodies at any depth included), each with
  * the graph that holds it (whose `subgraphs:` aliases resolve its `uses`).
  */
 function spawnSites(spec: GraphSpec): Array<{ graph: GraphSpec; uses: string }> {
@@ -214,6 +214,12 @@ function spawnSites(spec: GraphSpec): Array<{ graph: GraphSpec; uses: string }> 
  * declares itself; a host resolves them all before the run because embedded
  * and spawned children run in the parent's environment. A file that cannot be
  * read is skipped: loading and lint report it.
+ *
+ * Only a literal `uses` naming a `.yaml`/`.yml` file (directly or through
+ * `subgraphs:`) is followed. A templated target (`{{ … }}`) or a saved-flow
+ * reference is not known before the run, so its declarations are not
+ * collected: the host must resolve that child's secrets itself. (There is no
+ * diagnostics channel here; validate/lint own reporting.)
  */
 export async function collectSecretDeclarations(
   spec: GraphSpec,

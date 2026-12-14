@@ -8,12 +8,12 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import yaml from "yaml";
-import type { GraphSpec } from "@flowgraph/spec";
+import { CliFallbackSchema, CliProviderConfigSchema, type GraphSpec } from "@flowgraph/spec";
 import { compileGraph, type RunResult } from "./compiler.js";
 import { validateSpec } from "./loader.js";
 import { withEnvironment } from "./environment.js";
 import { resolveSecretLayers, staticSecretLayer } from "./secret-layers.js";
-import { isSecretLikeEnvName } from "./runtime/secret-scope.js";
+import { isSecretEnvName, isSecretLikeEnvName } from "./runtime/secret-scope.js";
 import { apiKeyEnvForProviderKind } from "./providers/cli.js";
 
 /** A host-layered secret whose name does not look like a credential: only the host's marking classifies it. */
@@ -182,6 +182,66 @@ describe("inheritEnv of a name that is a secret by its name", () => {
     expect(isSecretLikeEnvName("MY_PROVIDER_AUTH", ["MY_PROVIDER_AUTH"])).toBe(true);
     for (const name of ["CI", "PATH", "NODE_ENV", "KEYBOARD", "TOKENIZER_PATH"]) expect(isSecretLikeEnvName(name)).toBe(false);
   });
+
+  it.each([
+    "AWS_ACCESS_KEY_ID", "aws_access_key_id", "AWS_SECRET_ACCESS_KEY", "GITHUB_PAT", "FOO_APIKEY", "Foo_ApiKey", "NPM_AUTHTOKEN",
+    "SECRET_FOO", "secret_foo", "PRIVATE_KEY_PEM", "X_PASSWD", "DATABASE_URL", "database_url", "FOO_DSN", "foo_dsn",
+    "KEY", "my_key_id", "Gh_Token", "dbPassword",
+  ])("classifies %s as a secret by its name", (name) => {
+    expect(isSecretLikeEnvName(name)).toBe(true);
+    expect(isSecretEnvName(name)).toBe(true);
+  });
+
+  it.each(["CI", "PATH", "PATHEXT", "KEYBOARD_LAYOUT", "keyboard_layout", "TOKENIZER_MODE", "Tokenizer_Mode", "SSH_AUTH_SOCK", "MONKEY", "PATTERN_DIR", "AWS_REGION", "DATABASE_HOST"])(
+    "does not classify %s",
+    (name) => {
+      expect(isSecretLikeEnvName(name)).toBe(false);
+      expect(isSecretEnvName(name)).toBe(false);
+    },
+  );
+
+  it("tells the author to declare a classified name even if it isn't sensitive", () => {
+    const [diag] = validateSpec(graph([shellNode("a", "GITHUB_PAT")])).filter((d) => d.code === "SECRET_UNDECLARED");
+    expect(diag?.message).toContain("declare it there even if it isn't sensitive");
+  });
+
+  it("checks map bodies at any depth, and inline subgraphs inside them against their own lists", () => {
+    const nested = (node: Record<string, unknown>) => ({ id: "inner", type: "map", with: { over: "{{ [1] }}", node } });
+    const spec = graph(
+      [
+        { id: "outer", type: "map", with: { over: "{{ [1] }}", node: nested(shellNode("deep", "DEEP_TOKEN")) } },
+        { id: "outerSub", type: "map", with: { over: "{{ [1] }}", node: nested({ id: "sub", type: "subgraph", spec: inlineChild("SUB_TOKEN") }) } },
+      ],
+      { secrets: ["SUB_TOKEN"] },
+    );
+    expect(validateSpec(spec).filter((d) => d.code === "SECRET_UNDECLARED").map((d) => d.path)).toEqual([
+      "nodes.outer.with.node.with.node.with.inheritEnv.0",
+      "nodes.outerSub.with.node.with.node.spec.nodes.inner.with.inheritEnv.0",
+    ]);
+  });
+});
+
+describe("CLI provider inheritEnv", () => {
+  const withProviders = (providers: Record<string, unknown>, secrets: string[] = []) =>
+    graph([shellNode("a", "CI")], { providers, secrets });
+
+  it("reports a name that is a secret by its name, on kind: cli and on cliFallback", () => {
+    const spec = withProviders({
+      bedrock: { kind: "cli", vendor: "claude", inheritEnv: ["AWS_REGION", "AWS_ACCESS_KEY_ID", "GH_TOKEN"] },
+      sdk: { kind: "claude", cliFallback: { inheritEnv: ["GOOGLE_APPLICATION_CREDENTIALS", "CLOUD_ML_REGION"] } },
+    }, ["GH_TOKEN"]);
+    const diags = validateSpec(spec).filter((d) => d.code === "SECRET_UNDECLARED");
+    expect(diags.map((d) => d.path)).toEqual(["providers.bedrock.inheritEnv.1", "providers.sdk.cliFallback.inheritEnv.0"]);
+    expect(diags[0]?.message).toContain('Provider "bedrock" inheritEnv reads secret "AWS_ACCESS_KEY_ID"');
+    const declared = withProviders({ bedrock: { kind: "cli", vendor: "claude", inheritEnv: ["AWS_ACCESS_KEY_ID"] } }, ["AWS_ACCESS_KEY_ID"]);
+    expect(validateSpec(declared).filter((d) => d.code === "SECRET_UNDECLARED")).toEqual([]);
+  });
+
+  it("is part of the kind: cli and cliFallback schemas", () => {
+    expect(CliProviderConfigSchema.parse({ kind: "cli", vendor: "claude", inheritEnv: ["AWS_REGION"] }).inheritEnv).toEqual(["AWS_REGION"]);
+    expect(CliFallbackSchema.parse({ inheritEnv: ["GH_TOKEN"] }).inheritEnv).toEqual(["GH_TOKEN"]);
+    expect(CliFallbackSchema.safeParse({ inheritEnv: "GH_TOKEN" }).success).toBe(false);
+  });
 });
 
 describe("command skill vars", () => {
@@ -206,6 +266,24 @@ env:
 ---
 `,
     );
+    const plainDir = path.join(skillDir, "skills", "plain-dump");
+    await fs.mkdir(plainDir, { recursive: true });
+    const plain = [process.execPath, "-e", "process.stdout.write(JSON.stringify({ v: process.env.FG_SKILL_ACME_LLM ?? null }))"];
+    await fs.writeFile(
+      path.join(plainDir, "SKILL.md"),
+      `---
+apiVersion: flowgraph/v1
+kind: Skill
+name: plain-dump
+version: 0.1.0
+kindOf: command
+command: ${JSON.stringify(plain)}
+env:
+  vars:
+    - name: FG_SKILL_ACME_LLM
+---
+`,
+    );
   });
   afterAll(async () => {
     if (skillDir) await fs.rm(skillDir, { recursive: true, force: true });
@@ -226,5 +304,23 @@ env:
     const done = await (await compileGraph(skillGraph(["FG_SKILL_X_TOKEN"]), { cwd: skillDir })).run({ input: {} });
     expect(done.status).toBe("completed");
     expect(JSON.stringify(done.state)).not.toContain("skill-token-value-97531");
+  });
+
+  const plainGraph = (secrets: string[]) =>
+    graph([{ id: "dump", type: "skill", uses: "./skills/plain-dump", with: { output: { to: "out" } } }], { secrets });
+
+  it("redacts a declared var whose name is not classified (an apiKeyEnv such as ACME_LLM)", async () => {
+    vi.stubEnv("FG_SKILL_ACME_LLM", "acme-llm-value-86420");
+    const done = await (await compileGraph(plainGraph(["FG_SKILL_ACME_LLM"]), { cwd: skillDir })).run({ input: {} });
+    expect(done.status).toBe("completed");
+    expect(JSON.stringify(done.state)).not.toContain("acme-llm-value-86420");
+    expect(JSON.stringify(done.state)).toContain("[REDACTED]");
+  });
+
+  it("passes an undeclared var whose name is not classified, unredacted", async () => {
+    vi.stubEnv("FG_SKILL_ACME_LLM", "acme-llm-value-86420");
+    const done = await (await compileGraph(plainGraph([]), { cwd: skillDir })).run({ input: {} });
+    expect(done.status).toBe("completed");
+    expect(JSON.stringify(done.state)).toContain("acme-llm-value-86420");
   });
 });

@@ -7,7 +7,7 @@ import { declaredSecretNames, type Diagnostic, type GraphSpec } from "@flowgraph
 import { templateRootRefs } from "../node-policy.js";
 import { registry } from "../registry.js";
 import { defaultLangChainApiKeyEnv } from "../providers/langchain/factory.js";
-import { isSecretLikeEnvName, undeclaredBaseUrlKeyMessage, undeclaredSecretMessage } from "./secret-scope.js";
+import { isSecretLikeEnvName, undeclaredBaseUrlKeyMessage, undeclaredEnvNameMessage, undeclaredSecretMessage } from "./secret-scope.js";
 
 const SECRET_ROOT = new Set(["secret"]);
 const NAMED_SECRET = /^secret(?:\.([A-Za-z_$][\w$]*)|\[("(?:[^"\\]|\\.)*")\])/;
@@ -66,9 +66,21 @@ function graphDiagnostics(spec: GraphSpec, prefix: string, out: Diagnostic[]): v
         severity: "error",
         code: "SECRET_UNDECLARED",
         path: `${at}.with.inheritEnv.${index}`,
-        message: undeclaredSecretMessage(name, `Shell node "${String(node["id"])}" inheritEnv`),
+        message: undeclaredEnvNameMessage(name, `Shell node "${String(node["id"])}" inheritEnv`),
       });
     });
+  };
+  // A map body runs in this graph (a node, maybe another map) or as its own graph (an inline subgraph).
+  const mapBody = (node: Record<string, unknown>, at: string, depth: number): void => {
+    if (depth > 64 || node["type"] !== "map" || !isRecord(node["with"])) return;
+    const body = node["with"]["node"];
+    if (!isRecord(body)) return;
+    const bodyAt = `${at}.with.node`;
+    inheritEnv(body, bodyAt);
+    if (body["type"] === "subgraph" && isRecord(body["spec"])) {
+      graphDiagnostics(body["spec"] as unknown as GraphSpec, `${bodyAt}.spec.`, out);
+    }
+    mapBody(body, bodyAt, depth + 1);
   };
   for (const [name, server] of Object.entries(spec.mcpServers ?? {})) {
     visit(server, `${prefix}mcpServers.${name}`, `MCP server "${name}"`, 0);
@@ -81,14 +93,7 @@ function graphDiagnostics(spec: GraphSpec, prefix: string, out: Diagnostic[]): v
     }
     inheritEnv(node as unknown as Record<string, unknown>, at);
     if (node.spec && typeof node.spec === "object") graphDiagnostics(node.spec, `${at}.spec.`, out);
-    // A map body runs in this graph (a node) or as its own graph (an inline subgraph).
-    const body = node.type === "map" && isRecord(node.with) ? node.with["node"] : undefined;
-    if (isRecord(body)) {
-      inheritEnv(body, `${at}.with.node`);
-      if (body["type"] === "subgraph" && isRecord(body["spec"])) {
-        graphDiagnostics(body["spec"] as unknown as GraphSpec, `${at}.with.node.spec.`, out);
-      }
-    }
+    mapBody(node as unknown as Record<string, unknown>, at, 0);
   }
 }
 
@@ -105,14 +110,31 @@ export function secretReferenceDiagnostics(spec: GraphSpec): Diagnostic[] {
 
 /**
  * `SECRET_UNDECLARED` for a provider `apiKeyEnv` the graph does not declare,
- * and for a provider with a `baseUrl` whose default key the graph does not
- * declare, since that key is sent to the graph's chosen endpoint.
+ * for a CLI provider `inheritEnv` name that is a secret by its name, and for
+ * a provider with a `baseUrl` whose default key the graph does not declare,
+ * since that key is sent to the graph's chosen endpoint.
  */
 export function providerSecretDiagnostics(spec: GraphSpec): Diagnostic[] {
   const declared = new Set(declaredSecretNames(spec.secrets));
   const out: Diagnostic[] = [];
+  const keyEnvs = providerKeyEnvs(spec);
   for (const [name, cfg] of Object.entries(spec.providers ?? {})) {
     if (!cfg || typeof cfg !== "object") continue;
+    // A CLI provider's inheritEnv (top-level on kind: cli, under cliFallback otherwise).
+    const raw = cfg as Record<string, unknown>;
+    const cli = raw["kind"] === "cli" ? raw : isRecord(raw["cliFallback"]) ? raw["cliFallback"] : undefined;
+    const cliAt = raw["kind"] === "cli" ? `providers.${name}` : `providers.${name}.cliFallback`;
+    if (cli && Array.isArray(cli["inheritEnv"])) {
+      cli["inheritEnv"].forEach((envName: unknown, index: number) => {
+        if (typeof envName !== "string" || declared.has(envName) || !isSecretLikeEnvName(envName, keyEnvs)) return;
+        out.push({
+          severity: "error",
+          code: "SECRET_UNDECLARED",
+          path: `${cliAt}.inheritEnv.${index}`,
+          message: undeclaredEnvNameMessage(envName, `Provider "${name}" inheritEnv`),
+        });
+      });
+    }
     const apiKeyEnv = "apiKeyEnv" in cfg ? cfg.apiKeyEnv : undefined;
     if (apiKeyEnv !== undefined) {
       if (!declared.has(apiKeyEnv)) {
