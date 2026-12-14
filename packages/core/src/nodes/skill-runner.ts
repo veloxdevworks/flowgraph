@@ -27,7 +27,6 @@ import { currentEnvironment } from "../environment.js";
 import { assertSecretAllowed, nodePolicyOf } from "../node-policy.js";
 import type { NodeRunContext } from "../context.js";
 import { assertSandboxArgv, SandboxDeniedError, sandboxesOf } from "../sandbox/profile.js";
-import { currentEnvironment } from "../environment.js";
 
 export const DEFAULT_SKILL_MAX_BUFFER = 10 * 1024 * 1024;
 
