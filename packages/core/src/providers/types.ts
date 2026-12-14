@@ -150,7 +150,13 @@ export interface ProviderRunContext {
   /** Persist admission and usage for an actual paid call; never wrap a replay. */
   meterCall?<T>(invoke: () => Promise<T>, options: MeteredCallOptions<T>): Promise<T>;
   node: NodeRunContext;
-  /** Invoke a normalized tool by name; routes through the flowgraph runtime. */
+  /**
+   * Invoke a normalized tool by name; routes through the flowgraph runtime.
+   * It runs the permission gate (`checkToolCall`), `agent:afterToolCall`
+   * (`reportToolResult`) and the `tool.call` / `tool.result` events itself:
+   * an adapter must not call or emit them again around it. A graph interrupt
+   * it throws (an approval request) must reach the agent node, not the model.
+   */
   invokeTool(name: string, args: unknown): Promise<unknown>;
   /**
    * Permission + hook gate for provider-native tools (not routed through invokeTool).

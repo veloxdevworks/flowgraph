@@ -14,7 +14,7 @@ import type {
   TokenUsage,
   ToolSpec,
 } from "@flowgraph/core";
-import { assertSandboxHost, assertSandboxPath, currentEnvironment, effectiveModel, loadImageAttachments, sandboxesOf, type ResolvedSandbox } from "@flowgraph/core";
+import { assertSandboxHost, assertSandboxPath, currentEnvironment, effectiveModel, isGraphInterrupt, loadImageAttachments, sandboxesOf, type ResolvedSandbox } from "@flowgraph/core";
 
 const DEFAULT_API_KEY_ENV = "ANTHROPIC_API_KEY";
 
@@ -335,10 +335,14 @@ async function loadDefaultDeps(): Promise<ClaudeSdkDeps> {
   };
 }
 
+/** Prefix the SDK gives tools of the in-process `flowgraph-tools` MCP server. */
+const FLOWGRAPH_TOOL_PREFIX = "mcp__flowgraph-tools__";
+
 function buildInvokableTools(
   tools: ToolSpec[],
   deps: ClaudeSdkDeps,
   ctx: ProviderRunContext,
+  onInterrupt: (err: unknown) => void,
 ): { mcpServers: Record<string, unknown>; allowedBuiltin: string[] } {
   const invokable = tools.filter((t) => t.kind === "skill" || t.kind === "node" || t.kind === "function" || t.kind === "mcp");
   const allowedBuiltin = tools.filter((t) => t.kind === "builtin").map((t) => t.name);
@@ -349,11 +353,16 @@ function buildInvokableTools(
       spec.description ?? `flowgraph tool: ${spec.name}`,
       jsonSchemaToZod(spec.schema),
       async (args) => {
-        const gatedArgs = await ctx.checkToolCall(spec.name, args);
-        ctx.emit("tool.call", { tool: spec.name, args: gatedArgs });
-        let result = await ctx.invokeTool(spec.name, gatedArgs);
-        result = await ctx.reportToolResult(spec.name, gatedArgs, result);
-        ctx.emit("tool.result", { tool: spec.name, result });
+        // invokeTool runs the permission gate, the tool hooks and the tool
+        // events once. An approval interrupt thrown here would reach the SDK
+        // as a tool error, so it is handed to run, which stops the turn.
+        let result: unknown;
+        try {
+          result = await ctx.invokeTool(spec.name, args);
+        } catch (err) {
+          if (isGraphInterrupt(err)) onInterrupt(err);
+          throw err;
+        }
         const text = typeof result === "string" ? result : JSON.stringify(result);
         return { content: [{ type: "text" as const, text }] };
       },
@@ -436,11 +445,27 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
       }
 
       const deps = await getDeps();
-      const { mcpServers, allowedBuiltin } = buildInvokableTools(req.tools, deps, ctx);
+
+      // The SDK wants a real AbortController (it may abort it itself); link it to the run's signal.
+      const abortController = new AbortController();
+      const onAbort = () => abortController.abort(ctx.signal?.reason);
+      if (ctx.signal?.aborted) onAbort();
+      else ctx.signal?.addEventListener("abort", onAbort, { once: true });
+
+      // A graph interrupt (an approval request) raised inside an SDK callback
+      // would come back as a tool error or a denial. Keep it, stop the turn,
+      // and rethrow it below so the node suspends instead.
+      let interrupt: { error: unknown } | undefined;
+      const suspend = (err: unknown) => {
+        interrupt ??= { error: err };
+        abortController.abort();
+      };
+
+      const { mcpServers, allowedBuiltin } = buildInvokableTools(req.tools, deps, ctx, suspend);
 
       const invokableNames = req.tools
         .filter((t) => t.kind !== "builtin")
-        .map((t) => (t.kind === "mcp" || t.kind === "skill" || t.kind === "node" || t.kind === "function" ? `mcp__flowgraph-tools__${t.name}` : t.name));
+        .map((t) => (t.kind === "mcp" || t.kind === "skill" || t.kind === "node" || t.kind === "function" ? `${FLOWGRAPH_TOOL_PREFIX}${t.name}` : t.name));
 
       // Headless: no TTY for Claude's workspace-trust / permission prompts.
       // `dontAsk` skips interactive prompts; `canUseTool` still governs tools
@@ -448,12 +473,6 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
       const permissionMode =
         options.permissionMode ??
         (req.permission === "ask" ? "default" : "dontAsk");
-
-      // The SDK wants a real AbortController (it may abort it itself); link it to the run's signal.
-      const abortController = new AbortController();
-      const onAbort = () => abortController.abort(ctx.signal?.reason);
-      if (ctx.signal?.aborted) onAbort();
-      else ctx.signal?.addEventListener("abort", onAbort, { once: true });
 
       const queryOptions: Record<string, unknown> = {
         systemPrompt: req.system,
@@ -544,6 +563,10 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
             };
           } catch (err) {
             const message = err instanceof Error ? err.message : String(err);
+            if (isGraphInterrupt(err)) {
+              suspend(err);
+              return { behavior: "deny" as const, message: "Paused for approval.", interrupt: true };
+            }
             return { behavior: "deny" as const, message };
           }
         };
@@ -557,12 +580,24 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
       let usage: TokenUsage | undefined;
       let stopReason: AgentResult["stopReason"] = "done";
 
+      // Flowgraph tool calls report their own events from invokeTool.
+      const flowgraphToolUses = new Set<string>();
       try {
         for await (const message of deps.query({ prompt: await claudePrompt(req, ctx), options: queryOptions })) {
+          if (interrupt) break;
           if (!isRecord(message)) continue;
           const type = message["type"];
           if (type === "assistant") {
             ctx.emit("step", message);
+            const content = isRecord(message["message"]) ? (message["message"] as { content?: unknown }).content : undefined;
+            if (Array.isArray(content)) {
+              for (const block of content) {
+                if (isRecord(block) && block["type"] === "tool_use" && typeof block["id"] === "string" &&
+                  typeof block["name"] === "string" && block["name"].startsWith(FLOWGRAPH_TOOL_PREFIX)) {
+                  flowgraphToolUses.add(block["id"]);
+                }
+              }
+            }
           } else if (type === "stream_event") {
             const event = message["event"];
             if (isRecord(event) && event["type"] === "content_block_delta") {
@@ -579,7 +614,7 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
                   const toolName = typeof block["tool_use_id"] === "string" ? block["tool_use_id"] : "tool";
                   const result = block["content"];
                   steps.push({ type: "tool_result", tool: toolName, result });
-                  ctx.emit("tool.result", { tool: toolName, result });
+                  if (!flowgraphToolUses.has(toolName)) ctx.emit("tool.result", { tool: toolName, result });
                 }
               }
             }
@@ -597,9 +632,13 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
             stopReason = parsed.stopReason ?? "done";
           }
         }
+      } catch (err) {
+        // After an interrupt the SDK reports the abort (or an error result); the interrupt wins.
+        if (!interrupt) throw err;
       } finally {
         ctx.signal?.removeEventListener("abort", onAbort);
       }
+      if (interrupt) throw interrupt.error;
 
       let output: unknown;
       if (structured !== undefined) {
