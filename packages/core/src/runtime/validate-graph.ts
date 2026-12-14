@@ -24,6 +24,7 @@ import type { Hook } from "../hooks/types.js";
 import { KNOWN_PHASES, knownHookDirective } from "../hooks/builtin.js";
 import { recoveryTargets } from "./routing-policy.js";
 import { parseDuration } from "./duration.js";
+import { redactPatternProblem } from "./secret-redaction.js";
 import { cronScheduleProblem, isKnownTimeZone } from "./cron-schedule.js";
 
 /** Node ids on an edge `from`: one source, or every source of a barrier. */
@@ -1849,6 +1850,28 @@ export function graphShapeDiagnostics(spec: GraphSpec): Diagnostic[] {
   return [];
 }
 
+/**
+ * `runtime.secrets.redact.patterns` entries that are not valid regular expressions. Each is an
+ * error: skipping a bad pattern would leave the values it was meant to hide unredacted.
+ */
+export function redactPatternDiagnostics(spec: GraphSpec): Diagnostic[] {
+  const patterns = (spec.runtime?.secrets?.redact as { patterns?: unknown } | undefined)?.patterns;
+  if (!Array.isArray(patterns)) return [];
+  const out: Diagnostic[] = [];
+  for (const [index, pattern] of patterns.entries()) {
+    if (typeof pattern !== "string") continue;
+    const problem = redactPatternProblem(pattern);
+    if (problem === undefined) continue;
+    out.push({
+      severity: "error",
+      code: "REDACT_PATTERN_INVALID",
+      path: `runtime.secrets.redact.patterns[${index}]`,
+      message: `Redaction pattern ${JSON.stringify(pattern)} is not a valid regular expression: ${problem}`,
+    });
+  }
+  return out;
+}
+
 export interface GraphStructureOptions {
   /**
    * Also report the authoring checks that do not stop a compile: graph
@@ -1869,6 +1892,7 @@ export interface GraphStructureOptions {
  * - nesting and expanded size stay within {@link MAX_GRAPH_NESTING} and
  *   {@link MAX_GRAPH_NODES} (otherwise only that is reported)
  * - hook events and verbs are known
+ * - `runtime.secrets.redact.patterns` are valid regular expressions
  * - node ids are unique; edges name known nodes; `END` is never a source and
  *   `START` never an edge, router or hitl route target; there is an edge from `START`
  * - every node type is registered and its `with` matches that type's schema
@@ -1931,6 +1955,7 @@ function graphStructure(spec: GraphSpec, prefix: string, out: Diagnostic[], lint
     if (!KNOWN_PHASES.has(hook.on)) push({ severity: "error", code: "HOOK_PHASE_UNKNOWN", path: `runtime.hooks[${index}].on`, message: `Unknown hook event "${hook.on}".` });
     if (!knownHookDirective(hook.do, hook.on)) push({ severity: "error", code: "HOOK_DIRECTIVE_UNKNOWN", path: `runtime.hooks[${index}].do`, message: `Hook directive "${hook.do}" is not valid for ${hook.on}. ${hookVerbMessage(hook.on)}` });
   }
+  push(...redactPatternDiagnostics(spec));
 
   for (const [index, node] of rawNodes.entries()) {
     if (!isRecord(node)) {

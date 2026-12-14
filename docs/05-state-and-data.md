@@ -540,7 +540,7 @@ When a graph, agent or subject scope is full, the item used least recently goes 
 
 ### Secrets
 
-Writes are refused with `MEMORY_SECRET_DETECTED` when the value, key or attrs look like a credential (well-known token shapes and `runtime.secrets.redact` patterns), and also when they contain a secret value the run has resolved (8 characters or more), even if it matches no pattern.
+Writes are refused with `MEMORY_SECRET_DETECTED` when the value, key or attrs look like a credential (well-known token shapes and `runtime.secrets.redact` patterns), and also when they contain a secret value the run has resolved (6 characters or more, the same length from which redaction masks it inside text), even if it matches no pattern.
 
 ### Undo and the org review queue
 

@@ -3,6 +3,41 @@ import { AsyncLocalStorage } from "node:async_hooks";
 /** The one marker that replaces a redacted value, in text and in masked header values alike. */
 export const REDACTED = "[REDACTED]";
 
+/**
+ * The shortest observed secret that is masked wherever it appears in text, and that
+ * {@link SecretRedaction.containsKnown} reports. A shorter value is masked only when it is a whole
+ * value, so ordinary words and numbers stay intact; it never counts as a known secret in text.
+ */
+export const MIN_REDACTED_SECRET_LENGTH = 6;
+
+/** Why `pattern` cannot be used as a `runtime.secrets.redact.patterns` entry, or `undefined` when it can. */
+export function redactPatternProblem(pattern: string): string | undefined {
+  try {
+    new RegExp(pattern, "gi");
+    return undefined;
+  } catch (err) {
+    return (err as Error).message;
+  }
+}
+
+/**
+ * Compile `runtime.secrets.redact.patterns` (case-insensitive, global). An invalid pattern throws
+ * `REDACT_PATTERN_INVALID` naming it, rather than being skipped: a dropped pattern would leave the
+ * values it was meant to hide unredacted.
+ */
+export function compileRedactPatterns(patterns: readonly string[] | undefined): RegExp[] {
+  return (patterns ?? []).map((pattern, index) => {
+    const problem = redactPatternProblem(pattern);
+    if (problem !== undefined) {
+      throw Object.assign(new Error(`runtime.secrets.redact.patterns[${index}] ${JSON.stringify(pattern)} is not a valid regular expression: ${problem}`), {
+        code: "REDACT_PATTERN_INVALID",
+        retryable: false,
+      });
+    }
+    return new RegExp(pattern, "gi");
+  });
+}
+
 const DEFAULT_SENSITIVE_HEADERS = [
   "authorization",
   "proxy-authorization",
@@ -85,9 +120,12 @@ export class SecretRedaction {
     for (const value of other.values) this.values.add(value);
     for (const [key, p] of other.patterns) this.patterns.set(key, p);
   }
-  /** True when `text` holds a secret value seen in this invocation (8+ characters) or matches a redaction pattern. */
+  /**
+   * True when `text` holds a secret value seen in this invocation that {@link redact} would mask
+   * inside text ({@link MIN_REDACTED_SECRET_LENGTH}+ characters) or matches a redaction pattern.
+   */
   containsKnown(text: string): boolean {
-    for (const secret of this.values) if (secret.length >= 8 && text.includes(secret)) return true;
+    for (const secret of this.values) if (secret.length >= MIN_REDACTED_SECRET_LENGTH && text.includes(secret)) return true;
     for (const p of this.patterns.values()) if (new RegExp(p.source, p.flags.replace("g", "")).test(text)) return true;
     return false;
   }
@@ -97,7 +135,7 @@ export class SecretRedaction {
       let out = input;
       for (const secret of [...this.values].sort((a, b) => b.length - a.length))
         out =
-          secret.length >= 6
+          secret.length >= MIN_REDACTED_SECRET_LENGTH
             ? out.replaceAll(secret, REDACTED)
             : out === secret
               ? REDACTED
@@ -124,7 +162,7 @@ export class SecretRedaction {
         const descriptor = Object.getOwnPropertyDescriptor(input, key)!;
         const targetKey =
           typeof key === "string" &&
-          key.length >= 6 &&
+          key.length >= MIN_REDACTED_SECRET_LENGTH &&
           !Array.isArray(input) &&
           this.values.has(key)
             ? REDACTED

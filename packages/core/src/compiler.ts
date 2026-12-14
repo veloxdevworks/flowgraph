@@ -19,7 +19,7 @@ import { evalGuard, guardExpression, renderDeep } from "@flowgraph/expr";
 import { registry, type NodeFactory, type NodeRegistry } from "./registry.js";
 import { InputValidationError, resolveGraphInput } from "./inputs.js";
 import { createEventBus, withEventThread, type EventBus, type EventSink, type FlowgraphEvent } from "./events.js";
-import { SecretRedaction, SECRET_REDACTION, observeSecret, redactSecrets, withSecretRedaction } from "./runtime/secret-redaction.js";
+import { SecretRedaction, SECRET_REDACTION, compileRedactPatterns, observeSecret, redactSecrets, withSecretRedaction } from "./runtime/secret-redaction.js";
 import { expandedConfigEnvValues, unexpandedEnvDiagnostics } from "./runtime/config-env.js";
 import { DECLARED_SECRETS } from "./runtime/secret-scope.js";
 import { secretReferenceDiagnostics } from "./runtime/secret-declarations.js";
@@ -66,6 +66,7 @@ import {
   ensureDeclaredOutputChannels,
   graphShapeDiagnostics,
   graphStructureDiagnostics,
+  redactPatternDiagnostics,
 } from "./runtime/validate-graph.js";
 import { warnFanInLastWrite } from "./runtime/fan-in-warning.js";
 import { sharedHistoryChannels } from "./context/shared.js";
@@ -1718,7 +1719,9 @@ async function assembleCompiledLangGraph(
     ? path.resolve(cwd, opts.workspace)
     : opts.cwd !== undefined && !spec.runtime?.workspace ? path.resolve(cwd) : resolveGraphWorkspace(spec, graphDir);
   const runId = newRunId();
-  const redaction = new SecretRedaction([...DEFAULT_REDACT_PATTERNS, ...(spec.runtime?.secrets?.redact?.patterns ?? []).flatMap(p => { try { return [new RegExp(p, "gi")]; } catch { return []; } })], spec.runtime?.secrets?.redact?.headers);
+  // An invalid redaction pattern fails the compile: dropping it would leave its values unredacted.
+  throwIfInvalid(redactPatternDiagnostics(spec));
+  const redaction = new SecretRedaction([...DEFAULT_REDACT_PATTERNS, ...compileRedactPatterns(spec.runtime?.secrets?.redact?.patterns)], spec.runtime?.secrets?.redact?.headers);
   for (const value of expandedConfigEnvValues(spec)) {
     redaction.observe(value);
     observeSecret(value);

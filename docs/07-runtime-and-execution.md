@@ -398,9 +398,11 @@ secrets: [JIRA_TOKEN]
 runtime:
   secrets:
     redact:
-      patterns: ["(?i)token", "(?i)secret", "(?i)password"]
+      patterns: ["tok_[a-z0-9]{24}", "acct-[0-9]{6,}"]
       headers: ["x-service-token"] # added to authorization, cookie, set-cookie, x-api-key, ...
 ```
+
+Each `redact.patterns` entry is a JavaScript regular expression, matched case-insensitively wherever it occurs (so write `token`, not `(?i)token`). A pattern that is not a valid regular expression is an error, `REDACT_PATTERN_INVALID`, reported by `flowgraph validate` and refused at compile, rather than skipped: a skipped pattern would leave its values unredacted.
 
 `redact.headers` adds header names to the built-in list (`authorization`, `proxy-authorization`, `cookie`, `set-cookie`, `x-api-key`, `api-key`, `x-auth-token`). Values sent under those names by `http`, `webhook` and `demo` nodes, and received under them in a `webhook` response, are redacted. A custom token header is not recognized until it is listed here.
 
