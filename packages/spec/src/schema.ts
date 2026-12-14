@@ -1643,6 +1643,7 @@ export const ClaudeProviderConfigSchema = z.object({
   permissionMode: ClaudePermissionModeSchema.optional(),
   cwd: z.string().optional(),
   apiKeyEnv: z.string().optional(),
+  inheritEnv: z.array(z.string().min(1)).optional().describe("Host environment variable names to pass to the agent process, besides its default allowlist (PATH, HOME, locale, proxy and CA settings, OTEL_* except headers, and the vendor's own ANTHROPIC_*/CLAUDE_CODE_*, OPENAI_*/CODEX_*, CURSOR_* or XAI_* variables). Nothing else from the host environment reaches the agent or its shell tool."),
   /** Default reasoning control for this provider's nodes; `with.thinking` overrides it. */
   thinking: ClaudeThinkingDefaultsSchema.optional(),
   options: AgentProviderOptionsSchema.optional(),
@@ -1678,6 +1679,7 @@ export const CliProviderConfigSchema = z.object({
   strict: z.boolean().optional(),
   /** Wall-clock limit for one CLI call in ms (default 300000; 0 = none beyond the node's own timeout). */
   timeoutMs: z.number().int().nonnegative().optional(),
+  inheritEnv: z.array(z.string().min(1)).optional().describe("Host environment variable names to pass to the agent process, besides its default allowlist (PATH, HOME, locale, proxy and CA settings, OTEL_* except headers, and the vendor's own ANTHROPIC_*/CLAUDE_CODE_*, OPENAI_*/CODEX_*, CURSOR_* or XAI_* variables). Nothing else from the host environment reaches the agent or its shell tool."),
   options: z.record(z.unknown()).optional(),
 });
 

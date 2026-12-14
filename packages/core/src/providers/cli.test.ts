@@ -312,6 +312,30 @@ describe("createCliProvider", () => {
     expect(() => createCliProvider({ name: "g", vendor: "grok", timeoutMs: -1 })).toThrow(/timeoutMs/);
   });
 
+  it("starts the CLI from the agent allowlist, not the whole host environment", async () => {
+    vi.stubEnv("FGQA_GRAPH_SECRET", "ghp_should_not_leak");
+    vi.stubEnv("FGQA_OPT_IN", "opted-in");
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-agent");
+    try {
+      const execFileFn = vi.fn(async () => ({ stdout: "ok", stderr: "" }));
+      const provider = createCliProvider({ name: "c", vendor: "claude", inheritEnv: ["FGQA_OPT_IN"], detectFn: async () => true, execFileFn: execFileFn as never });
+      await provider.run({ prompt: "p", tools: [], permission: "auto" }, fakeCtx());
+      const env = ((execFileFn.mock.calls[0] as unknown[])[2] as { env: Record<string, string> }).env;
+      expect(env["FGQA_GRAPH_SECRET"]).toBeUndefined();
+      expect(env["FGQA_OPT_IN"]).toBe("opted-in");
+      expect(env["ANTHROPIC_API_KEY"]).toBe("sk-agent");
+      expect(env["PATH"]).toBe(process.env["PATH"]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("reads inheritEnv from the provider entry for kind: cli and a fallback", () => {
+    expect(cliFallbackOptions({ kind: "cli", vendor: "claude", inheritEnv: ["GH_TOKEN"] })).toMatchObject({ inheritEnv: ["GH_TOKEN"] });
+    expect(cliFallbackOptions({ kind: "claude", inheritEnv: ["GH_TOKEN"], cliFallback: {} })).toMatchObject({ inheritEnv: ["GH_TOKEN"] });
+    expect(cliFallbackOptions({ kind: "claude" })).not.toHaveProperty("inheritEnv");
+  });
+
   it("declares best-effort CLI capabilities unless strict", () => {
     const caps = createCliProvider({ name: "c", vendor: "claude" }).capabilities;
     expect(caps).toMatchObject({ path: "cli", bestEffort: true, sandboxProfiles: false, imageInput: false, mcp: true, thinking: ["effort"] });

@@ -471,7 +471,7 @@ export {
 export { collectGitDiff } from "./runtime/git-diff.js";
 export { assertContractSchema } from "./runtime/json-schema.js";
 export { enforceBudget } from "./nodes/agent.js";
-export { DEFAULT_INHERITED_ENV, pickHostEnv } from "./runtime/child-env.js";
+export { AGENT_INHERITED_ENV, DEFAULT_INHERITED_ENV, agentChildEnv, pickHostEnv, type AgentCliVendor } from "./runtime/child-env.js";
 export { normalizeShellText } from "./nodes/shell.js";
 export { runScopedKey, sanitizeRunKey } from "./runtime/run-key.js";
 export {

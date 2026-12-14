@@ -46,8 +46,8 @@ describe("Claude API key reaches Claude Code", () => {
     expect(sink.options).not.toHaveProperty("apiKey");
     const env = sink.options!["env"] as Record<string, string | undefined>;
     expect(env["ANTHROPIC_API_KEY"]).toBe("sk-explicit");
-    // The rest of the environment the SDK would have used is still there.
-    expect(env["FGQA_KEEP_ME"]).toBe("kept");
+    // Claude Code gets the agent allowlist, not the rest of the host environment.
+    expect(env).not.toHaveProperty("FGQA_KEEP_ME");
     expect(env["PATH"]).toBe(process.env["PATH"]);
   });
 
@@ -71,11 +71,28 @@ describe("Claude API key reaches Claude Code", () => {
     expect(process.env["ANTHROPIC_AUTH_TOKEN"]).toBe("bearer-ambient");
   });
 
-  it("leaves the SDK's own env handling alone when no key is configured", async () => {
+  it("passes the agent allowlist and the ambient key when no key is configured", async () => {
+    vi.stubEnv("ANTHROPIC_API_KEY", "sk-ambient");
+    vi.stubEnv("CLAUDE_CODE_OAUTH_TOKEN", "oauth-ambient");
+    vi.stubEnv("FGQA_GRAPH_SECRET", "ghp_should_not_leak");
     const sink: { options?: Record<string, unknown> } = {};
     await runWith(createClaudeProvider({ deps: capturingDeps(sink) }));
-    expect(sink.options).not.toHaveProperty("env");
     expect(sink.options).not.toHaveProperty("apiKey");
+    const env = sink.options!["env"] as Record<string, string | undefined>;
+    expect(env["ANTHROPIC_API_KEY"]).toBe("sk-ambient");
+    // No configured key: Claude Code's own credential lookup still works.
+    expect(env["CLAUDE_CODE_OAUTH_TOKEN"]).toBe("oauth-ambient");
+    expect(env).not.toHaveProperty("FGQA_GRAPH_SECRET");
+  });
+
+  it("adds the names in inheritEnv", async () => {
+    vi.stubEnv("FGQA_GH_TOKEN", "ghp_opt_in");
+    vi.stubEnv("FGQA_OTHER", "left-out");
+    const sink: { options?: Record<string, unknown> } = {};
+    await runWith(createClaudeProvider({ apiKey: "sk-explicit", inheritEnv: ["FGQA_GH_TOKEN"], deps: capturingDeps(sink) }));
+    const env = sink.options!["env"] as Record<string, string | undefined>;
+    expect(env["FGQA_GH_TOKEN"]).toBe("ghp_opt_in");
+    expect(env).not.toHaveProperty("FGQA_OTHER");
   });
 
   it("uses a declared custom apiKeyEnv from provider config end to end", async () => {

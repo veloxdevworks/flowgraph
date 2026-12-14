@@ -97,7 +97,7 @@ Two consumption modes share one client (`@flowgraph/mcp`):
         tools: [create_issue, search_issues]   # optional allow-list
 ```
 
-CLI: `flowgraph mcp tools <graph>` lists discovered tools per server. Remote OAuth servers use `auth.type: oauth2` plus `flowgraph mcp auth login <graph> <server>` (tokens in `.flowgraph/mcp-oauth/`, auto-refresh on run). Header/env bearer tokens remain supported for simpler server auth.
+CLI: `flowgraph mcp tools <graph>` lists discovered tools per server. Remote OAuth servers use `auth.type: oauth2` plus `flowgraph mcp auth login <graph> <server>` (tokens in a per-user folder outside the workspace, see [15 — MCP operations](./15-mcp-operations.md); auto-refresh on run). Header/env bearer tokens remain supported for simpler server auth.
 
 When a tool is invoked, the adapter calls back into flowgraph's runtime (`ctx.invokeTool`), so the call is contract-validated, event-emitting, and hook-able ([06](./06-events-and-hooks.md)).
 
@@ -139,7 +139,7 @@ Install the vendor package you reference (`@langchain/anthropic`, `@langchain/op
 
 **AWS Bedrock** (`vendor: bedrock`): use an [inference-profile model ID](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-support.html) (e.g. `us.anthropic.claude-sonnet-4-20250514-v1:0`), set `region` on the provider entry, and authenticate via the AWS default credential chain — `AWS_PROFILE` / `~/.aws` files, or `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` (+ optional `AWS_SESSION_TOKEN`). There is no single API-key env for Bedrock. Note: the LangChain adapter constructs the chat model from the provider entry's `model` at build time and ignores per-node `model:` / `req.model` for LangChain vendors.
 
-MCP OAuth tokens (`.flowgraph/mcp-oauth/`) are independent of LLM API keys — agent nodes reuse the same MCP hub as deterministic `mcp` nodes.
+MCP OAuth tokens (stored per user, outside the workspace) are independent of LLM API keys — agent nodes reuse the same MCP hub as deterministic `mcp` nodes.
 
 ### Media providers (image / video / 3D)
 
@@ -254,7 +254,25 @@ providers:
 
 Auth: `ANTHROPIC_API_KEY` (env/secret, or `apiKeyEnv` override). Requirements documented for preflight (Node ≥ 18; bundled binary).
 
-The Agent SDK has no `apiKey` option: Claude Code reads its key from the environment it is started with. When the adapter has a key (from `apiKeyEnv`, the default `ANTHROPIC_API_KEY` read by the factory, or `apiKey` passed to `createClaudeProvider`), it starts Claude Code with the host environment plus `ANTHROPIC_API_KEY` set to that key, and without `ANTHROPIC_AUTH_TOKEN` or `CLAUDE_CODE_OAUTH_TOKEN`, which Claude Code would otherwise prefer or fall back to. The host's own `process.env` is not changed. The child environment is a copy of `process.env`, the same one the SDK uses when no key is set; values a host scopes to one invocation with `withEnvironment` are used to look up the key, not as the rest of the child environment. A programmatic `createClaudeProvider({ apiKeyEnv })` reads that variable at run time. With no key at all, the SDK's own environment handling is left alone.
+The Agent SDK has no `apiKey` option: Claude Code reads its key from the environment it is started with. The adapter always passes that environment, built from the agent allowlist described under [Agent process environment](#agent-process-environment) rather than the whole host environment. When the adapter has a key (from `apiKeyEnv`, the default `ANTHROPIC_API_KEY` read by the factory, or `apiKey` passed to `createClaudeProvider`), it sets `ANTHROPIC_API_KEY` to that key and drops `ANTHROPIC_AUTH_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN`, which Claude Code would otherwise prefer or fall back to. With no key, the ambient `ANTHROPIC_*` and `CLAUDE_CODE_*` variables pass through, so Claude Code's own credential lookup still works. The host's own `process.env` is not changed. A programmatic `createClaudeProvider({ apiKeyEnv })` reads that variable at run time.
+
+### Agent process environment
+
+Claude Code (`kind: claude`) and every `kind: cli` agent (Claude Code, Codex, Cursor Agent, Grok Build), including a `cliFallback`, start from an allowlist instead of the host environment, the same way `shell` and `script` nodes do. An agent with a shell tool can print its own environment, so anything left in it is readable by the model and by any instructions injected into its context. The child gets:
+
+- `PATH`, `HOME`, temp and locale variables, user and terminal identity (`USER`, `SHELL`, `TERM`, `TZ`), per-user config dirs (`XDG_*`, Windows profile paths), proxy and CA settings (`HTTP(S)_PROXY`, `NO_PROXY`, `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`…) and `TRACEPARENT`/`TRACESTATE`.
+- The vendor's own variables: `ANTHROPIC_*`, `CLAUDE_CODE_*` and Claude Code's settings variables for Claude; `OPENAI_*`, `CODEX_*`, `AZURE_OPENAI_*` for Codex; `CURSOR_*` for Cursor; `XAI_*`, `GROK_*` for Grok. Claude Code also gets `AWS_*` when `CLAUDE_CODE_USE_BEDROCK` is set and `GOOGLE_*`, `CLOUD_ML_*`, `VERTEX_*`, `GCLOUD_*` when `CLAUDE_CODE_USE_VERTEX` is set. These include the agent's own credential: the agent cannot run without it, so give it a key you are willing to let the agent read.
+- `OTEL_*`, except names containing `HEADERS`, which usually carry an exporter's credentials.
+- Each name listed in the provider's `inheritEnv`, read from the run's environment (layered secrets included):
+
+```yaml
+providers:
+  claude:
+    kind: claude
+    inheritEnv: [GH_TOKEN]   # the agent's Bash runs `gh`
+```
+
+Graph secrets and every other host variable are left out. `secrets:` does not add names here: a graph can declare a secret for an `http` node without handing it to the agent. MCP stdio servers that Claude Code launches from `--mcp-config` start from Claude Code's environment plus their own `env`. Programmatic hosts pass `inheritEnv` to `createClaudeProvider` and `createCliProvider`, and `agentChildEnv(vendor, { inheritEnv })` from `@flowgraph/core` builds the same environment. The Cursor SDK (`kind: cursor`, local runtime) runs inside the host process and has no environment option, so its tools still see the host process environment.
 
 **Thinking.** `with.thinking` (or the provider-level `thinking` default) maps onto the SDK's `thinking` and `effort` options. The deprecated `maxThinkingTokens` is never sent.
 

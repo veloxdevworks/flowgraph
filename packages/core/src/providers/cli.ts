@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import type { McpServerLaunch } from "../mcp/types.js";
 import { currentEnvironment } from "../environment.js";
+import { agentChildEnv } from "../runtime/child-env.js";
 import {
   defineProvider,
   type AgentRequest,
@@ -72,6 +73,12 @@ export interface CliProviderOptions {
   strict?: boolean;
   /** Extra environment for the CLI process (for example a token such as XAI_API_KEY). */
   env?: Record<string, string>;
+  /**
+   * Host variables to pass to the CLI process besides the default agent
+   * allowlist ({@link agentChildEnv}), for example a GH_TOKEN the agent's shell
+   * needs. Everything else in the host environment is left out.
+   */
+  inheritEnv?: readonly string[];
   /** Injected for tests. */
   execFileFn?: typeof execFile;
   /** Injected for tests. */
@@ -129,16 +136,22 @@ export function apiKeyEnvForProviderKind(kind: string, vendor?: string): string 
  * CLI settings for a `providers:` entry: top-level on `kind: cli`, under
  * `cliFallback` on the kinds a host may run through a local CLI.
  */
-export function cliFallbackOptions(cfg: unknown): { strict?: boolean; timeoutMs?: number; binary?: string } {
+export function cliFallbackOptions(cfg: unknown): { strict?: boolean; timeoutMs?: number; binary?: string; inheritEnv?: string[] } {
   if (!cfg || typeof cfg !== "object") return {};
   const c = cfg as Record<string, unknown>;
   const raw = c["kind"] === "cli" ? c : c["cliFallback"];
   const src = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
-  const out: { strict?: boolean; timeoutMs?: number; binary?: string } = {};
+  const out: { strict?: boolean; timeoutMs?: number; binary?: string; inheritEnv?: string[] } = {};
   if (typeof src["strict"] === "boolean") out.strict = src["strict"];
   if (typeof src["timeoutMs"] === "number") out.timeoutMs = src["timeoutMs"];
   const binary = src["binary"] ?? (c["kind"] !== "cli" ? c["binary"] : undefined);
   if (typeof binary === "string" && binary) out.binary = binary;
+  // `inheritEnv` lives on the provider entry itself, for `kind: cli` and for a fallback alike.
+  const inheritEnv = c["inheritEnv"];
+  if (Array.isArray(inheritEnv)) {
+    const names = inheritEnv.filter((n): n is string => typeof n === "string" && n.length > 0);
+    if (names.length) out.inheritEnv = names;
+  }
   return out;
 }
 
@@ -489,7 +502,7 @@ export function createCliProvider(options: CliProviderOptions): ProviderAdapter 
           maxBuffer: 20 * 1024 * 1024,
           timeout: timeoutMs,
           signal: ctx.signal,
-          env: { ...currentEnvironment(), ...options.env },
+          env: { ...agentChildEnv(vendor, { inheritEnv: options.inheritEnv }), ...options.env },
         });
         // The prompt is in argv. Leaving execFile's stdin pipe open makes
         // non-interactive CLIs wait forever for additional input.

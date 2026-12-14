@@ -59,6 +59,7 @@ export async function createClaudeProviderFromConfig(
     // Explicit allowlist: the options bag never reaches the adapter or the SDK
     // wholesale, so it cannot override apiKey, permissionMode or the like.
     ...(cfg.options?.models ? { models: cfg.options.models } : {}),
+    ...(cfg.inheritEnv?.length ? { inheritEnv: cfg.inheritEnv } : {}),
     ...(options.pathToClaudeCodeExecutable ? { pathToClaudeCodeExecutable: options.pathToClaudeCodeExecutable } : {}),
   };
 
