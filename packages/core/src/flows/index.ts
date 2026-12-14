@@ -24,6 +24,8 @@ export {
   createFlowDraft,
   referencesOutside,
   saveFlowVersion,
+  scrubFlowVersions,
   setCurrentFlowVersion,
 } from "./flows.js";
-export type { RelocatedRef, SaveFlowVersionResult } from "./flows.js";
+export type { RelocatedRef, SaveFlowVersionResult, ScrubbedFile } from "./flows.js";
+export { DEFAULT_FLOW_IGNORE, FLOW_IGNORE_FILE, FlowIgnore, readFlowIgnore } from "./ignore.js";
