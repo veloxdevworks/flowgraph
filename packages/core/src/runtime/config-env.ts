@@ -156,6 +156,7 @@ export function unexpandedEnvDiagnostics(spec: GraphSpec): Diagnostic[] {
 }
 
 /** Shorter expanded values are not redacted: masking `true` or `production` would corrupt unrelated run data. */
+// Separate from MIN_REDACTED_SECRET_LENGTH (6, runtime/secret-redaction.ts), which applies to secrets the run resolves.
 export const MIN_REDACTED_CONFIG_VALUE = 8;
 
 function collectStrings(value: unknown, out: string[]): string[] {

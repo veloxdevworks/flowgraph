@@ -1,5 +1,7 @@
 // Core public API
 
+import "./preflight-env.js";
+
 export {
   loadGraph,
   validateSpec,

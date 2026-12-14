@@ -13,7 +13,7 @@ import { currentEnvironment } from "./environment.js";
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { observeSecret } from "./runtime/secret-redaction.js";
+import { compileRedactPatterns, MIN_REDACTED_SECRET_LENGTH, observeSecret } from "./runtime/secret-redaction.js";
 import type { EventSink, FlowgraphEvent } from "./events.js";
 
 // ---------------------------------------------------------------------------
@@ -86,7 +86,7 @@ export function createRedactor(
   patterns: RegExp[] = [],
 ): Redactor {
   // Filter out empty/short secrets that would cause too many false positives
-  const safeSecrets = secrets.filter((s) => s.length >= 6);
+  const safeSecrets = secrets.filter((s) => s.length >= MIN_REDACTED_SECRET_LENGTH);
 
   return function redact(value: unknown): unknown {
     if (value == null) return value;
@@ -173,11 +173,8 @@ export async function createSecretSetup(opts: {
   // We don't know all secret names here, so rely on patterns
   const patterns: RegExp[] = [...DEFAULT_REDACT_PATTERNS];
 
-  if (opts.redactPatterns) {
-    for (const p of opts.redactPatterns) {
-      try { patterns.push(new RegExp(p, "gi")); } catch { /* ignore invalid regex */ }
-    }
-  }
+  // An invalid pattern throws REDACT_PATTERN_INVALID: skipping it would leave its values unredacted.
+  patterns.push(...compileRedactPatterns(opts.redactPatterns));
 
   const redact = createRedactor(secretValues, patterns);
   const wrapSink = (inner: EventSink) => redactingSink(inner, redact);

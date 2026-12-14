@@ -3,6 +3,7 @@
  */
 
 import { loadSkill, preflightSkill, formatPreflightReport } from "@flowgraph/skills";
+import { currentEnvironment } from "./environment.js";
 import type { Diagnostic } from "@flowgraph/spec";
 import type { GraphSpec } from "@flowgraph/spec";
 import * as path from "node:path";
@@ -64,7 +65,7 @@ export async function preflightGraphSkills(
       diagnostics.push(...loadDiags);
       if (!skill) continue;
 
-      const result = await preflightSkill(skill);
+      const result = await preflightSkill(skill, currentEnvironment());
       diagnostics.push(...result.diagnostics);
       reportRows.push({ skill, result });
     }

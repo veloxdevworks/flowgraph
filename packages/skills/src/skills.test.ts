@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import * as path from "node:path";
 import * as url from "node:url";
-import { loadSkill, preflightSkill } from "../src/index.js";
+import { loadSkill, preflightSkill, setPreflightEnvironment } from "../src/index.js";
 
 const __dirname = path.dirname(url.fileURLToPath(import.meta.url));
 const SKILL_PATH = path.resolve(__dirname, "../../../examples/triage-issue/skills/mock-create-ticket");
@@ -32,6 +32,24 @@ describe("preflightSkill", () => {
     expect(result.ok).toBe(true);
     expect(result.vars["TRACKER_URL"]).toBe(false);
     expect(result.vars["TRACKER_API_KEY"]).toBe(false);
+  });
+
+  it("reads the installed environment when none is passed", async () => {
+    const { skill } = await loadSkill(SKILL_PATH);
+    expect(skill).not.toBeNull();
+    const key = "TRACKER_API_KEY";
+    const previous = process.env[key];
+    delete process.env[key];
+    setPreflightEnvironment(() => ({ [key]: "from-run" }));
+    try {
+      const result = await preflightSkill(skill!);
+      expect(result.vars[key]).toBe(true);
+      expect(process.env[key]).toBeUndefined();
+    } finally {
+      setPreflightEnvironment(() => process.env);
+      if (previous === undefined) delete process.env[key];
+      else process.env[key] = previous;
+    }
   });
 
   it("reports as ok when secrets are present", async () => {

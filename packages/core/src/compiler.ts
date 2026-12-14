@@ -19,7 +19,7 @@ import { evalGuard, guardExpression, renderDeep } from "@flowgraph/expr";
 import { registry, type NodeFactory, type NodeRegistry } from "./registry.js";
 import { InputValidationError, resolveGraphInput } from "./inputs.js";
 import { createEventBus, withEventThread, type EventBus, type EventSink, type FlowgraphEvent } from "./events.js";
-import { SecretRedaction, SECRET_REDACTION, observeSecret, redactSecrets, withSecretRedaction } from "./runtime/secret-redaction.js";
+import { SecretRedaction, SECRET_REDACTION, compileRedactPatterns, observeSecret, redactSecrets, withSecretRedaction } from "./runtime/secret-redaction.js";
 import { expandedConfigEnvValues, unexpandedEnvDiagnostics } from "./runtime/config-env.js";
 import { DECLARED_SECRETS } from "./runtime/secret-scope.js";
 import { secretReferenceDiagnostics } from "./runtime/secret-declarations.js";
@@ -66,6 +66,7 @@ import {
   ensureDeclaredOutputChannels,
   graphShapeDiagnostics,
   graphStructureDiagnostics,
+  redactPatternDiagnostics,
 } from "./runtime/validate-graph.js";
 import { warnFanInLastWrite } from "./runtime/fan-in-warning.js";
 import { sharedHistoryChannels } from "./context/shared.js";
@@ -576,6 +577,9 @@ function compileWarningIssue(diag: Diagnostic, raisedAt: string): RunIssue {
 
 export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): Promise<CompiledGraph> {
   throwIfInvalid(graphShapeDiagnostics(spec));
+  // An invalid redaction pattern fails the compile: dropping it would leave its values unredacted.
+  // Inline subgraphs' patterns are checked with the rest of their structure, during assembly.
+  throwIfInvalid(redactPatternDiagnostics(spec));
   const plan = await planPlacements(spec, opts.placement);
   const assembled = await assembleCompiledLangGraph(spec, opts, plan);
   const {
@@ -1693,6 +1697,8 @@ async function assembleCompiledLangGraph(
   // Before any other walk, so a cyclic or heavily shared programmatic spec fails here, not with a
   // RangeError or after exponential work.
   throwIfInvalid(graphShapeDiagnostics(spec));
+  // Here too for an embedded child, which reaches assembly without compileGraph.
+  throwIfInvalid(redactPatternDiagnostics(spec));
   const sourceFile = graphFile(spec);
   const unexpandedEnv = unexpandedEnvDiagnostics(spec);
   // Auto-declare channels targeted by output/collect/stateMap.out so LangGraph
@@ -1718,7 +1724,7 @@ async function assembleCompiledLangGraph(
     ? path.resolve(cwd, opts.workspace)
     : opts.cwd !== undefined && !spec.runtime?.workspace ? path.resolve(cwd) : resolveGraphWorkspace(spec, graphDir);
   const runId = newRunId();
-  const redaction = new SecretRedaction([...DEFAULT_REDACT_PATTERNS, ...(spec.runtime?.secrets?.redact?.patterns ?? []).flatMap(p => { try { return [new RegExp(p, "gi")]; } catch { return []; } })], spec.runtime?.secrets?.redact?.headers);
+  const redaction = new SecretRedaction([...DEFAULT_REDACT_PATTERNS, ...compileRedactPatterns(spec.runtime?.secrets?.redact?.patterns)], spec.runtime?.secrets?.redact?.headers);
   for (const value of expandedConfigEnvValues(spec)) {
     redaction.observe(value);
     observeSecret(value);

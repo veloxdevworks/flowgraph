@@ -1,5 +1,5 @@
 /**
- * `flowgraph flow` subcommands: init, save, list, promote, draft, diff.
+ * `flowgraph flow` subcommands: init, save, list, promote, draft, diff, scrub.
  *
  * A versioned flow is a folder with `flow.yaml`, one or more editable drafts and frozen
  * copies under `versions/v<N>/`. See docs/19-flow-versions.md.
@@ -17,6 +17,7 @@ import {
   readFlowManifest,
   resolveGraphRef,
   saveFlowVersion,
+  scrubFlowVersions,
   setCurrentFlowVersion,
   type FlowTarget,
 } from "@flowgraph/core";
@@ -193,6 +194,29 @@ export function buildFlowCommand(): Command {
           else if (line.startsWith("-")) console.log(pc.red(line));
           else console.log(pc.dim(line));
         }
+      });
+    });
+
+  flow
+    .command("scrub [flow]")
+    .description("Remove secret files (.env, keys) and .flowignore matches from saved versions")
+    .option("--dry-run", "List what would be removed; change nothing")
+    .action(async (ref: string | undefined, opts: { dryRun?: boolean }) => {
+      await withFlowErrors(async () => {
+        const flowDir = await flowDirOf(ref);
+        const found = await scrubFlowVersions(flowDir, { dryRun: opts.dryRun });
+        if (!found.length) {
+          printInfo("No saved version holds secret or ignored files.");
+          return;
+        }
+        for (const f of found) console.log(`  v${f.version}/${f.path}`);
+        printInfo("Scrub applies today's defaults and .flowignore to every saved version; check the list before removing.");
+        if (opts.dryRun) {
+          printInfo(`${found.length} file(s) would be removed. Run without --dry-run to remove them.`);
+          return;
+        }
+        printSuccess(`Removed ${found.length} file(s) from saved versions.`);
+        printWarning("Copies already committed to git or shared elsewhere are not touched; rotate any secret that left this machine.");
       });
     });
 
