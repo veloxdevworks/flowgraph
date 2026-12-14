@@ -61,6 +61,27 @@ describe("flowgraph flow", () => {
     expect(missing.stderr + missing.stdout).toContain("FLOW_VERSION_MISSING");
   }, 60000);
 
+  it("keeps .env out of saved versions and scrubs older ones", async () => {
+    await mkdir(join(dir, "secret"));
+    await writeFile(join(dir, "secret", "secret.graph.yaml"), graph("secret", script(1)));
+    await writeFile(join(dir, "secret", ".env"), "API_KEY=sk-live\n");
+    const init = cli("flow", "init", "secret/secret.graph.yaml");
+    expect(init.status, init.stderr).toBe(0);
+    expect(init.stdout + init.stderr).toContain("Left out of v1");
+    await expect(readFile(join(dir, "secret", "versions", "v1", ".env"), "utf8")).rejects.toThrow();
+
+    // A version saved before the exclusion existed.
+    await writeFile(join(dir, "secret", "versions", "v1", ".env"), "API_KEY=sk-live\n");
+    const dry = cli("flow", "scrub", "secret", "--dry-run");
+    expect(dry.status, dry.stderr).toBe(0);
+    expect(dry.stdout).toContain("v1/.env");
+    expect(await readFile(join(dir, "secret", "versions", "v1", ".env"), "utf8")).toContain("sk-live");
+    const scrub = cli("flow", "scrub", "secret");
+    expect(scrub.status, scrub.stderr).toBe(0);
+    await expect(readFile(join(dir, "secret", "versions", "v1", ".env"), "utf8")).rejects.toThrow();
+    expect(await readFile(join(dir, "secret", ".env"), "utf8")).toContain("sk-live");
+  }, 60000);
+
   it("runs a parent version against the child version it pinned", async () => {
     await mkdir(join(dir, "child"));
     await mkdir(join(dir, "parent"));

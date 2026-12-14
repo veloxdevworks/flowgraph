@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vitest";
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,6 +9,11 @@ import { compileGraph, type RunResult } from "./compiler.js";
 import { registerFunction } from "./nodes/function.js";
 import { spawnAwaitDiagnostics } from "./nodes/spawn.js";
 import { backgroundRun, cancelBackgroundRun } from "./runtime/background-runs.js";
+import { currentEnvironment, withEnvironment } from "./environment.js";
+import { resolveSecretLayers, staticSecretLayer } from "./secret-layers.js";
+import { UsageLedger, usageLedgerOf } from "./usage/ledger.js";
+import { secretScope } from "./runtime/secret-scope.js";
+import type { NodeRunContext } from "./context.js";
 
 let dir = "";
 
@@ -542,6 +547,133 @@ describe("spawn / await", () => {
     expect(done.status).toBe("error");
     expect(done.error?.message).toContain("SPAWN_CHILD_FAILED");
     expect(done.error?.message).toContain("child exploded");
+  });
+});
+
+describe("spawn / await: the host environment", () => {
+  const KEY = "FG_SPAWN_ENV_KEY";
+  const SECRET = "FG_SPAWN_PARENT_ONLY_SECRET";
+  const SECRET_VALUE = "parent-only-secret-value-123456";
+  const thrown: string[] = [];
+
+  beforeAll(async () => {
+    registerFunction("spawnEnvRead", (input) => (input as { v?: string }).v ?? currentEnvironment()[KEY] ?? "unset");
+    // What a {{ secret.X }} template reads through, at run time.
+    registerFunction("spawnSecretRead", (_input, ctx) => {
+      try {
+        return secretScope(ctx as NodeRunContext)[SECRET];
+      } catch (err) {
+        thrown.push(String((err as { code?: unknown }).code));
+        throw err;
+      }
+    });
+    const child = (name: string, node: Record<string, unknown>) =>
+      fs.writeFile(
+        path.join(dir, `${name}.graph.yaml`),
+        yaml.stringify({
+          apiVersion: "flowgraph/v1",
+          kind: "Graph",
+          metadata: { name },
+          state: { channels: { topic: { type: "string" }, review: { type: "string" } } },
+          nodes: [{ id: "read", ...node }],
+          edges: [
+            { from: "START", to: "read" },
+            { from: "read", to: "END" },
+          ],
+        }),
+      );
+    await child("env-child", { type: "function", with: { fn: "spawnEnvRead", output: { to: "review" } } });
+    // Reads a secret the child does not declare: a {{ secret.X }} still needs the child's own declaration.
+    await child("undeclared-child", {
+      type: "function",
+      input: { v: `{{ secret.${SECRET} }}` },
+      with: { fn: "spawnEnvRead", output: { to: "review" } },
+    });
+    await child("undeclared-runtime-child", { type: "function", with: { fn: "spawnSecretRead", output: { to: "review" } } });
+    // Inherits the parent's host-layered secret by name, with no secrets: of its own.
+    await child("inherit-child", {
+      type: "shell",
+      with: {
+        command: process.execPath,
+        args: ["-e", `process.stdout.write("got:" + (process.env.${SECRET} ?? "none"))`],
+        inheritEnv: [SECRET],
+        output: { map: { review: "{{ result.stdout }}" } },
+      },
+    });
+  });
+
+  /** The parent declares the secret; the host resolves it through layers into the run's environment. */
+  async function runWithHostSecret(child: string, threadId: string, sink?: (ev: unknown) => void, topic?: string): Promise<RunResult> {
+    const spec = { ...parentSpec(child, { gate: false }), secrets: [{ name: SECRET }] } as unknown as GraphSpec;
+    const resolved = await resolveSecretLayers([{ name: SECRET, required: true, org: SECRET }], [
+      staticSecretLayer("user", { [SECRET]: SECRET_VALUE }),
+    ]);
+    return withEnvironment(resolved.values, async () => {
+      const parent = await compileGraph(spec, { cwd: dir, checkpointer: new MemorySaver(), ...(sink ? { sinks: [sink] } : {}) });
+      return parent.run({ threadId, onInterrupt: "fail", ...(topic ? { input: { topic } } : {}) });
+    });
+  }
+
+  it("runs the child in the parent's withEnvironment, without touching process.env", async () => {
+    expect(process.env[KEY]).toBeUndefined();
+    const done = await withEnvironment({ [KEY]: "from-parent" }, async () => {
+      const parent = await compileGraph(parentSpec("env-child", { gate: false }), { cwd: dir, checkpointer: new MemorySaver() });
+      return parent.run({ threadId: "p-env", onInterrupt: "fail" });
+    });
+    expect(done.status).toBe("completed");
+    expect(done.state["reviews"]).toEqual(["from-parent"]);
+    expect(process.env[KEY]).toBeUndefined();
+  });
+
+  it("still refuses an undeclared {{ secret.X }} in the child with SECRET_UNDECLARED", async () => {
+    // A literal reference fails the child's compile-time declaration check.
+    const literal = await runWithHostSecret("undeclared-child", "p-undeclared");
+    expect(literal.status).toBe("error");
+    expect(literal.error?.message).toContain(`reads secret "${SECRET}", which the graph does not declare`);
+    expect(JSON.stringify(literal)).not.toContain(SECRET_VALUE);
+    // A read at run time goes through the child's own secret scope, which throws SECRET_UNDECLARED
+    // although the value is in the environment the child inherited.
+    thrown.length = 0;
+    const runtime = await runWithHostSecret("undeclared-runtime-child", "p-undeclared-rt");
+    expect(runtime.status).toBe("error");
+    expect(runtime.error?.message).toContain("SPAWN_CHILD_FAILED");
+    expect(runtime.error?.message).toContain(`reads secret "${SECRET}", which the graph does not declare`);
+    expect(thrown.length).toBeGreaterThan(0);
+    expect(new Set(thrown)).toEqual(new Set(["SECRET_UNDECLARED"]));
+    expect(JSON.stringify(runtime)).not.toContain(SECRET_VALUE);
+  });
+
+  it("starts the child with no usage ledger: the parent's is not carried over", async () => {
+    const open = UsageLedger.open.bind(UsageLedger);
+    const atStart = new Map<string, { ledger: unknown; env: unknown }>();
+    const spy = vi.spyOn(UsageLedger, "open").mockImplementation(async (saver, threadId, ...rest) => {
+      atStart.set(threadId, { ledger: usageLedgerOf(), env: currentEnvironment()[KEY] });
+      return open(saver, threadId, ...rest);
+    });
+    try {
+      const done = await withEnvironment({ [KEY]: "from-parent" }, async () => {
+        const parent = await compileGraph(parentSpec("env-child", { gate: false }), { cwd: dir, checkpointer: new MemorySaver() });
+        return parent.run({ threadId: "p-ledger", onInterrupt: "fail" });
+      });
+      expect(done.status).toBe("completed");
+    } finally {
+      spy.mockRestore();
+    }
+    const child = atStart.get("p-ledger/review/1");
+    expect(child).toBeDefined();
+    expect(child!.ledger).toBeUndefined();
+    expect(child!.env).toBe("from-parent");
+  });
+
+  it("redacts a host-layered secret the child inherits by name, in state and events", async () => {
+    const events: unknown[] = [];
+    const done = await runWithHostSecret("inherit-child", "p-inherit", (ev) => events.push(ev));
+    expect(done.status).toBe("completed");
+    // The child did receive the value (inheritEnv is not a declaration check) ...
+    expect(done.state["reviews"]).toEqual(["got:[REDACTED]"]);
+    // ... but it never appears in the parent's state or events.
+    expect(JSON.stringify(done.state)).not.toContain(SECRET_VALUE);
+    expect(JSON.stringify(events)).not.toContain(SECRET_VALUE);
   });
 });
 

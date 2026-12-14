@@ -16,7 +16,7 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { secretDeclarations, type GraphSpec, type SecretDeclaration } from "@flowgraph/spec";
-import { currentEnvironment } from "./environment.js";
+import { currentEnvironment, markSecretValues } from "./environment.js";
 import { loadGraph } from "./loader.js";
 import { subgraphOutputSites } from "./runtime/validate-graph.js";
 import { subgraphAliases } from "./runtime/graph-files.js";
@@ -66,7 +66,10 @@ export interface SecretCheck {
 }
 
 export interface SecretResolution extends SecretCheck {
-  /** Resolved values by name, for {@link withEnvironment}. Never persist or log this. */
+  /**
+   * Resolved values by name, for {@link withEnvironment}. Never persist or log this. Pass this object
+   * itself (not a copy): it is marked so shell nodes that inherit one of these names redact its value.
+   */
   values: Record<string, string>;
 }
 
@@ -103,7 +106,9 @@ export async function resolveSecretLayers(
   layers: readonly SecretLayer[],
 ): Promise<SecretResolution> {
   const ordered = sortLayers(layers);
-  const values: Record<string, string> = {};
+  // Marked so names entered from it count as host secrets (see isHostSecretName): a shell node that
+  // inherits one by name registers its value for redaction. Pass this object to withEnvironment as is.
+  const values: Record<string, string> = markSecretValues({});
   const secrets: SecretStatus[] = [];
   for (const declaration of declarations) {
     const status: SecretStatus = {
