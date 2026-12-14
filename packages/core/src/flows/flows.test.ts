@@ -257,6 +257,39 @@ describe("secrets in versions", () => {
     expect(v1.warnings.join("\n")).toMatch(/Left out of v1.*\.env, \.env\.local, scripts\/\.env, scripts\/deploy\.pem/);
   });
 
+  it("leaves out case variants, new default names and links to secrets", async () => {
+    await fs.writeFile(path.join(flowDir, ".ENV"), "A=1\n");
+    await fs.writeFile(path.join(flowDir, "server.PEM"), "k\n");
+    await fs.writeFile(path.join(flowDir, ".envrc"), "export A=1\n");
+    await fs.writeFile(path.join(flowDir, "credentials.json"), "{}");
+    await fs.mkdir(path.join(flowDir, ".aws"));
+    await fs.writeFile(path.join(flowDir, ".aws", "config"), "[default]\n");
+    await fs.writeFile(path.join(flowDir, ".env"), "A=1\n");
+    await fs.writeFile(path.join(root, "outside.pem"), "k\n");
+    await fs.writeFile(path.join(root, "shared.txt"), "ok\n");
+    await fs.symlink(".env", path.join(flowDir, "link-to-env"));
+    await fs.symlink("../.env", path.join(flowDir, "scripts", "up-env"));
+    await fs.symlink(path.join(root, "outside.pem"), path.join(flowDir, "cert"));
+    await fs.symlink(path.join(root, "shared.txt"), path.join(flowDir, "shared"));
+    await createFlow(path.join(flowDir, "notes.graph.yaml"));
+    await saveFlowVersion(flowDir);
+    const v = path.join(flowDir, "versions", "v1");
+    const present = (p: string) => fs.lstat(path.join(v, p)).then(() => true, () => false);
+    for (const p of [".ENV", "server.PEM", ".envrc", "credentials.json", ".aws", "link-to-env", "scripts/up-env", "cert"]) {
+      expect(await present(p), p).toBe(false);
+    }
+    expect(await present("shared")).toBe(true);
+  });
+
+  it("scrubs links to secrets from older versions", async () => {
+    await fs.writeFile(path.join(flowDir, ".env"), "A=1\n");
+    await createFlow(path.join(flowDir, "notes.graph.yaml"));
+    await saveFlowVersion(flowDir);
+    // An older save copied a link to the live .env.
+    await fs.symlink(path.join(flowDir, ".env"), path.join(flowDir, "versions", "v1", "env-link"));
+    expect(await scrubFlowVersions(flowDir)).toEqual([{ version: 1, path: "env-link" }]);
+  });
+
   it("follows .flowignore, including re-includes, but never drops the saved graph", async () => {
     await fs.mkdir(path.join(flowDir, "data", "cache"), { recursive: true });
     await fs.writeFile(path.join(flowDir, "data", "cache", "big.bin"), "x");
@@ -312,5 +345,17 @@ describe("FlowIgnore", () => {
     expect(ig.ignores("logs/x.log", false)).toBe(true);
     expect(ig.ignores("tmp1", false)).toBe(true);
     expect(ig.ignores("#hash", false)).toBe(true);
+    expect(ig.ignores(".Env.Local", false)).toBe(true);
+    expect(ig.ignores("ID_RSA", false)).toBe(true);
+    expect(ig.ignores(".ENV.EXAMPLE", false)).toBe(false);
+    expect(ig.ignores("prod.env", false)).toBe(true);
+    expect(ig.ignores("service-account-prod.json", false)).toBe(true);
+    expect(ig.ignores("a/.ssh", true)).toBe(true);
+    expect(ig.ignoresPath(".ssh/id", false)).toBe(true);
+    const cls = new FlowIgnore(["data[0-9].csv", "x[!a].txt"]);
+    expect(cls.ignores("data7.csv", false)).toBe(true);
+    expect(cls.ignores("dataX.csv", false)).toBe(false);
+    expect(cls.ignores("xb.txt", false)).toBe(true);
+    expect(cls.ignores("xa.txt", false)).toBe(false);
   });
 });

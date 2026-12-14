@@ -7,12 +7,19 @@
  * `.flowignore` uses gitignore syntax: one pattern per line, `#` comments, `!` to
  * re-include, a trailing `/` for folders only, and a `/` at the start or in the middle
  * to anchor the pattern to the flow folder (otherwise it matches a name at any depth).
- * `*`, `?` and `**` work as in git. Its patterns come after the defaults, so a line
- * such as `!.env.shared` brings a default-excluded file back. As in git, a file inside
- * an excluded folder cannot be re-included.
+ * `*`, `?`, `**` and `[abc]` / `[!abc]` work as in git. Matching ignores case, so `.ENV`
+ * is left out on any file system. Its patterns come after the defaults, so a line such
+ * as `!.env.shared` brings a default-excluded file back. As in git, a file inside an
+ * excluded folder cannot be re-included.
+ *
+ * A symbolic link is left out when what it points at would be (a link to `.env` is as
+ * good as the file), whether that target is inside the folder or not.
+ *
+ * The list names files, not contents: a secret written inline in a graph, agent or
+ * script file is not detected.
  */
 
-import { readdir, readFile, rm } from "node:fs/promises";
+import { lstat, readdir, readFile, realpath, rm, stat } from "node:fs/promises";
 import * as path from "node:path";
 
 export const FLOW_IGNORE_FILE = ".flowignore";
@@ -23,11 +30,15 @@ export const FLOW_IGNORE_FILE = ".flowignore";
  * credential files for common tools.
  */
 export const DEFAULT_FLOW_IGNORE: readonly string[] = [
+  // dotenv
   ".env",
   ".env.*",
+  "*.env",
+  ".envrc",
   "!.env.example",
   "!.env.sample",
   "!.env.template",
+  // private keys and keystores
   "*.pem",
   "*.key",
   "*.p12",
@@ -38,10 +49,25 @@ export const DEFAULT_FLOW_IGNORE: readonly string[] = [
   "id_dsa",
   "id_ecdsa",
   "id_ed25519",
+  // credential files
   ".netrc",
   ".npmrc",
   ".pypirc",
   ".pgpass",
+  ".git-credentials",
+  "credentials.json",
+  "service-account*.json",
+  "secrets.json",
+  "secrets.yaml",
+  "secrets.yml",
+  "secrets.toml",
+  // credential folders
+  ".aws/",
+  ".ssh/",
+  ".gnupg/",
+  ".kube/",
+  ".docker/",
+  ".secrets/",
 ];
 
 interface Rule {
@@ -70,6 +96,13 @@ function globToRegExp(glob: string): string {
       out += "[^/]*";
     } else if (c === "?") {
       out += "[^/]";
+    } else if (c === "[" && glob.indexOf("]", i + 2) > i) {
+      const end = glob.indexOf("]", i + 2);
+      let cls = glob.slice(i + 1, end);
+      const negated = cls.startsWith("!") || cls.startsWith("^");
+      if (negated) cls = cls.slice(1);
+      out += `[${negated ? "^/" : ""}${cls.replace(/[\\\]^]/g, "\\$&")}]`;
+      i = end;
     } else if (c === "\\" && i + 1 < glob.length) {
       out += glob[++i]!.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
     } else {
@@ -100,7 +133,8 @@ function compile(line: string): Rule | undefined {
   const anchored = p.includes("/");
   if (p.startsWith("/")) p = p.slice(1);
   const body = globToRegExp(p);
-  const re = new RegExp(anchored ? `^${body}$` : `^(?:.*/)?${body}$`);
+  // Case-insensitive: macOS and Windows treat `.ENV` and `.env` as the same file.
+  const re = new RegExp(anchored ? `^${body}$` : `^(?:.*/)?${body}$`, "i");
   return { negate, dirOnly, re };
 }
 
@@ -125,6 +159,44 @@ export class FlowIgnore {
       if (rule.re.test(p)) ignored = !rule.negate;
     }
     return ignored;
+  }
+  /**
+   * Whether `abs`, inside `root`, is left out: its own path matches, or it is a symbolic
+   * link whose target is left out. A target inside `root` is matched by its path there
+   * (an ignored folder above it counts); one outside by its name.
+   */
+  async leavesOut(root: string, abs: string): Promise<boolean> {
+    let st;
+    try {
+      st = await lstat(abs);
+    } catch {
+      return false;
+    }
+    const rel = path.relative(root, abs);
+    if (!st.isSymbolicLink()) return this.ignores(rel, st.isDirectory());
+    let target: string;
+    let targetIsDir = false;
+    try {
+      target = await realpath(abs);
+      targetIsDir = (await stat(target)).isDirectory();
+    } catch {
+      // A dangling link reaches nothing.
+      return this.ignores(rel, false);
+    }
+    if (this.ignores(rel, targetIsDir)) return true;
+    const realRoot = await realpath(root).catch(() => path.resolve(root));
+    const inside = path.relative(realRoot, target);
+    if (inside && !inside.startsWith("..") && !path.isAbsolute(inside)) return this.ignoresPath(inside, targetIsDir);
+    return this.ignores(path.basename(target), targetIsDir);
+  }
+
+  /** Like `ignores`, but also true when a folder above `rel` is ignored. */
+  ignoresPath(rel: string, isDir: boolean): boolean {
+    const parts = rel.split(path.sep).join("/").split("/").filter(Boolean);
+    for (let i = 1; i < parts.length; i++) {
+      if (this.ignores(parts.slice(0, i).join("/"), true)) return true;
+    }
+    return this.ignores(parts.join("/"), isDir);
   }
 }
 
@@ -156,9 +228,8 @@ export async function findIgnored(root: string, ignore: FlowIgnore, keep: Readon
       const abs = path.join(dir, e.name);
       const rel = path.relative(root, abs).split(path.sep).join("/");
       if (keep.has(rel)) continue;
-      const isDir = e.isDirectory();
-      if (ignore.ignores(rel, isDir)) out.push(rel);
-      else if (isDir) await walk(abs);
+      if (await ignore.leavesOut(root, abs)) out.push(rel);
+      else if (e.isDirectory()) await walk(abs);
     }
   };
   await walk(root);

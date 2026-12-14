@@ -332,7 +332,7 @@ export async function saveFlowVersion(
   for (const entry of await readdir(flowDir, { withFileTypes: true })) {
     if (COPY_SKIP.has(entry.name)) continue;
     const from = path.join(flowDir, entry.name);
-    if (path.resolve(from) !== sourceAbs && ignore.ignores(entry.name, entry.isDirectory())) {
+    if (path.resolve(from) !== sourceAbs && (await ignore.leavesOut(flowDir, from))) {
       left.push(entry.name);
       continue;
     }
@@ -343,7 +343,7 @@ export async function saveFlowVersion(
         if (otherDrafts.has(abs)) return false;
         if (abs === from) return true;
         if (NESTED_SKIP.has(path.basename(abs))) return false;
-        if (abs !== sourceAbs && ignore.ignores(path.relative(flowDir, abs), await isDir(abs))) {
+        if (abs !== sourceAbs && (await ignore.leavesOut(flowDir, abs))) {
           left.push(path.relative(flowDir, abs).split(path.sep).join("/"));
           return false;
         }

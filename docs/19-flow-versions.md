@@ -53,22 +53,35 @@ after it is saved.
 Versions are meant to be run side by side, reverted, upgraded and shared, so secrets are never frozen into them. A save
 leaves out, at any depth:
 
-- dotenv files: `.env` and `.env.*` (templates `.env.example`, `.env.sample` and `.env.template` are kept);
+- dotenv files: `.env`, `.env.*`, `*.env` and `.envrc` (templates `.env.example`, `.env.sample` and
+  `.env.template` are kept);
 - private keys and keystores: `*.pem`, `*.key`, `*.p12`, `*.pfx`, `*.jks`, `*.keystore`, `id_rsa`, `id_dsa`,
   `id_ecdsa`, `id_ed25519`;
-- credential files: `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`.
+- credential files: `.netrc`, `.npmrc`, `.pypirc`, `.pgpass`, `.git-credentials`, `credentials.json`,
+  `service-account*.json`, `secrets.json`, `secrets.yaml`, `secrets.yml`, `secrets.toml`;
+- credential folders: `.aws/`, `.ssh/`, `.gnupg/`, `.kube/`, `.docker/`, `.secrets/`.
+
+Matching ignores case (`.ENV` and `server.PEM` are left out too, as macOS and Windows treat them as the same files). A
+symbolic link is left out when what it points at would be, inside the flow folder or outside it, so a version never
+holds a link back to the live `.env`.
+
+This is a list of file names, not a secret scanner. It cannot name every secret file, and a secret written inline in a
+graph, agent or script file is not detected. Add anything else that must not be frozen to `.flowignore`, and keep
+secrets in the environment (`secrets:` in the graph) rather than in the flow's files.
 
 The draft's own files are not touched, and each save lists what it left out in its notes. Runs read secrets from the
 environment (the CLI loads `.env` from the working directory, not from the graph's folder), so a version still runs
 with the same keys.
 
 A `.flowignore` file in the flow folder adds patterns in gitignore syntax: `#` comments, a trailing `/` for folders
-only, a leading or inner `/` to anchor to the flow folder, `*`, `?` and `**`. Its lines come after the defaults, so
+only, a leading or inner `/` to anchor to the flow folder, `*`, `?`, `**` and `[abc]` / `[!abc]`. Its lines come after the defaults, so
 `!` brings a default back (`!.env.shared`). The saved draft's graph file is always copied.
 
 Versions saved before this existed may still hold a `.env`. `flowgraph flow scrub [flow] [--dry-run]` (or
 `scrubFlowVersions(flowDir)`) removes from every saved version whatever a save would now leave out, keeping each
-version's graph file and `version.yaml`; a save warns when an older version needs it. Scrubbing changes the files on
+version's graph file and `version.yaml`; a save warns when an older version needs it. It applies the *current*
+defaults and `.flowignore` to every old version, so a later `.flowignore` line such as `data/` removes that folder from
+old versions too, subgraph files included: run `--dry-run` first. Scrubbing changes the files on
 disk only: rotate any secret that was committed or shared.
 
 References that leave the flow folder are not copied. Saving rewrites them in the copy so they still point at the

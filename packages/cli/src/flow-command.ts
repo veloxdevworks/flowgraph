@@ -210,6 +210,7 @@ export function buildFlowCommand(): Command {
           return;
         }
         for (const f of found) console.log(`  v${f.version}/${f.path}`);
+        printInfo("Scrub applies today's defaults and .flowignore to every saved version; check the list before removing.");
         if (opts.dryRun) {
           printInfo(`${found.length} file(s) would be removed. Run without --dry-run to remove them.`);
           return;
