@@ -2,7 +2,7 @@
  * Provider registry, provider plugin registry, and tool-function registry for agent nodes.
  */
 
-import type { PluginProviderConfig } from "@flowgraph/spec";
+import type { PluginProviderConfig, ToolCategory } from "@flowgraph/spec";
 import type { ProviderAdapter, ProviderPlugin, ProviderPluginContext } from "./types.js";
 import type { NodeRunContext } from "../context.js";
 import { currentEnvironment } from "../environment.js";
@@ -200,6 +200,19 @@ export interface ToolFunctionDef {
    * the tool is refused, because nothing says it stays inside.
    */
   sandbox?: "checked" | "none";
+  /**
+   * What the tool's calls do, for approval policies (node `approvals`):
+   * shell, write, read, network, computer, mcp, delegate or other. Unset
+   * counts as `other`.
+   */
+  category?: ToolCategory;
+  /**
+   * `exempt`: approval policies never ask about or refuse this tool, even a
+   * blanket `approvals: ask`. Only for tools that are the human channel or
+   * pure bookkeeping (`ask_human`). `agent:beforeToolCall` hooks and the
+   * sandbox profile still apply.
+   */
+  approval?: "exempt";
 }
 
 const toolFunctions = new Map<string, ToolFunctionDef>();

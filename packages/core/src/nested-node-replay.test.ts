@@ -349,6 +349,8 @@ describe("a replayed tool result is only reused for the same call", () => {
     expect(res.status).toBe("interrupted");
     expect(ran).toEqual(["A"]);
     // The model now asks for Z first; A's saved result must not answer it.
+    // The tool gate sees it first: the approval answer waiting at this point
+    // was given for A, so it is not applied to Z either.
     const err = await (await compile()).resume({ threadId, resume: true, onInterrupt: "fail" }).then(
       (r) => r,
       (e: unknown) => e,
@@ -356,7 +358,7 @@ describe("a replayed tool result is only reused for the same call", () => {
     const failure = err instanceof Error ? err : (err as { status: string; error?: unknown }).error;
     if (!(err instanceof Error)) expect((err as { status: string }).status).toBe("error");
     const text = failure instanceof Error ? `${(failure as { code?: string }).code ?? ""} ${failure.message}` : String(failure);
-    expect(text).toMatch(/REPLAY_MISMATCH|Refusing to reuse/);
+    expect(text).toMatch(/APPROVAL_CALL_MISMATCH/);
     expect(ran).toEqual(["A"]);
   });
 });

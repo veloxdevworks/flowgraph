@@ -1,7 +1,8 @@
 /**
  * Approval settings a provider cannot enforce (APPROVAL_UNSUPPORTED).
  *
- * `with.permission: ask` and `agent:beforeToolCall` hooks run in
+ * Approval policies (node `approvals`, the graph's and host's, and the
+ * legacy `with.permission: ask`) and `agent:beforeToolCall` hooks run in
  * `checkToolCall`. Every tool that goes through `invokeTool` passes it; a
  * provider's own tools (Claude Read/Edit/Bash pre-approved through
  * `allowedTools`, or all of them under a `permissionMode` that skips
@@ -12,6 +13,8 @@
 
 import type { HookWhere } from "../hooks/types.js";
 import type { ProviderCapabilities } from "./types.js";
+import { nativeToolCategory } from "../sandbox/profile.js";
+import { restrictedCategories, type ResolvedApprovals } from "./approval-policy.js";
 
 /** Tools that would run without passing `checkToolCall`: every tool, or these names. */
 export type UngatedTools = "all" | readonly string[];
@@ -46,6 +49,33 @@ export function gatedToolNames(
 
 export function hasUngated(tools: UngatedTools): boolean {
   return tools === "all" || tools.length > 0;
+}
+
+/**
+ * The ungated native tools (see ungatedTools) that an approval policy would
+ * need to stop: "all" when the provider's own tools always run and the
+ * policy asks or refuses any category (those tools cover shell, files,
+ * search and the web, and may load MCP servers of their own); otherwise the
+ * listed builtins whose category the policy asks or refuses (or is unknown)
+ * and that the adapter does not stop itself (`approvals.categories`).
+ * Neutral builtins never need an approval. A `deny` on a native builtin's
+ * category is refused too, not enforced by dropping the builtin.
+ */
+export function approvalBlockedTools(
+  caps: Pick<ProviderCapabilities, "approvals">,
+  ungated: UngatedTools,
+  policy: ResolvedApprovals,
+): UngatedTools {
+  const restricted = restrictedCategories(policy);
+  if (restricted.length === 0) return [];
+  if (ungated === "all") return "all";
+  const stopped = new Set(caps.approvals?.categories ?? []);
+  return ungated.filter((tool) => {
+    const category = nativeToolCategory(tool);
+    if (category === "neutral") return false;
+    if (category === undefined) return true;
+    return restricted.includes(category) && !stopped.has(category);
+  });
 }
 
 /**
@@ -90,10 +120,16 @@ export function approvalUnsupportedMessage(o: {
   tools: UngatedTools;
   /** The provider's Claude `permissionMode` that made its tools ungated, when lint knows it. */
   permissionMode?: string | undefined;
+  /**
+   * The categories the node's approval policy asks or refuses (`shell: ask`),
+   * when `ask` comes from `approvals` rather than the legacy `with.permission: ask`.
+   */
+  approvals?: string | undefined;
 }): string {
+  const policy = o.approvals ? `approvals ${o.approvals}` : "with.permission: ask";
   const setting = o.ask && o.hook
-    ? "with.permission: ask and an agent:beforeToolCall hook"
-    : o.ask ? "with.permission: ask" : "an agent:beforeToolCall hook";
+    ? `${policy} and an agent:beforeToolCall hook`
+    : o.ask ? policy : "an agent:beforeToolCall hook";
   if (o.cli) {
     return `Agent node "${o.nodeId}" asks for tool approval (${setting}), but provider "${o.provider}" (local CLI) runs every tool inside the CLI, ` +
       "where flowgraph's approval gate never sees it, so the calls would run unapproved. " +
@@ -111,8 +147,10 @@ export function approvalUnsupportedMessage(o: {
       "Use a provider that routes every tool through flowgraph (such as langchain), or remove the approval setting for this node " +
       "(an agent:beforeToolCall hook scoped with where.tool to one of the node's flowgraph tools is enforced).";
   }
-  return `Agent node "${o.nodeId}" asks for tool approval (${setting}), but provider "${o.provider}" runs its native tools ${o.tools.join(", ")} ` +
+  const tools = o.approvals ? o.tools.map((t) => `${t} (${nativeToolCategory(t) ?? "unknown category"})`) : o.tools;
+  return `Agent node "${o.nodeId}" asks for tool approval (${setting}), but provider "${o.provider}" runs its native tools ${tools.join(", ")} ` +
     "without passing them through flowgraph's approval gate, so those calls would run unapproved. " +
-    "Give the node flowgraph function tools instead (for files, @flowgraph/tools-fs through localTools.fs), " +
+    (o.approvals ? "Remove those builtins from the node, give it " : "Give the node ") +
+    "flowgraph function tools instead (for files, @flowgraph/tools-fs through localTools.fs), " +
     "or use a provider that routes every tool through flowgraph (such as langchain).";
 }

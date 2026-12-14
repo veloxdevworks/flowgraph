@@ -91,6 +91,7 @@ import {
 import { createPluginProvider, providerConfigDiagnostics, type ProviderAdapter, type ProviderPlugin } from "./providers/index.js";
 import { hostSupportDiagnostics } from "./runtime/host-support.js";
 import { GRAPH_PROVIDERS, type GraphProviders } from "./providers/registry.js";
+import { mcpServerCategories, mergeApprovalPolicies } from "./providers/approval-policy.js";
 import { dryRunFrom, type DryRun, type DryRunOptions } from "./providers/dry-run.js";
 import { dryRunMcpHub } from "./mcp/dry-run-hub.js";
 import { isSameProvider } from "./providers/identity.js";
@@ -1857,7 +1858,7 @@ async function assembleCompiledLangGraph(
   // A policy that refuses MCP also withholds the host's hub, so nothing in the run can reach it.
   // A dry run never reaches MCP either: its hub lists the tool names the graph gives and calls nothing.
   const mcpHub = opts.nodePolicy?.blockMcp ? undefined : dryRun ? dryRunMcpHub(spec) : opts.mcp;
-  const toolWiring: ToolWiring = { mcp: mcpHub };
+  const toolWiring: ToolWiring = { mcp: mcpHub, mcpCategories: mcpServerCategories(spec.mcpServers) };
   const compiledNodes = new Map<string, ReturnType<NodeFactory["build"]>>();
   const sharedHistory = sharedHistoryChannels(spec.nodes as unknown as Array<Record<string, unknown>>);
 
@@ -1874,6 +1875,10 @@ async function assembleCompiledLangGraph(
       graphDir,
       defaults: { ...(spec.config?.defaults ?? {}), ...(opts.runConfig?.defaults ?? {}) },
       vars: { ...(spec.config?.vars ?? {}), ...(opts.runConfig?.vars ?? {}) },
+      // Host and graph default combined, strictest per category; nodes add their own.
+      ...(opts.runConfig?.approvals !== undefined || spec.config?.defaults?.approvals !== undefined
+        ? { approvals: mergeApprovalPolicies(opts.runConfig?.approvals, spec.config?.defaults?.approvals) }
+        : {}),
       skills: skillAliases,
       agents: agentAliases,
       subgraphs: subgraphAliases,

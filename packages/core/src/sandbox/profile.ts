@@ -13,7 +13,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import type { SandboxProfile } from "@flowgraph/spec";
+import type { SandboxProfile, ToolCategory } from "@flowgraph/spec";
 import { parseShellLine, ShellLineRefused } from "./shell-words.js";
 
 /** Key of the node's profile stack on its run context (and on a subgraph's base context). */
@@ -516,6 +516,43 @@ const UNCHECKABLE_TOOLS = new Set([
 
 /** The in-process MCP server the Claude adapter serves flowgraph tools from; those check themselves. */
 const FLOWGRAPH_MCP_PREFIX = "mcp__flowgraph-tools__";
+
+/** Approval categories of the provider-native tools the checks above know. */
+const NATIVE_TOOL_CATEGORIES: Readonly<Record<string, ToolCategory>> = {
+  Read: "read",
+  NotebookRead: "read",
+  Glob: "read",
+  Grep: "read",
+  LS: "read",
+  Write: "write",
+  Edit: "write",
+  MultiEdit: "write",
+  NotebookEdit: "write",
+  Bash: "shell",
+  Shell: "shell",
+  WebFetch: "network",
+  WebSearch: "network",
+  Task: "delegate",
+  Agent: "delegate",
+  Skill: "delegate",
+  SlashCommand: "delegate",
+  ListMcpResources: "mcp",
+  ListMcpResourcesTool: "mcp",
+  ReadMcpResource: "mcp",
+  ReadMcpResourceTool: "mcp",
+};
+
+/**
+ * The approval category of a provider-native tool (Claude/Cursor style
+ * names), `neutral` for bookkeeping tools that never need an approval, or
+ * undefined for a tool flowgraph does not know. A shell call is `shell`
+ * whatever its command line does.
+ */
+export function nativeToolCategory(tool: string): ToolCategory | "neutral" | undefined {
+  if (NEUTRAL_TOOLS.has(tool)) return "neutral";
+  if (tool.startsWith("mcp__")) return "mcp";
+  return Object.prototype.hasOwnProperty.call(NATIVE_TOOL_CATEGORIES, tool) ? NATIVE_TOOL_CATEGORIES[tool] : undefined;
+}
 
 export interface SandboxToolCheck {
   /** The agent's working directory, for relative paths and Bash. */

@@ -153,7 +153,10 @@ export function resolveMcpConnectors<T extends { mcpServers?: unknown }>(spec: T
   if (Object.keys(graphServers).length === 0 && Object.keys(connectors).length === 0) return spec;
   const resolved: Record<string, unknown> = {};
   for (const [name, def] of Object.entries(graphServers)) {
-    resolved[name] = isMcpConnectorRef(def) && connectors[def.connector] ? connectors[def.connector] : def;
+    // The graph's approval category for the server stays with the connector it names.
+    resolved[name] = isMcpConnectorRef(def) && connectors[def.connector]
+      ? { ...connectors[def.connector], ...(def.category ? { category: def.category } : {}) }
+      : def;
   }
   return { ...spec, mcpServers: { ...connectors, ...resolved } };
 }

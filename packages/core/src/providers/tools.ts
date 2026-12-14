@@ -2,8 +2,10 @@
  * Normalize tool refs, splitting skill and MCP refs for async expansion at run time.
  */
 
-import { SandboxDeniedError, sandboxesOf } from "../sandbox/profile.js";
+import { nativeToolCategory, SandboxDeniedError, sandboxesOf } from "../sandbox/profile.js";
 import type { ToolSpec } from "./types.js";
+import type { ToolCategory } from "@flowgraph/spec";
+import type { ToolApprovalClass } from "./approval-policy.js";
 import type { NodeRunContext } from "../context.js";
 import { assertNodeTypeAllowed, assertToolAllowed, BUILTIN_TOOL_TARGETS, nodePolicyOf } from "../node-policy.js";
 import { getTool } from "./registry.js";
@@ -15,7 +17,7 @@ import {
   type SkillInputDecl,
 } from "@flowgraph/skills";
 import type { McpHub } from "../mcp/types.js";
-import { isMcpToolRef, type McpToolRef } from "../mcp/expand.js";
+import { isMcpToolRef, parseMcpToolName, type McpToolRef } from "../mcp/expand.js";
 
 export type SkillToolRef = { skill: string };
 
@@ -52,6 +54,8 @@ export interface ToolWiring {
   } | undefined;
   /** MCP hub injected by the compiler / CLI. */
   mcp?: McpHub | undefined;
+  /** `mcpServers.<name>.category`: the approval category of that server's tools. */
+  mcpCategories?: Readonly<Record<string, ToolCategory>> | undefined;
 }
 
 /** Build a JSON Schema object describing a skill's declared inputs. */
@@ -197,6 +201,41 @@ function assertToolSandboxAware(ctx: object, def: { name: string; sandbox?: "che
   throw new SandboxDeniedError(
     `tool "${def.name}" does not check a sandbox profile, so it cannot run under ${stack.at(-1)!.label} (a tool opts in with registerTool({ sandbox }))`,
   );
+}
+
+/**
+ * The approval class of one of a node's tools (see ToolApprovalClass). A
+ * registered function declares its category (unset: `other`) and may be
+ * exempt; a builtin mapped onto one takes that tool's category, else the
+ * builtin's; a builtin left to the provider is classed by name. MCP tools are
+ * `mcp` unless their `mcpServers` entry names a `category`. Nodes and skills
+ * called as tools are `other`. `exempt` lists the node's own bookkeeping tools.
+ */
+export function toolApprovalClass(
+  spec: ToolSpec,
+  opts: { mcpCategories?: Readonly<Record<string, ToolCategory>> | undefined; exempt?: ReadonlySet<string> | undefined } = {},
+): ToolApprovalClass {
+  if (opts.exempt?.has(spec.name)) return "neutral";
+  switch (spec.kind) {
+    case "function": {
+      const def = getTool(spec.ref ?? spec.name);
+      if (def?.approval === "exempt") return "neutral";
+      if (def?.category) return def.category;
+      if (spec.ref && spec.ref !== spec.name) {
+        const native = nativeToolCategory(spec.name);
+        if (native && native !== "neutral") return native;
+      }
+      return "other";
+    }
+    case "builtin":
+      return nativeToolCategory(spec.name);
+    case "mcp": {
+      const server = parseMcpToolName(spec.name)?.server;
+      return (server !== undefined ? opts.mcpCategories?.[server] : undefined) ?? "mcp";
+    }
+    default:
+      return "other";
+  }
 }
 
 /** Merge two NormalizedTools maps (appended specs; executors must not collide). */

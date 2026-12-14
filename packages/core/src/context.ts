@@ -3,7 +3,7 @@
  */
 
 import type { RunUsage, UsageLedger } from "./usage/ledger.js";
-import type { GraphSpec } from "@flowgraph/spec";
+import type { ApprovalPolicy, GraphSpec } from "@flowgraph/spec";
 import type { EventBus, EventType } from "./events.js";
 import type { HookBus } from "./hooks/bus.js";
 import type { McpHub } from "./mcp/types.js";
@@ -58,6 +58,14 @@ export interface RunConfig {
    * (default "auto"). Hosts running graphs they do not fully trust set "ask" or "deny".
    */
   permission?: "auto" | "ask" | "deny" | undefined;
+  /**
+   * Host approval policy for agent tool calls, by tool category. It combines
+   * with the graph's `config.defaults.approvals` and each node's `approvals`;
+   * the strictest mode wins per category, so a graph cannot loosen it. In a
+   * compiled graph's run config it holds that combination (host and graph
+   * default), which embedded subgraphs inherit.
+   */
+  approvals?: ApprovalPolicy | undefined;
   maxRetries?: number | undefined;
   cwd?: string | undefined;
   /** Skill alias map: alias → path/package */
