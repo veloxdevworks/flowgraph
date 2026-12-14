@@ -15,12 +15,26 @@ export interface PreflightResult {
 }
 
 /**
- * Check whether the current environment can execute a skill.
+ * Env `preflightSkill` reads when the caller does not pass one.
+ * Starts as the process environment. The engine installs `currentEnvironment`
+ * so a check inside a run sees that run's keys.
+ */
+let preflightEnvironment: () => NodeJS.ProcessEnv = () => process.env;
+
+/** Install the env used when `preflightSkill` is called without an env argument. */
+export function setPreflightEnvironment(read: () => NodeJS.ProcessEnv): void {
+  preflightEnvironment = read;
+}
+
+/**
+ * Check whether an environment can execute a skill.
  * Cheap checks only — no network, no model calls.
+ * With no `env`, reads the installed preflight environment (the run's keys once
+ * the engine has installed `currentEnvironment`), evaluated at call time.
  */
 export async function preflightSkill(
   skill: SkillDef,
-  env: NodeJS.ProcessEnv = process.env,
+  env: NodeJS.ProcessEnv = preflightEnvironment(),
 ): Promise<PreflightResult> {
   const diagnostics: Diagnostic[] = [];
   const vars: Record<string, boolean> = {};

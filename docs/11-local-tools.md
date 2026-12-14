@@ -71,9 +71,9 @@ See [examples/fs-agent](../examples/fs-agent/).
 
 ### Provider-native file tools
 
-When using `provider: claude`, you can use Claude Agent SDK builtin tools (`Read`, `Edit`, `Bash`, …). Today they are **not** gated per call by `permission: ask` or `agent:beforeToolCall` hooks: `tools.builtin` lists them in the SDK's `allowedTools`, and Claude Code approves those calls before its `canUseTool` callback (where flowgraph governance runs) is reached. Use `@flowgraph/tools-fs` function tools when you need per-call HITL on file operations. To limit which paths, commands and hosts the builtins reach, give the node a [sandbox profile](#3-sandbox-profiles-per-node); that is checked in a `PreToolUse` hook, which Claude Code runs first.
+When using `provider: claude`, you can use Claude Agent SDK builtin tools (`Read`, `Edit`, `Bash`, …). They are **not** gated per call by `permission: ask` or `agent:beforeToolCall` hooks: `tools.builtin` lists them in the SDK's `allowedTools`, and Claude Code approves those calls before its `canUseTool` callback (where flowgraph governance runs) is reached. A node that combines them is refused with `APPROVAL_UNSUPPORTED` (see [08 — Providers](./08-providers.md)). Use `@flowgraph/tools-fs` function tools when you need per-call HITL on file operations; a builtin whose `fs_*` counterpart is registered (`Read`, `Write`, `Edit`, `Glob`) runs as that tool and is gated. To limit which paths, commands and hosts the builtins reach, give the node a [sandbox profile](#3-sandbox-profiles-per-node); that is checked in a `PreToolUse` hook, which Claude Code runs first.
 
-For `provider: cursor`, use `@flowgraph/tools-fs` function tools (`fs_read`, `fs_write`, …) when you need per-call HITL on file operations; Cursor native builtins cannot be gated per-call.
+For `provider: cursor`, Cursor's own tools (shell, file edits, search) cannot be gated per call and run whatever the node lists, so `permission: ask` is refused (`APPROVAL_UNSUPPORTED`). An `agent:beforeToolCall` hook scoped with `where.tool` to a `@flowgraph/tools-fs` function tool (`fs_write`, …) is enforced, but it does not stop Cursor editing files with its own tools; for approved file operations use a provider that routes every tool through flowgraph.
 
 For `provider: langchain` (no native file tools), `@flowgraph/tools-fs` is the supported path.
 

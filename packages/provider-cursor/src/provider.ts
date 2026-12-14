@@ -12,7 +12,7 @@ import type {
   TokenUsage,
   ToolSpec,
 } from "@flowgraph/core";
-import { agentOutputProblem, DEFAULT_IMAGE_TOKENS, effectiveModel, loadImageAttachments } from "@flowgraph/core";
+import { agentOutputProblem, DEFAULT_IMAGE_TOKENS, effectiveModel, isGraphInterrupt, loadImageAttachments } from "@flowgraph/core";
 
 export type CursorRuntime = "local" | "cloud";
 
@@ -142,6 +142,7 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 function buildCustomTools(
   tools: ToolSpec[],
   ctx: ProviderRunContext,
+  onInterrupt: (err: unknown) => void,
 ): Record<string, {
   description?: string;
   inputSchema?: Record<string, unknown>;
@@ -159,12 +160,15 @@ function buildCustomTools(
       description: spec.description ?? `flowgraph tool: ${spec.name}`,
       inputSchema: spec.schema ?? { type: "object", additionalProperties: true },
       execute: async (args) => {
-        const gatedArgs = await ctx.checkToolCall(spec.name, args);
-        ctx.emit("tool.call", { tool: spec.name, args: gatedArgs });
-        let result = await ctx.invokeTool(spec.name, gatedArgs);
-        result = await ctx.reportToolResult(spec.name, gatedArgs, result);
-        ctx.emit("tool.result", { tool: spec.name, result });
-        return result;
+        // invokeTool runs the permission gate, the tool hooks and the tool
+        // events once. An approval interrupt thrown here would reach the SDK
+        // as a tool error, so it is handed to run, which stops the turn.
+        try {
+          return await ctx.invokeTool(spec.name, args);
+        } catch (err) {
+          if (isGraphInterrupt(err)) onInterrupt(err);
+          throw err;
+        }
       },
     };
   }
@@ -236,29 +240,18 @@ export function createCursorProvider(options: CursorProviderOptions = {}): Provi
       streaming: true,
       mcp: true,
       thinking: ["modelParams"],
+      // Cursor's own tools have no per-call callback; only custom tools reach invokeTool.
+      nativeToolGating: false,
+      // The adapter passes no allow-list, so the local agent keeps its shell,
+      // edits and search whatever the node lists.
+      nativeTools: "always",
       ...(options.models ? { models: options.models } : {}),
     },
 
     validate(config: unknown, node?: { id: string; model?: string | undefined; sandbox?: boolean | undefined }) {
       const diags: Array<{ severity: "error" | "warning"; message: string }> = [];
-      const cfg = config as {
-        tools?: Array<Record<string, unknown>>;
-        permission?: string;
-        hooks?: Array<{ on?: string }>;
-      } | undefined;
-      const tools = cfg?.tools ?? [];
-      const hasBuiltin = tools.some((t) => "builtin" in t);
-      const permissionAsk = cfg?.permission === "ask";
-      const hasBeforeToolHook = (cfg?.hooks ?? []).some((h) => h.on === "agent:beforeToolCall");
-
-      if (hasBuiltin && (permissionAsk || hasBeforeToolHook)) {
-        diags.push({
-          severity: "warning",
-          message:
-            "Cursor provider cannot gate native builtin tools per-call (no canUseTool callback). " +
-            "Use function tools (@flowgraph/tools-fs) or switch to provider: claude for per-call HITL on Read/Edit/Bash.",
-        });
-      }
+      // with.permission: ask, or an agent:beforeToolCall hook not scoped to a
+      // flowgraph tool, is refused by core lint (APPROVAL_UNSUPPORTED, see nativeTools).
 
       if (node?.sandbox) {
         diags.push({
@@ -321,7 +314,15 @@ export function createCursorProvider(options: CursorProviderOptions = {}): Provi
         },
       };
 
-      const customTools = buildCustomTools(req.tools, ctx);
+      // A graph interrupt (an approval request) raised in a custom tool would
+      // come back from the SDK as a tool error. Keep it, cancel the run, and
+      // rethrow it from runTurn so the node suspends instead.
+      let interrupt: { error: unknown } | undefined;
+      let cancelRun: (() => void) | undefined;
+      const customTools = buildCustomTools(req.tools, ctx, (err) => {
+        interrupt ??= { error: err };
+        cancelRun?.();
+      });
       const sendOptions: Record<string, unknown> = {};
 
       if (runtime === "cloud") {
@@ -333,7 +334,6 @@ export function createCursorProvider(options: CursorProviderOptions = {}): Provi
           settingSources: [],
           // Headless embedder: no TTY for Cursor's workspace-trust prompt.
           trust: true,
-          ...(req.permission === "ask" ? { autoReview: true } : {}),
         };
       }
 
@@ -359,9 +359,11 @@ export function createCursorProvider(options: CursorProviderOptions = {}): Provi
         ctx.signal?.throwIfAborted();
         const run = await agent.send(message, send);
         const cancel = () => { void run.cancel?.(); };
+        cancelRun = cancel;
         ctx.signal?.addEventListener("abort", cancel, { once: true });
         try {
           for await (const event of run.stream()) {
+            if (interrupt) break;
             if (!isRecord(event)) continue;
             const type = event["type"];
             if (type === "assistant") {
@@ -376,26 +378,36 @@ export function createCursorProvider(options: CursorProviderOptions = {}): Provi
                   if (isRecord(block) && block["type"] === "tool_call") {
                     const toolName = typeof block["name"] === "string" ? block["name"] : "tool";
                     steps.push({ type: "tool_call", tool: toolName, args: block["input"] });
-                    ctx.emit("tool.call", { tool: toolName, args: block["input"] });
+                    // Custom (flowgraph) tools report their own events from invokeTool.
+                    if (!(toolName in customTools)) ctx.emit("tool.call", { tool: toolName, args: block["input"] });
                   }
                 }
               }
             } else if (type === "tool_result") {
               const toolName = typeof event["name"] === "string" ? event["name"] : "tool";
               steps.push({ type: "tool_result", tool: toolName, result: event["result"] });
-              ctx.emit("tool.result", { tool: toolName, result: event["result"] });
+              if (!(toolName in customTools)) ctx.emit("tool.result", { tool: toolName, result: event["result"] });
             }
           }
-          const result = await run.wait();
-          ctx.signal?.throwIfAborted();
-          if (result.status === "error") {
-            stopReason = "error";
-            throw new Error(`Cursor agent run failed (${result.id ?? "unknown"})`);
+          if (!interrupt) {
+            const result = await run.wait();
+            ctx.signal?.throwIfAborted();
+            if (!interrupt) {
+              if (result.status === "error") {
+                stopReason = "error";
+                throw new Error(`Cursor agent run failed (${result.id ?? "unknown"})`);
+              }
+              return result.result ? result.result : text;
+            }
           }
-          return result.result ? result.result : text;
+        } catch (err) {
+          // After an interrupt the SDK reports the cancelled run; the interrupt wins.
+          if (!interrupt) throw err;
         } finally {
+          cancelRun = undefined;
           ctx.signal?.removeEventListener("abort", cancel);
         }
+        throw interrupt!.error;
       };
 
       const usage: TokenUsage = { inputTokens: 0, outputTokens: 0, totalTokens: 0 };

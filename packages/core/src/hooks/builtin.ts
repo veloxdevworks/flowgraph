@@ -7,6 +7,7 @@
 import { hookEventFires, hookVerbAllowed, hookVerbMessage, HOOK_EVENTS } from "@flowgraph/spec";
 import type { GraphSpec } from "@flowgraph/spec";
 import { createRedactor, DEFAULT_REDACT_PATTERNS } from "../secrets.js";
+import { compileRedactPatterns } from "../runtime/secret-redaction.js";
 import type { Hook, HookDirective, HookPhase, HookWhere } from "./types.js";
 
 export const KNOWN_PHASES: ReadonlySet<string> = new Set<string>(HOOK_EVENTS);
@@ -47,9 +48,7 @@ function directiveFor(
 
 export function hooksFromSpec(spec: GraphSpec): Hook[] {
   const entries = spec.runtime?.hooks ?? [];
-  const redactPatterns = (spec.runtime?.secrets?.redact?.patterns ?? []).map((p) => {
-    try { return new RegExp(p, "gi"); } catch { return null; }
-  }).filter((r): r is RegExp => r !== null);
+  const redactPatterns = compileRedactPatterns(spec.runtime?.secrets?.redact?.patterns);
   const redactor = createRedactor([], [...DEFAULT_REDACT_PATTERNS, ...redactPatterns]);
 
   const hooks: Hook[] = [];
@@ -79,9 +78,7 @@ export function defaultGuardrailHooks(spec: GraphSpec): Hook[] {
   const hooks: Hook[] = [];
   const redactCfg = spec.runtime?.secrets?.redact;
   if (redactCfg) {
-    const extra = (redactCfg.patterns ?? []).map((p) => {
-      try { return new RegExp(p, "gi"); } catch { return null; }
-    }).filter((r): r is RegExp => r !== null);
+    const extra = compileRedactPatterns(redactCfg.patterns);
     const redact = createRedactor([], [...DEFAULT_REDACT_PATTERNS, ...extra]);
     hooks.push({
       name: "guardrail:redact-state",

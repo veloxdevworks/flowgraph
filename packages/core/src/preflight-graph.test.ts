@@ -3,6 +3,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { compileGraph } from "./compiler.js";
+import { withEnvironment } from "./environment.js";
 import { preflightGraphSkills } from "./preflight-graph.js";
 import type { GraphSpec } from "@flowgraph/spec";
 import type { FlowgraphEvent } from "./events.js";
@@ -77,6 +78,15 @@ describe("preflightGraphSkills", () => {
     process.env["FLOWGRAPH_TEST_REQUIRED_SECRET"] = "present";
     const result = await preflightGraphSkills(graphSpec(), { cwd: fixtureDir });
     expect(result.ok).toBe(true);
+  });
+
+  it("reads a required var from the run environment when it is not in process.env", async () => {
+    delete process.env["FLOWGRAPH_TEST_REQUIRED_SECRET"];
+    const result = await withEnvironment({ FLOWGRAPH_TEST_REQUIRED_SECRET: "from-run" }, () =>
+      preflightGraphSkills(graphSpec(), { cwd: fixtureDir }),
+    );
+    expect(result.ok).toBe(true);
+    expect(process.env["FLOWGRAPH_TEST_REQUIRED_SECRET"]).toBeUndefined();
   });
 
   it("blocks run before any node.start when preflight fails", async () => {
