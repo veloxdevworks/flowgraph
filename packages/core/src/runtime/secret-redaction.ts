@@ -12,28 +12,40 @@ export const MIN_REDACTED_SECRET_LENGTH = 6;
 
 /** Why `pattern` cannot be used as a `runtime.secrets.redact.patterns` entry, or `undefined` when it can. */
 export function redactPatternProblem(pattern: string): string | undefined {
-  let re: RegExp;
   try {
-    re = new RegExp(pattern, "i");
+    new RegExp(pattern, "i");
   } catch (err) {
-    return `not a valid regular expression: ${(err as Error).message}`;
+    return `is not a valid regular expression: ${(err as Error).message}`;
   }
-  // A pattern that matches nothing at all would put the marker between every character, and make
-  // every text count as holding a secret.
-  if (re.test("")) return "matches the empty string, so it would redact every text";
+  // A pattern that can match zero characters (`x*`, `\\b`, `(?<=a)`) would put the marker between
+  // characters or words, and make every text count as holding a secret.
+  if (matchesZeroWidth(pattern)) return "can match the empty string, so it would redact every text";
   return undefined;
+}
+
+/** Texts a zero-width match shows up in: empty, word boundaries, letters, digits and punctuation. */
+const ZERO_WIDTH_PROBES = ["", "a", "aa", "a b", "Ab1_ -.:/=\n\tZ9", "token=abc123; secret: XYZ_9\nline2"];
+
+function matchesZeroWidth(pattern: string): boolean {
+  const re = new RegExp(pattern, "gi");
+  for (const probe of ZERO_WIDTH_PROBES) {
+    for (const match of probe.matchAll(re)) {
+      if (match[0].length === 0) return true;
+    }
+  }
+  return false;
 }
 
 /**
  * Compile `runtime.secrets.redact.patterns` (case-insensitive, global). An invalid pattern, or one
- * that matches the empty string, throws `REDACT_PATTERN_INVALID` naming it, rather than being skipped: a dropped pattern would leave the
+ * that can match the empty string, throws `REDACT_PATTERN_INVALID` naming it, rather than being skipped: a dropped pattern would leave the
  * values it was meant to hide unredacted.
  */
 export function compileRedactPatterns(patterns: readonly string[] | undefined): RegExp[] {
   return (patterns ?? []).map((pattern, index) => {
     const problem = redactPatternProblem(pattern);
     if (problem !== undefined) {
-      throw Object.assign(new Error(`runtime.secrets.redact.patterns[${index}] ${JSON.stringify(pattern)} is ${problem}`), {
+      throw Object.assign(new Error(`runtime.secrets.redact.patterns[${index}] ${JSON.stringify(pattern)} ${problem}`), {
         code: "REDACT_PATTERN_INVALID",
         retryable: false,
       });

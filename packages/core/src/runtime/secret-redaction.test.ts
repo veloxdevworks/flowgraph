@@ -80,14 +80,14 @@ describe("invalid redaction patterns fail closed", () => {
     expect(validateSpec(graph(["tok-[0-9]+"])).filter((d) => d.code === "REDACT_PATTERN_INVALID")).toEqual([]);
   });
 
-  it.each(["", "x*", "(a|)", "^"])("rejects %j, which matches the empty string", async (pattern) => {
+  it.each(["", "x*", "(a|)", "^", "\\b", "(?<=a)", "$", "(?=b)"])("rejects %j, which can match the empty string", async (pattern) => {
     expect(validateSpec(graph([pattern]))).toContainEqual(expect.objectContaining({
       severity: "error",
       code: "REDACT_PATTERN_INVALID",
       path: "runtime.secrets.redact.patterns[0]",
-      message: expect.stringContaining("matches the empty string"),
+      message: expect.stringContaining("can match the empty string"),
     }));
-    expect(() => compileRedactPatterns([pattern])).toThrow(/matches the empty string/);
+    expect(() => compileRedactPatterns([pattern])).toThrow(/can match the empty string/);
     await expect(compileGraph(graph([pattern]))).rejects.toMatchObject({ code: "REDACT_PATTERN_INVALID" });
   });
 
@@ -108,7 +108,7 @@ describe("invalid redaction patterns fail closed", () => {
   it("hooksFromSpec and defaultGuardrailHooks throw rather than skip", () => {
     expect(() => hooksFromSpec(graph(["(unclosed"]))).toThrow(expect.objectContaining({ code: "REDACT_PATTERN_INVALID" }));
     expect(() => defaultGuardrailHooks(graph(["(unclosed"]))).toThrow(expect.objectContaining({ code: "REDACT_PATTERN_INVALID" }));
-    expect(() => defaultGuardrailHooks(graph(["x*"]))).toThrow(/matches the empty string/);
+    expect(() => defaultGuardrailHooks(graph(["x*"]))).toThrow(/can match the empty string/);
     expect(() => hooksFromSpec(graph(["tok-[0-9]+"]))).not.toThrow();
     expect(() => defaultGuardrailHooks(graph(["tok-[0-9]+"]))).not.toThrow();
   });

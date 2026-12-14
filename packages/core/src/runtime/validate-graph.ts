@@ -1866,7 +1866,7 @@ export function redactPatternDiagnostics(spec: GraphSpec): Diagnostic[] {
       severity: "error",
       code: "REDACT_PATTERN_INVALID",
       path: `runtime.secrets.redact.patterns[${index}]`,
-      message: `Redaction pattern ${JSON.stringify(pattern)} is ${problem}`,
+      message: `Redaction pattern ${JSON.stringify(pattern)} ${problem}`,
     });
   }
   return out;
@@ -1892,7 +1892,7 @@ export interface GraphStructureOptions {
  * - nesting and expanded size stay within {@link MAX_GRAPH_NESTING} and
  *   {@link MAX_GRAPH_NODES} (otherwise only that is reported)
  * - hook events and verbs are known
- * - `runtime.secrets.redact.patterns` are valid regular expressions that never match the empty string
+ * - `runtime.secrets.redact.patterns` are valid regular expressions that never match the empty string (anywhere, including zero-width matches)
  * - node ids are unique; edges name known nodes; `END` is never a source and
  *   `START` never an edge, router or hitl route target; there is an edge from `START`
  * - every node type is registered and its `with` matches that type's schema
