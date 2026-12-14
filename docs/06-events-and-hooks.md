@@ -171,6 +171,22 @@ type HookResult =
 
 Hooks are **ordered** (priority) and **composable**; the first `veto`/`route`/`interrupt` wins, mutations chain. Built-in guardrails (redaction, secret-masking, cost ceilings, max-step limits) are themselves implemented as default hooks, so users can see and override them.
 
+`agent:beforeToolCall` runs after the node's [approval policy](./03-node-types.md#approvals): a call the policy refuses never reaches the hook, and a call the policy asks about is approved before the hook runs.
+
+### Approval interrupts
+
+A tool call that needs a human (an `approvals` category set to `ask`, `with.permission: ask`, or an `agent:beforeToolCall` hook that returns `interrupt`) suspends the node with an interrupt of `kind: "approval"`. Its `data`:
+
+| Field | |
+|---|---|
+| `tool`, `args` | the tool name and the arguments it would run with |
+| `callId` | the provider's id for the call when the adapter passes one, else `<node path>#<interrupt index>` |
+| `category` | the call's [tool category](./11-local-tools.md#tool-categories); absent for a provider tool flowgraph does not know |
+| `provider`, `nodeId` | the provider name and the agent node |
+| `preview` | when the arguments carry it: `command` (shell), `path` (read, write), `url` and `host` (network) |
+
+`reason` is `"Approve tool call"`, or the hook's reason. Resume with `true` or `{ approved: true }` to run the call. Anything else denies it, fail-closed: `false`, `{ approved: false, reason: "…" }` (the reason is added to the denial the model sees), an empty object, a string. The answer applies only to the call it was asked for: a resumed node whose agent asks for a different call at that point fails with `APPROVAL_CALL_MISMATCH` instead of running either ([03](./03-node-types.md#approvals)).
+
 ## 5. Observability: OpenTelemetry first-class ([ADR-0007](./adr/0007-observability-otel.md))
 
 `@flowgraph/observability-otel` maps the event tree to OTel signals with zero user instrumentation:

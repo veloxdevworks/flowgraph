@@ -40,7 +40,9 @@ with:
 
 All paths must be **relative** to `workspaceRoot`. Absolute paths and `..` traversal are rejected. Symlink escapes are blocked via `realpath` checks. This cannot be disabled.
 
-### Governance (two layers)
+### Governance
+
+**By category — node `approvals`:** `fs_read` and `fs_list` are `read` tools; `fs_write`, `fs_edit` and `fs_delete` are `write` tools, so `approvals: { write: ask }` asks before every change and lets reads run (see [Tool categories](#tool-categories)).
 
 **Layer 1 — node `permission` (coarse):**
 
@@ -76,6 +78,31 @@ When using `provider: claude`, you can use Claude Agent SDK builtin tools (`Read
 For `provider: cursor`, Cursor's own tools (shell, file edits, search) cannot be gated per call and run whatever the node lists, so `permission: ask` is refused (`APPROVAL_UNSUPPORTED`). An `agent:beforeToolCall` hook scoped with `where.tool` to a `@flowgraph/tools-fs` function tool (`fs_write`, …) is enforced, but it does not stop Cursor editing files with its own tools; for approved file operations use a provider that routes every tool through flowgraph.
 
 For `provider: langchain` (no native file tools), `@flowgraph/tools-fs` is the supported path.
+
+### Tool categories
+
+An approval policy (node `approvals`, `config.defaults.approvals`, the host's `runConfig.approvals`; see [03 §Approvals](./03-node-types.md#approvals)) asks about or refuses a tool call by its category. A call's category comes from the tool:
+
+| Tool | Category |
+|---|---|
+| `fs_read`, `fs_list` | `read` |
+| `fs_write`, `fs_edit`, `fs_delete` | `write` |
+| `start_service`, `restart_service`, `stop_service` (`@flowgraph/node-service`) | `shell` |
+| Any other registered function | its `registerTool({ category })`, else `other` |
+| A builtin mapped onto a registered tool (`Read` → `fs_read`, …) | that tool's category |
+| MCP tools (`tools: [{ mcp }]`) | `mcp`, or the `category` of the server's `mcpServers` entry (e.g. `computer` for a screen-control server) |
+| Nodes and skills called as tools, `remember`, `forget`, `search_memory`, `list_services`, `service_status` | `other` |
+| `ask_human`, `report_issue` | never asked about (the human channel, and bookkeeping) |
+| Provider-native tools | by name: `Bash`/`Shell` `shell`; `Read`, `Glob`, `Grep`, `LS`, `NotebookRead` `read`; `Write`, `Edit`, `MultiEdit`, `NotebookEdit` `write`; `WebFetch`, `WebSearch` `network`; `Task`, `Agent`, `Skill`, `SlashCommand` `delegate`; `mcp__*` `mcp`; `TodoWrite`, `ExitPlanMode`, `BashOutput`, `KillShell` never asked about |
+
+A shell call is `shell` whatever its command does; the gate does not read writes or hosts out of a command line. A provider tool flowgraph does not know is refused when the node's policy differs by category, and gets the policy's mode when every category has the same one.
+
+```ts
+registerTool({ name: "deploy", category: "shell", sandbox: "checked", handler });
+registerTool({ name: "ask_operator", category: "other", approval: "exempt", handler }); // only for a human channel or pure bookkeeping
+```
+
+**Approvals and sandbox profiles.** A [sandbox profile](#3-sandbox-profiles-per-node) is the boundary of what a node can reach at all; approvals sit inside it. The gate checks the profile first, so a call outside it is refused with `SANDBOX_DENIED` before anyone is asked, and an approval never lets such a call run. Use the profile to say what is possible and approvals to say which of those calls a human sees first.
 
 ## 2. Programmatic registration
 
