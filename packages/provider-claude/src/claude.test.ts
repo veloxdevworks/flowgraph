@@ -125,6 +125,20 @@ describe("@flowgraph/provider-claude", () => {
     }
   });
 
+  it("declares its own tools ungated under a permissionMode that skips canUseTool", async () => {
+    expect(createClaudeProvider().capabilities.nativeTools).toBeUndefined();
+    expect(createClaudeProvider({ permissionMode: "bypassPermissions" }).capabilities.nativeTools).toBe("always");
+    expect(createClaudeProvider({ permissionMode: "acceptEdits" }).capabilities.nativeTools).toBe("always");
+    for (const permissionMode of ["default", "dontAsk", "plan"] as const) {
+      expect(createClaudeProvider({ permissionMode }).capabilities.nativeTools).toBeUndefined();
+    }
+    // Compile refuses permission: ask even when the node lists only function tools.
+    registerTool({ name: "claude_mode_lookup", handler: () => ({}) });
+    const spec = baseSpec({ prompt: "Hi", tools: [{ function: "claude_mode_lookup" }], permission: "ask", output: { to: "answer" } });
+    await expect(compileGraph(spec, { providers: [createClaudeProvider({ permissionMode: "bypassPermissions" })] })).rejects.toThrow(/always runs its own tools/);
+    await expect(compileGraph(spec, { providers: [createClaudeProvider()] })).resolves.toBeDefined();
+  });
+
   it("canUseTool routes native tools through governance", async () => {
     let canUseTool: ((name: string, input: Record<string, unknown>) => Promise<unknown>) | undefined;
     const provider = createClaudeProvider({

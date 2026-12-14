@@ -45,6 +45,26 @@ export interface ProviderCapabilities {
    */
   sandboxProfiles?: boolean;
   /**
+   * Whether the adapter's provider-native tools (Claude's Read/Edit/Bash,
+   * Cursor's file edits, everything a local agent CLI runs) pass through
+   * `checkToolCall` before they run. `false`: they do not, so
+   * `with.permission: ask` and `agent:beforeToolCall` hooks never see them,
+   * and an agent node that asks for approval while it can reach them is
+   * refused (APPROVAL_UNSUPPORTED): always when `nativeTools` is "always"
+   * (unless only a hook scoped to one of its flowgraph tools asks), otherwise
+   * when the node lists builtins that stay native. Leave it unset when the
+   * adapter has no native tools (every tool goes through `invokeTool`).
+   */
+  nativeToolGating?: boolean;
+  /**
+   * Which of the provider's own tools a node can reach. "always": they run
+   * whatever the node lists (a local agent CLI, Cursor's local agent, Claude
+   * with `permissionMode` `bypassPermissions` or `acceptEdits`).
+   * "listed" or unset: only the builtins the node lists (as on Claude, where
+   * `dontAsk` denies anything not pre-approved).
+   */
+  nativeTools?: "listed" | "always";
+  /**
    * How the adapter reaches its model: a vendor SDK or HTTP API, or a local
    * agent CLI (Claude Code, Cursor Agent, Codex, Grok Build). Hosts show it in
    * settings and the run log; lint uses it to say why a setting is ignored.
@@ -150,7 +170,13 @@ export interface ProviderRunContext {
   /** Persist admission and usage for an actual paid call; never wrap a replay. */
   meterCall?<T>(invoke: () => Promise<T>, options: MeteredCallOptions<T>): Promise<T>;
   node: NodeRunContext;
-  /** Invoke a normalized tool by name; routes through the flowgraph runtime. */
+  /**
+   * Invoke a normalized tool by name; routes through the flowgraph runtime.
+   * It runs the permission gate (`checkToolCall`), `agent:afterToolCall`
+   * (`reportToolResult`) and the `tool.call` / `tool.result` events itself:
+   * an adapter must not call or emit them again around it. A graph interrupt
+   * it throws (an approval request) must reach the agent node, not the model.
+   */
   invokeTool(name: string, args: unknown): Promise<unknown>;
   /**
    * Permission + hook gate for provider-native tools (not routed through invokeTool).

@@ -163,7 +163,7 @@ type HookResult =
 | `node:before` | rewrite node `input`; `deny` skips the node; `interrupt` for approval. `route` was removed |
 | `node:after` | rewrite the node's output; YAML may `redact`. `route` was removed |
 | `node:error` | `continue` swallows, `fail` fails the node, `retry`, or `route:<node>` |
-| `agent:beforeToolCall` | `deny` blocks a tool call; `interrupt` asks for approval |
+| `agent:beforeToolCall` | `deny` blocks a tool call; `interrupt` asks for approval. Runs once per tool call that passes flowgraph's tool gate; provider-native tools (Claude builtins, Cursor's own tools, a local CLI's tools) never reach it, so a node where it would miss them is refused (`APPROVAL_UNSUPPORTED`, see [08](./08-providers.md); on Cursor, unless `where.tool` names one of the node's flowgraph tools) |
 | `agent:afterToolCall` | no YAML control verb |
 | `state:beforeUpdate` | `redact` a channel delta before it is committed |
 | `run:before`, `run:after`, `run:error` | no YAML control verb |

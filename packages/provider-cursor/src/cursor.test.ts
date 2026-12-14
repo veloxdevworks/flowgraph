@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { compileGraph, registerTool, type GraphSpec } from "@flowgraph/core";
+import { compileGraph, registerTool, type GraphSpec, type ProviderRunContext } from "@flowgraph/core";
 import { createCursorProvider, type CursorAgentFactory } from "./provider.js";
 
 function fakeAgentFactory(streamEvents: unknown[], waitResult = { status: "finished", result: "Done." }): CursorAgentFactory {
@@ -69,15 +69,49 @@ describe("@flowgraph/provider-cursor", () => {
     expect(events).toContain("agent.usage");
   });
 
-  it("validate warns when builtin tools combine with permission ask", () => {
-    const provider = createCursorProvider({ apiKey: "test-key", agentFactory: fakeAgentFactory([]) });
-    const diags = provider.validate?.({
-      tools: [{ builtin: ["Read"] }],
-      permission: "ask",
+  it("refuses permission ask (APPROVAL_UNSUPPORTED) whatever tools the node lists, instead of warning", async () => {
+    let created = false;
+    const provider = createCursorProvider({
+      apiKey: "test-key",
+      agentFactory: async (options) => {
+        created = true;
+        return fakeAgentFactory([])(options);
+      },
     });
-    expect(diags?.some((d) => d.severity === "warning" && d.message.includes("cannot gate native builtin"))).toBe(
-      true,
+    // The adapter no longer warns on its own; core lint refuses the node.
+    const diags = provider.validate?.({ tools: [{ builtin: ["Read"] }], permission: "ask" }) ?? [];
+    expect(diags.filter((d) => !d.message.startsWith("Missing "))).toEqual([]);
+    expect(provider.capabilities.nativeToolGating).toBe(false);
+    expect(provider.capabilities.nativeTools).toBe("always");
+
+    const spec = baseSpec({ prompt: "go", tools: [{ builtin: ["Read"] }], permission: "ask", output: { to: "answer" } });
+    await expect(compileGraph(spec, { providers: [provider] })).rejects.toThrow(/asks for tool approval \(with\.permission: ask\).*always runs its own tools/);
+    // Cursor's local agent keeps its shell and edits with only function tools listed.
+    registerTool({ name: "cursor_ask_lookup", handler: () => ({ ok: true }) });
+    const fnOnly = baseSpec({ prompt: "go", tools: [{ function: "cursor_ask_lookup" }], permission: "ask", output: { to: "answer" } });
+    await expect(compileGraph(fnOnly, { providers: [provider] })).rejects.toThrow(/always runs its own tools \(shell, file edits, search\)/);
+    expect(created).toBe(false);
+  });
+
+  it("does not map permission ask onto Cursor's model-based autoReview", async () => {
+    registerTool({ name: "cursor_review_lookup", handler: () => ({ ok: true }) });
+    let created: Record<string, unknown> | undefined;
+    const inner = fakeAgentFactory([]);
+    const provider = createCursorProvider({
+      apiKey: "test-key",
+      agentFactory: async (opts) => {
+        created = opts;
+        return inner(opts);
+      },
+    });
+    // Core refuses permission ask on Cursor, so drive the adapter directly.
+    const noop = async () => undefined;
+    await provider.run(
+      { prompt: "go", tools: [{ name: "cursor_review_lookup", kind: "function", ref: "cursor_review_lookup" }], permission: "ask" },
+      { node: { nodeId: "agent" }, invokeTool: noop, checkToolCall: async (_n: string, a: unknown) => a, reportToolResult: async (_n: string, _a: unknown, r: unknown) => r, emit: () => {} } as unknown as ProviderRunContext,
     );
+    expect(created).toBeDefined();
+    expect((created?.["local"] as Record<string, unknown>)["autoReview"]).toBeUndefined();
   });
 
   it("validate checks the configured key, not a hardcoded variable name", () => {

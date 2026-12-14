@@ -294,6 +294,9 @@ export function cliProviderCapabilities(
     ...(vendor === "claude" ? { builtinTools: [...CLAUDE_CLI_BUILTIN_TOOLS] } : {}),
     thinking: [...CLI_THINKING[vendor]],
     sandboxProfiles: false,
+    // The CLI runs its tools itself; `--permission-mode dontAsk` cannot ask a human.
+    nativeToolGating: false,
+    nativeTools: "always",
     bestEffort: opts.strict !== true,
     ...(opts.model ? { models: [opts.model] } : {}),
   };
