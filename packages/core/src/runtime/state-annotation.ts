@@ -9,7 +9,7 @@ import { compileChannelContract, ContractSchemaError, type ChannelContractCheck,
 import { registry, type NodeRegistry } from "../registry.js";
 import { ISSUES_CHANNEL_CAP, issueDedupeKey, type RunIssue } from "./run-issues.js";
 import { MAP_MEMO_CHANNEL, reduceMapMemo } from "./map-memo.js";
-import { ROUTING_CHANNEL } from "./routing-policy.js";
+import { reduceRouting, ROUTING_CHANNEL } from "./routing-policy.js";
 import { RUN_MEMORY_CHANNEL, reduceRunMemory } from "../memory/run-memory.js";
 
 export const ONCE_CHANNEL = "__once";
@@ -278,7 +278,7 @@ export function buildStateAnnotation(
     default: () => [],
   });
   fields[ROUTING_CHANNEL] = Annotation<Record<string, unknown>>({
-    reducer: (cur = {}, inc) => ({ ...cur, ...inc }),
+    reducer: reduceRouting,
     default: () => ({}),
   });
   fields[MAP_MEMO_CHANNEL] = Annotation({ reducer: reduceMapMemo, default: () => ({}) });

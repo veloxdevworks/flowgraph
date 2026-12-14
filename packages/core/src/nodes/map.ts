@@ -16,6 +16,7 @@ import { assertNodeSpecAllowed, assertNodeTypeAllowed, isReservedChannel, nodePo
 import type { MapMemo } from "../runtime/map-memo.js";
 import { lastErrorOf, type RunIssue } from "../runtime/run-issues.js";
 import { ISSUES_CHANNEL } from "../runtime/state-annotation.js";
+import { ROUTING_CHANNEL } from "../runtime/routing-policy.js";
 import { applyOutput } from "./output.js";
 
 const configSchema = MapWithSchema;
@@ -189,7 +190,7 @@ export async function runMapItem(
   memo?: MapMemo,
 ): Promise<unknown> {
   const parentInput = (ctx as NodeRunContext & { _input?: Record<string, unknown> })._input ?? {};
-  const baseScope = { state, input: parentInput, config: ctx.config, run: ctx.meta, lastError: lastErrorOf(state[ISSUES_CHANNEL] as RunIssue[] | undefined) };
+  const baseScope = { state, input: parentInput, config: ctx.config, run: ctx.meta, lastError: lastErrorOf(state[ISSUES_CHANNEL] as RunIssue[] | undefined, state[ROUTING_CHANNEL]) };
   const as = config.as;
   // The item is bound directly as `{{ <as> }}`; `{{ index }}` is its position in `over`.
   // A dependsOn item also sees its dependencies' results as `{{ deps }}`; an item named `deps` wins.
