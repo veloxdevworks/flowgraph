@@ -58,7 +58,8 @@ export interface ProviderCapabilities {
   nativeToolGating?: boolean;
   /**
    * Which of the provider's own tools a node can reach. "always": they run
-   * whatever the node lists (a local agent CLI, Cursor's local agent).
+   * whatever the node lists (a local agent CLI, Cursor's local agent, Claude
+   * with `permissionMode` `bypassPermissions` or `acceptEdits`).
    * "listed" or unset: only the builtins the node lists (as on Claude, where
    * `dontAsk` denies anything not pre-approved).
    */

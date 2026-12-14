@@ -90,6 +90,33 @@ describe("APPROVAL_UNSUPPORTED (lint)", () => {
     expect(approval(graph(fn, cursor))).toEqual([]);
   });
 
+  it("refuses approval on Claude whatever tools the node lists when permissionMode skips canUseTool", () => {
+    const fn = { tools: [{ function: "lookup" }] };
+    const mode = (permissionMode: string) => ({ providers: { p: { kind: "claude", permissionMode } } });
+    for (const m of ["bypassPermissions", "acceptEdits"]) {
+      const asked = approval(graph({ ...fn, permission: "ask" }, mode(m)));
+      expect(asked).toHaveLength(1);
+      expect(asked[0]).toMatchObject({ severity: "error", path: "nodes.agent.with.permission" });
+      expect(asked[0]!.message).toContain(`provider "p" sets permissionMode: ${m}`);
+      expect(asked[0]!.message).toContain("lets Claude run its own tools without asking");
+      expect(asked[0]!.message).toContain("Remove permissionMode from the provider");
+      const unscoped = approval(graph(fn, { ...mode(m), ...beforeToolCall() }));
+      expect(unscoped).toHaveLength(1);
+      expect(unscoped[0]!.message).toContain("an agent:beforeToolCall hook");
+      expect(unscoped[0]!.message).toContain(`permissionMode: ${m}`);
+      // A hook scoped to the node's flowgraph tool still runs in invokeTool.
+      expect(approval(graph(fn, { ...mode(m), ...beforeToolCall({ tool: "lookup" }) }))).toEqual([]);
+      // Nothing asks for approval.
+      expect(approval(graph(fn, mode(m)))).toEqual([]);
+      expect(approval(graph({ tools: [{ builtin: ["Bash"] }] }, mode(m)))).toEqual([]);
+    }
+    // default is what ask picks, dontAsk denies anything not pre-approved, plan runs no tools.
+    for (const m of ["default", "dontAsk", "plan"]) {
+      expect(approval(graph({ ...fn, permission: "ask" }, mode(m)))).toEqual([]);
+      expect(approval(graph(fn, { ...mode(m), ...beforeToolCall() }))).toEqual([]);
+    }
+  });
+
   it("refuses permission ask on a local CLI, best-effort or strict, whatever its tools", () => {
     for (const strict of [false, true]) {
       const cli = { providers: { p: { kind: "cli", vendor: "claude", ...(strict ? { strict } : {}) } } };

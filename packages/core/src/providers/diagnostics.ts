@@ -1,7 +1,7 @@
 import type { Diagnostic, GraphSpec, NodeSpec } from "@flowgraph/spec";
 import { unsupportedThinking, type AgentThinking, type ProviderAdapter, type ProviderPlugin } from "./types.js";
 import { getProvider, getProviderPlugin, getTool, validatePluginProviderOptions } from "./registry.js";
-import { approvalUnsupportedMessage, gatedToolNames, hasUngated, hookReachesUngated, ungatedTools } from "./approval.js";
+import { approvalUnsupportedMessage, CLAUDE_UNGATED_PERMISSION_MODES, gatedToolNames, hasUngated, hookReachesUngated, ungatedTools } from "./approval.js";
 import { BUILTIN_TOOL_TARGETS } from "../node-policy.js";
 import type { HookPhase, HookWhere } from "../hooks/types.js";
 import { langchainConfigDiagnostics } from "./langchain/provider.js";
@@ -46,7 +46,9 @@ export function offlineProviderValidations(spec: GraphSpec): ProviderValidation[
     // The SDK adapters live in their own packages; offline, only the
     // with.thinking fields they map are known (see their capabilities).
     if (cfg?.kind === "claude") {
-      out.set(name, { name, capabilities: { path: "sdk", toolCalling: true, mcp: true, imageInput: true, thinking: ["mode", "budgetTokens", "effort"], sandboxProfiles: true, nativeToolGating: false } });
+      // As the adapter: a permissionMode that skips canUseTool runs Claude's own tools ungated.
+      const ungated = claudeUngatedMode(cfg.permissionMode) !== undefined;
+      out.set(name, { name, capabilities: { path: "sdk", toolCalling: true, mcp: true, imageInput: true, thinking: ["mode", "budgetTokens", "effort"], sandboxProfiles: true, nativeToolGating: false, ...(ungated ? { nativeTools: "always" as const } : {}) } });
     }
     if (cfg?.kind === "cursor") {
       out.set(name, { name, capabilities: { path: "sdk", toolCalling: true, mcp: true, imageInput: true, thinking: ["modelParams"], nativeToolGating: false, nativeTools: "always" } });
@@ -363,12 +365,19 @@ function approvalDiagnostics(
   const gated = gatedToolNames(adapter.capabilities, lintGatedToolNames(spec, refs, scopes));
   const hook = permission !== "deny" && scopes.some((where) => hookReachesUngated(where, { nodeId: node.id, nodeType: String(node.type) }, tools, gated));
   if (!ask && !hook) return [];
+  const cfg = spec.providers?.[name];
+  const permissionMode = tools === "all" && cfg?.kind === "claude" ? claudeUngatedMode(cfg.permissionMode) : undefined;
   return [{
     severity: "error",
     code: "APPROVAL_UNSUPPORTED",
-    message: approvalUnsupportedMessage({ nodeId: node.id, provider: name, cli: adapter.capabilities.path === "cli", ask, hook, tools }),
+    message: approvalUnsupportedMessage({ nodeId: node.id, provider: name, cli: adapter.capabilities.path === "cli", ask, hook, tools, permissionMode }),
     path: ask ? `nodes.${node.id}.with.permission` : `nodes.${node.id}.with.tools`,
   }];
+}
+
+/** A Claude provider's `permissionMode` when it lets Claude run its own tools without `canUseTool`. */
+function claudeUngatedMode(mode: unknown): string | undefined {
+  return typeof mode === "string" && CLAUDE_UNGATED_PERMISSION_MODES.includes(mode) ? mode : undefined;
 }
 
 function capitalize(text: string): string {

@@ -413,6 +413,13 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
       sandboxProfiles: true,
       // Builtins are pre-approved through allowedTools, so canUseTool never sees them.
       nativeToolGating: false,
+      // bypassPermissions and acceptEdits run Claude's own tools (all, or file
+      // edits) without canUseTool, whatever the node lists, so approval that
+      // would reach them is refused (core's CLAUDE_UNGATED_PERMISSION_MODES).
+      // default, dontAsk and plan keep them listed-only: see permissionMode below.
+      ...(options.permissionMode === "bypassPermissions" || options.permissionMode === "acceptEdits"
+        ? { nativeTools: "always" as const }
+        : {}),
       ...(options.models ? { models: options.models } : {}),
     },
 
@@ -477,7 +484,11 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
       // tools are gated in invokeTool, but with.permission: ask and
       // agent:beforeToolCall hooks never see the builtins, so the agent node
       // refuses that combination (APPROVAL_UNSUPPORTED). Explicit
-      // providers.*.permissionMode wins.
+      // providers.*.permissionMode wins: `default` is what ask picks;
+      // `dontAsk` denies every tool not pre-approved, so with ask unlisted
+      // native tools never run; `plan` runs no tools. `bypassPermissions` and
+      // `acceptEdits` skip canUseTool, so they declare nativeTools "always"
+      // above and approval that would reach Claude's own tools is refused.
       const permissionMode =
         options.permissionMode ??
         (req.permission === "ask" ? "default" : "dontAsk");

@@ -4,8 +4,9 @@
  * `with.permission: ask` and `agent:beforeToolCall` hooks run in
  * `checkToolCall`. Every tool that goes through `invokeTool` passes it; a
  * provider's own tools (Claude Read/Edit/Bash pre-approved through
- * `allowedTools`, Cursor's shell and file edits, which run whatever the node
- * lists, everything a local agent CLI does) do not. A node that asks for approval while it can reach such tools would run
+ * `allowedTools`, or all of them under a `permissionMode` that skips
+ * `canUseTool`; Cursor's shell and file edits, which run whatever the node
+ * lists; everything a local agent CLI does) do not. A node that asks for approval while it can reach such tools would run
  * them unapproved, so lint and the agent node refuse it. Shared by both.
  */
 
@@ -69,6 +70,16 @@ export function hookReachesUngated(
   return true;
 }
 
+/**
+ * Claude SDK permission modes under which Claude runs its own tools without
+ * calling `canUseTool`: `bypassPermissions` (every tool) and `acceptEdits`
+ * (file edits). An adapter configured with one declares `nativeTools:
+ * "always"` (provider-claude keeps the same list). The others are fine:
+ * `default` is what `permission: ask` picks; `dontAsk` denies whatever is not
+ * pre-approved (listed builtins are refused on their own); `plan` runs no tools.
+ */
+export const CLAUDE_UNGATED_PERMISSION_MODES: readonly string[] = ["bypassPermissions", "acceptEdits"];
+
 /** The APPROVAL_UNSUPPORTED message: node, setting, provider, and what to do instead. */
 export function approvalUnsupportedMessage(o: {
   nodeId: string;
@@ -77,6 +88,8 @@ export function approvalUnsupportedMessage(o: {
   ask: boolean;
   hook: boolean;
   tools: UngatedTools;
+  /** The provider's Claude `permissionMode` that made its tools ungated, when lint knows it. */
+  permissionMode?: string | undefined;
 }): string {
   const setting = o.ask && o.hook
     ? "with.permission: ask and an agent:beforeToolCall hook"
@@ -85,6 +98,12 @@ export function approvalUnsupportedMessage(o: {
     return `Agent node "${o.nodeId}" asks for tool approval (${setting}), but provider "${o.provider}" (local CLI) runs every tool inside the CLI, ` +
       "where flowgraph's approval gate never sees it, so the calls would run unapproved. " +
       "Use a provider that routes every tool through flowgraph (such as langchain), or remove the approval setting for this node.";
+  }
+  if (o.tools === "all" && o.permissionMode) {
+    return `Agent node "${o.nodeId}" asks for tool approval (${setting}), but provider "${o.provider}" sets permissionMode: ${o.permissionMode}, ` +
+      "which lets Claude run its own tools without asking, so those calls would bypass flowgraph's approval gate. " +
+      "Remove permissionMode from the provider, or remove the approval setting for this node " +
+      "(an agent:beforeToolCall hook scoped with where.tool to one of the node's flowgraph tools is enforced).";
   }
   if (o.tools === "all") {
     return `Agent node "${o.nodeId}" asks for tool approval (${setting}), but provider "${o.provider}" always runs its own tools (shell, file edits, search) ` +
