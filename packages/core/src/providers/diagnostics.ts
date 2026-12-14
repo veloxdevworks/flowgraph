@@ -1,6 +1,9 @@
 import type { Diagnostic, GraphSpec, NodeSpec } from "@flowgraph/spec";
 import { unsupportedThinking, type AgentThinking, type ProviderAdapter, type ProviderPlugin } from "./types.js";
-import { getProvider, getProviderPlugin, validatePluginProviderOptions } from "./registry.js";
+import { getProvider, getProviderPlugin, getTool, validatePluginProviderOptions } from "./registry.js";
+import { approvalUnsupportedMessage, CLAUDE_UNGATED_PERMISSION_MODES, gatedToolNames, hasUngated, hookReachesUngated, ungatedTools } from "./approval.js";
+import { BUILTIN_TOOL_TARGETS } from "../node-policy.js";
+import type { HookPhase, HookWhere } from "../hooks/types.js";
 import { langchainConfigDiagnostics } from "./langchain/provider.js";
 import { providerSecretDiagnostics } from "../runtime/secret-declarations.js";
 import { effectiveModel } from "./model-choice.js";
@@ -11,7 +14,7 @@ export type ProviderValidation = Pick<ProviderAdapter, "name" | "validate"> & {
   capabilities: Partial<
     Pick<
       ProviderAdapter["capabilities"],
-      "models" | "thinking" | "sandboxProfiles" | "bestEffort" | "imageInput" | "toolCalling" | "mcp" | "builtinTools" | "path"
+      "models" | "thinking" | "sandboxProfiles" | "bestEffort" | "imageInput" | "toolCalling" | "mcp" | "builtinTools" | "path" | "nativeToolGating" | "nativeTools"
     >
   >;
 };
@@ -43,10 +46,12 @@ export function offlineProviderValidations(spec: GraphSpec): ProviderValidation[
     // The SDK adapters live in their own packages; offline, only the
     // with.thinking fields they map are known (see their capabilities).
     if (cfg?.kind === "claude") {
-      out.set(name, { name, capabilities: { path: "sdk", toolCalling: true, mcp: true, imageInput: true, thinking: ["mode", "budgetTokens", "effort"], sandboxProfiles: true } });
+      // As the adapter: a permissionMode that skips canUseTool runs Claude's own tools ungated.
+      const ungated = claudeUngatedMode(cfg.permissionMode) !== undefined;
+      out.set(name, { name, capabilities: { path: "sdk", toolCalling: true, mcp: true, imageInput: true, thinking: ["mode", "budgetTokens", "effort"], sandboxProfiles: true, nativeToolGating: false, ...(ungated ? { nativeTools: "always" as const } : {}) } });
     }
     if (cfg?.kind === "cursor") {
-      out.set(name, { name, capabilities: { path: "sdk", toolCalling: true, mcp: true, imageInput: true, thinking: ["modelParams"] } });
+      out.set(name, { name, capabilities: { path: "sdk", toolCalling: true, mcp: true, imageInput: true, thinking: ["modelParams"], nativeToolGating: false, nativeTools: "always" } });
     }
     if (cfg?.kind === "cli") {
       out.set(name, { name, capabilities: cliProviderCapabilities(cfg.vendor as CliVendor, { strict: cfg.strict }) });
@@ -79,7 +84,14 @@ export function offlineProviderValidations(spec: GraphSpec): ProviderValidation[
 export function providerConfigDiagnostics(
   spec: GraphSpec,
   providers: readonly ProviderValidation[] = [],
-  opts: { pluginRegistry?: ReadonlyMap<string, ProviderPlugin>; checkPluginOptions?: boolean } = {},
+  opts: {
+    pluginRegistry?: ReadonlyMap<string, ProviderPlugin>;
+    checkPluginOptions?: boolean;
+    /** The host's default `with.permission` (compile's `runConfig.permission`). */
+    permission?: "auto" | "ask" | "deny" | undefined;
+    /** Hooks the host registers besides the graph's `runtime.hooks` (compile's `hooks`). */
+    hooks?: ReadonlyArray<{ phase: HookPhase; where?: HookWhere | undefined }> | undefined;
+  } = {},
 ): Diagnostic[] {
   const byName = new Map(providers.map((p) => [p.name, p]));
   const out: Diagnostic[] = [];
@@ -157,6 +169,7 @@ export function providerConfigDiagnostics(
     }
 
     if (adapter) out.push(...capabilityDiagnostics(node, name ?? adapter.name, adapter));
+    if (adapter) out.push(...approvalDiagnostics(spec, node, name ?? adapter.name, adapter, opts));
 
     const models = adapter?.capabilities?.models;
     const model = typeof node.model === "string" ? node.model : undefined;
@@ -268,6 +281,103 @@ function capabilityDiagnostics(node: NodeSpec, name: string, adapter: ProviderVa
     }
   }
   return out;
+}
+
+/**
+ * A builtin that stays provider-native: it is not mapped onto a registered
+ * flowgraph tool (see BUILTIN_TOOL_TARGETS). Lint cannot see what a host
+ * registers later, so a builtin counts as mapped only when its target is
+ * registered in this process or the graph's `localTools.fs` enables it (the
+ * CLI registers those before a run); otherwise it is treated as native. The
+ * agent node checks the resolved tools again at run time.
+ */
+function staysNative(spec: GraphSpec, builtin: string): boolean {
+  const target = BUILTIN_TOOL_TARGETS[builtin];
+  if (!target) return true;
+  if (getTool(target)) return false;
+  const fs = (spec as { localTools?: { fs?: { operations?: unknown } } }).localTools?.fs;
+  if (!fs || typeof fs !== "object") return true;
+  const operations = Array.isArray(fs.operations) ? fs.operations : ["read", "list"];
+  return !operations.includes(target.replace(/^fs_/, ""));
+}
+
+/**
+ * The names of a node's tools that go through `invokeTool`, as far as lint
+ * knows them: function and node refs, skills by the last segment of their ref
+ * (the usual tool name; a front-matter `name` is not read), builtins mapped
+ * onto a flowgraph tool, and MCP tools (`server:tool`). An MCP ref without a
+ * `tools` list is discovered at run time, so a hook's `where.tool` on that
+ * server counts. The agent node checks the resolved tools again.
+ */
+function lintGatedToolNames(spec: GraphSpec, refs: readonly unknown[], scopes: ReadonlyArray<HookWhere | undefined>): string[] {
+  const names: string[] = [];
+  for (const ref of refs) {
+    if (!ref || typeof ref !== "object") continue;
+    const r = ref as { function?: unknown; node?: unknown; skill?: unknown; builtin?: unknown; mcp?: unknown; tools?: unknown };
+    if (typeof r.function === "string") names.push(r.function);
+    if (typeof r.node === "string") names.push(r.node);
+    if (typeof r.skill === "string") {
+      const seg = r.skill.split("/").filter(Boolean).pop() ?? r.skill;
+      names.push(seg.replace(/[^a-zA-Z0-9_-]/g, "_"));
+    }
+    if (Array.isArray(r.builtin)) for (const b of r.builtin) if (typeof b === "string" && !staysNative(spec, b)) names.push(b);
+    if (typeof r.mcp === "string") {
+      const server = r.mcp;
+      if (Array.isArray(r.tools)) {
+        for (const t of r.tools) if (typeof t === "string") names.push(`${server}:${t}`);
+      } else {
+        for (const where of scopes) if (where?.tool?.startsWith(`${server}:`)) names.push(where.tool);
+      }
+    }
+  }
+  return names;
+}
+
+/**
+ * APPROVAL_UNSUPPORTED: an agent node asks for per-call approval
+ * (`with.permission: ask`, or an `agent:beforeToolCall` hook that applies to
+ * it) while its provider runs tools the gate never sees. Always an error,
+ * also on a best-effort provider: an ignored approval is a false promise.
+ */
+function approvalDiagnostics(
+  spec: GraphSpec,
+  node: NodeSpec,
+  name: string,
+  adapter: ProviderValidation,
+  opts: { permission?: "auto" | "ask" | "deny" | undefined; hooks?: ReadonlyArray<{ phase: HookPhase; where?: HookWhere | undefined }> | undefined },
+): Diagnostic[] {
+  if (String(node.type) !== "agent") return [];
+  const w = (node.with ?? {}) as { permission?: unknown; tools?: unknown };
+  const refs: unknown[] = Array.isArray(w.tools) ? w.tools : [];
+  const builtins: string[] = [];
+  for (const t of refs) {
+    const list = t && typeof t === "object" ? (t as { builtin?: unknown }).builtin : undefined;
+    if (Array.isArray(list)) for (const b of list) if (typeof b === "string" && staysNative(spec, b)) builtins.push(b);
+  }
+  const tools = ungatedTools(adapter.capabilities, builtins);
+  if (!hasUngated(tools)) return [];
+  const permission = w.permission ?? opts.permission ?? "auto";
+  const ask = permission === "ask";
+  const scopes = [
+    ...(spec.runtime?.hooks ?? []).filter((h) => h.on === "agent:beforeToolCall").map((h) => h.where as HookWhere | undefined),
+    ...(opts.hooks ?? []).filter((h) => h.phase === "agent:beforeToolCall").map((h) => h.where),
+  ];
+  const gated = gatedToolNames(adapter.capabilities, lintGatedToolNames(spec, refs, scopes));
+  const hook = permission !== "deny" && scopes.some((where) => hookReachesUngated(where, { nodeId: node.id, nodeType: String(node.type) }, tools, gated));
+  if (!ask && !hook) return [];
+  const cfg = spec.providers?.[name];
+  const permissionMode = tools === "all" && cfg?.kind === "claude" ? claudeUngatedMode(cfg.permissionMode) : undefined;
+  return [{
+    severity: "error",
+    code: "APPROVAL_UNSUPPORTED",
+    message: approvalUnsupportedMessage({ nodeId: node.id, provider: name, cli: adapter.capabilities.path === "cli", ask, hook, tools, permissionMode }),
+    path: ask ? `nodes.${node.id}.with.permission` : `nodes.${node.id}.with.tools`,
+  }];
+}
+
+/** A Claude provider's `permissionMode` when it lets Claude run its own tools without `canUseTool`. */
+function claudeUngatedMode(mode: unknown): string | undefined {
+  return typeof mode === "string" && CLAUDE_UNGATED_PERMISSION_MODES.includes(mode) ? mode : undefined;
 }
 
 function capitalize(text: string): string {

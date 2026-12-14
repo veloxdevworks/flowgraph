@@ -1928,7 +1928,7 @@ async function assembleCompiledLangGraph(
 
   const providerDiags = [
     ...pluginWarnings,
-    ...providerConfigDiagnostics(spec, [...allCompileProviders.values()], { checkPluginOptions: false }),
+    ...providerConfigDiagnostics(spec, [...allCompileProviders.values()], { checkPluginOptions: false, permission: opts.runConfig?.permission, hooks: opts.hooks }),
   ];
   const providerErrors = providerDiags.filter((d) => d.severity === "error");
   if (providerErrors.length > 0) {
