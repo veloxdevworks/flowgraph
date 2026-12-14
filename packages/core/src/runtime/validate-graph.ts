@@ -1171,6 +1171,29 @@ export function sandboxDiagnostics(spec: GraphSpec, reg: NodeRegistry = registry
   return out;
 }
 
+/**
+ * `approvals` on a node: only agent nodes make tool calls the approval gate
+ * sees, so on any other node type it would promise approvals that never happen.
+ */
+export function approvalPlacementDiagnostics(spec: GraphSpec): Diagnostic[] {
+  const out: Diagnostic[] = [];
+  const visit = (node: NodeSpec, path: string) => {
+    if ((node as { approvals?: unknown }).approvals === undefined || String(node.type) === "agent") return;
+    out.push({
+      severity: "error",
+      code: "APPROVALS_UNSUPPORTED",
+      path: `${path}.approvals`,
+      message: `Node "${node.id}" (type ${node.type}) sets approvals, which apply only to agent nodes' tool calls; move it to the agent nodes, or to config.defaults.approvals for the whole graph`,
+    });
+  };
+  spec.nodes.forEach((node, i) => {
+    visit(node, `nodes.${node.id ?? i}`);
+    const inner = (node.with as { node?: unknown } | undefined)?.node;
+    if (node.type === "map" && isRecord(inner)) visit({ id: `${node.id}[]`, ...inner } as unknown as NodeSpec, `nodes.${node.id}.with.node`);
+  });
+  return out;
+}
+
 // ---------------------------------------------------------------------------
 // Placement (`runsOn`) — ADR-0020
 // ---------------------------------------------------------------------------
@@ -1725,6 +1748,7 @@ export function graphBodyLintDiagnostics(spec: GraphSpec, reg: NodeRegistry = re
     ...subgraphRefDiagnostics(spec),
     ...mapItemBindingDiagnostics(spec),
     ...sandboxDiagnostics(spec, reg),
+    ...approvalPlacementDiagnostics(spec),
     ...untypedRequiredSchemaDiagnostics(spec),
   ];
 }
@@ -2348,6 +2372,7 @@ export function graphLintDiagnostics(spec: GraphSpec, reg: NodeRegistry = regist
     ...placementDiagnostics(spec),
     ...placementAdjacentHopDiagnostics(spec),
     ...sandboxDiagnostics(spec, reg),
+    ...approvalPlacementDiagnostics(spec),
     ...memoryLintDiagnostics(spec),
     ...contextLintDiagnostics(spec),
     ...untypedRequiredSchemaDiagnostics(spec),
