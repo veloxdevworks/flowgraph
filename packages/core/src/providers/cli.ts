@@ -16,6 +16,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import type { McpServerLaunch } from "../mcp/types.js";
 import { currentEnvironment } from "../environment.js";
+import { cliProviderEnv } from "../runtime/child-env.js";
 import {
   defineProvider,
   type AgentRequest,
@@ -70,7 +71,10 @@ export interface CliProviderOptions {
    * honor (the behavior before best-effort). Default false: run them without.
    */
   strict?: boolean;
-  /** Extra environment for the CLI process (for example a token such as XAI_API_KEY). */
+  /**
+   * Extra environment for the CLI process (for example a token such as XAI_API_KEY). The process
+   * otherwise gets only an allowlist of the host environment: see cliProviderEnv.
+   */
   env?: Record<string, string>;
   /** Injected for tests. */
   execFileFn?: typeof execFile;
@@ -489,7 +493,7 @@ export function createCliProvider(options: CliProviderOptions): ProviderAdapter 
           maxBuffer: 20 * 1024 * 1024,
           timeout: timeoutMs,
           signal: ctx.signal,
-          env: { ...currentEnvironment(), ...options.env },
+          env: cliProviderEnv(vendor, options.env),
         });
         // The prompt is in argv. Leaving execFile's stdin pipe open makes
         // non-interactive CLIs wait forever for additional input.

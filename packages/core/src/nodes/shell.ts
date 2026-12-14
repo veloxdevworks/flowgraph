@@ -14,10 +14,10 @@ import { ShellWithSchema } from "@flowgraph/spec";
 import { renderDeep } from "@flowgraph/expr";
 import { defineNode, type CompiledNode, type BuildContext, type NodeResult } from "../registry.js";
 import type { NodeRunContext } from "../context.js";
-import { assertHostProbeAllowed, assertSecretAllowed, nodePolicyOf } from "../node-policy.js";
-import { declaredSecretsOf, secretScope } from "../runtime/secret-scope.js";
+import { assertHostProbeAllowed, nodePolicyOf } from "../node-policy.js";
+import { assertEnvNameReadable, secretScope } from "../runtime/secret-scope.js";
 import { observeSecret } from "../runtime/secret-redaction.js";
-import { currentEnvironment, isHostSecretName } from "../environment.js";
+import { currentEnvironment } from "../environment.js";
 import { assertSandboxArgv, assertSandboxShellLine, sandboxesOf } from "../sandbox/profile.js";
 import { applyOutput } from "./output.js";
 import {
@@ -137,19 +137,18 @@ export const shellNode = defineNode<Config>({
           throw new Error(missingToolIssue(missing, { command, skipped: false }).message);
         }
 
+        // A secret inherited by name (host-resolved, a provider key or a credential-looking name)
+        // needs this graph's own secrets: declaration and is redacted like a {{ secret.X }} read.
+        // Other names pass by name, unredacted unless the graph declares them.
+        const redactInherited: string[] = [];
         for (const name of config.inheritEnv ?? []) {
-          assertSecretAllowed(nodePolicyOf(ctx), name, `shell node "${ctx.nodeId}"`);
+          if (assertEnvNameReadable(ctx, name, `shell node "${ctx.nodeId}"`)) redactInherited.push(name);
         }
         const env: NodeJS.ProcessEnv = {
           ...pickHostEnv([...DEFAULT_INHERITED_ENV, ...(config.inheritEnv ?? [])]),
           ...renderedEnv,
         };
-        // An inherited name that is a secret (declared by this graph, or resolved by the host into the
-        // run's environment) is redacted from outputs and events like a {{ secret.X }} read.
-        const declared = declaredSecretsOf(ctx);
-        for (const name of config.inheritEnv ?? []) {
-          if (declared.has(name) || isHostSecretName(name)) observeSecret(currentEnvironment()[name]);
-        }
+        for (const name of redactInherited) observeSecret(currentEnvironment()[name]);
         let stdinData: string | undefined;
         if (input !== undefined) {
           const payload = JSON.stringify(input);

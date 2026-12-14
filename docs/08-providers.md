@@ -211,6 +211,24 @@ Cursor CLI (`vendor: cursor`) is always invoked with `-p --trust` so headless De
 
 CLI providers close stdin after passing the prompt in arguments and enforce a five-minute wall-clock timeout per call unless `timeoutMs` says otherwise. A stalled child fails with the provider/binary name and timeout. Programmatic hosts set `createCliProvider({ timeoutMs, strict, env })`; `env` adds variables to the CLI's environment (for example a token: Cursor Agent reads `CURSOR_API_KEY`, Grok Build `XAI_API_KEY`). Codex uses `exec --skip-git-repo-check`, so ordinary non-git working folders are supported.
 
+**The CLI's environment.** A CLI process does not get the whole host environment, so one vendor's CLI never sees another vendor's key or the secrets a host resolved for the graph. It gets (`cliProviderEnv` in `@flowgraph/core`):
+
+- the default child allowlist: `PATH`, `HOME`, `TMPDIR`, `TEMP`, `TMP`, `LANG`, `LC_ALL`, `SystemRoot`, `WINDIR`;
+- proxy and CA settings: `HTTP_PROXY`, `HTTPS_PROXY`, `NO_PROXY` (upper and lower case), `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE`, `SSL_CERT_DIR`;
+- profile locations the CLI finds its own login in: `USER`, `LOGNAME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`, `XDG_RUNTIME_DIR`;
+- its own vendor's variables, by prefix:
+
+  | vendor | prefixes |
+  |---|---|
+  | `claude` | `ANTHROPIC_`, `CLAUDE_` |
+  | `cursor` | `CURSOR_` |
+  | `codex` | `OPENAI_`, `CODEX_` |
+  | `grok` | `XAI_`, `GROK_` |
+
+- then the provider's `env` option, which wins.
+
+Anything else the CLI needs (for example AWS or Google Cloud credentials for Claude Code on Bedrock or Vertex) must be passed through `createCliProvider({ env })`.
+
 ### Capabilities and lint
 
 Every adapter declares what it supports in `capabilities`: `path` (`sdk`, `api` or `cli`), `toolCalling`, `mcp`, `builtinTools`, `structuredOutput`, `imageInput`, `thinking` (the `with.thinking` fields it maps), `sandboxProfiles`, and `bestEffort`. `flowgraph validate` and `compileGraph` check each agent node against its provider: a sandbox, thinking field or image the provider cannot honor is an error, or a warning on a best-effort provider; tools it cannot take are a warning. Offline validation knows the built-in kinds without loading their packages (`claude`, `cursor` and `langchain` take images; `kind: cli` takes none).

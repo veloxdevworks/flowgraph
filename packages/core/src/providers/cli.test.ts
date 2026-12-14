@@ -14,6 +14,8 @@ import {
 } from "./cli.js";
 import { readFile } from "node:fs/promises";
 import { withLaunchConfigs } from "../mcp/types.js";
+import { withEnvironment } from "../environment.js";
+import { resolveSecretLayers, staticSecretLayer } from "../secret-layers.js";
 import type { ProviderRunContext } from "./types.js";
 
 function fakeCtx(partial: Partial<ProviderRunContext> = {}): ProviderRunContext {
@@ -310,6 +312,48 @@ describe("createCliProvider", () => {
     await provider.run({ prompt: "p", tools: [], permission: "auto" }, fakeCtx());
     expect(execFileFn).toHaveBeenCalledWith("grok", expect.any(Array), expect.objectContaining({ timeout: 0, env: expect.objectContaining({ XAI_API_KEY: "xai-1" }) }));
     expect(() => createCliProvider({ name: "g", vendor: "grok", timeoutMs: -1 })).toThrow(/timeoutMs/);
+  });
+
+  it("passes the CLI an allowlisted environment: defaults, proxy, its own vendor's vars and env", async () => {
+    const layered = await resolveSecretLayers([{ name: "FG_CLI_LAYERED", required: true, org: "FG_CLI_LAYERED" }], [
+      staticSecretLayer("user", { FG_CLI_LAYERED: "layered-value" }),
+    ]);
+    const host = {
+      PATH: "/usr/bin",
+      HOME: "/home/u",
+      HTTPS_PROXY: "http://proxy:3128",
+      no_proxy: "localhost",
+      ANTHROPIC_API_KEY: "sk-ant",
+      CLAUDE_CONFIG_DIR: "/home/u/.claude",
+      OPENAI_API_KEY: "sk-openai",
+      CURSOR_API_KEY: "cur",
+      XAI_API_KEY: "xai",
+      GITHUB_TOKEN: "gh",
+      FG_CLI_STRAY: "stray",
+    };
+    const envFor = async (vendor: "claude" | "codex", extra?: Record<string, string>) => {
+      const execFileFn = vi.fn(async () => ({ stdout: "ok", stderr: "" }));
+      const provider = createCliProvider({ name: vendor, vendor, detectFn: async () => true, execFileFn: execFileFn as never, ...(extra ? { env: extra } : {}) });
+      await withEnvironment(host, () => withEnvironment(layered.values, () => provider.run({ prompt: "p", tools: [], permission: "auto" }, fakeCtx())));
+      return (execFileFn.mock.calls[0] as unknown as [string, string[], { env: NodeJS.ProcessEnv }])[2].env;
+    };
+    const claude = await envFor("claude", { EXTRA: "1" });
+    expect(claude).toMatchObject({
+      PATH: "/usr/bin",
+      HOME: "/home/u",
+      HTTPS_PROXY: "http://proxy:3128",
+      no_proxy: "localhost",
+      ANTHROPIC_API_KEY: "sk-ant",
+      CLAUDE_CONFIG_DIR: "/home/u/.claude",
+      EXTRA: "1",
+    });
+    for (const name of ["OPENAI_API_KEY", "CURSOR_API_KEY", "XAI_API_KEY", "GITHUB_TOKEN", "FG_CLI_STRAY", "FG_CLI_LAYERED"]) {
+      expect(claude).not.toHaveProperty(name);
+    }
+    const codex = await envFor("codex");
+    expect(codex).toMatchObject({ PATH: "/usr/bin", OPENAI_API_KEY: "sk-openai" });
+    expect(codex).not.toHaveProperty("ANTHROPIC_API_KEY");
+    expect(codex).not.toHaveProperty("FG_CLI_LAYERED");
   });
 
   it("declares best-effort CLI capabilities unless strict", () => {

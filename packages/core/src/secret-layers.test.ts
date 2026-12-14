@@ -170,6 +170,54 @@ describe("collectSecretDeclarations", () => {
   });
 });
 
+describe("collectSecretDeclarations: spawn targets", () => {
+  it("includes the declarations of graphs spawn nodes start, nested ones and map bodies too", async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "fg-secrets-spawn-"));
+    const file = (name: string, secrets: string[], nodes = "[{ id: a, type: shell, with: { command: 'true' } }]") =>
+      fs.writeFile(
+        path.join(dir, `${name}.graph.yaml`),
+        [
+          "apiVersion: flowgraph/v1",
+          "kind: Graph",
+          `metadata: { name: ${name} }`,
+          `secrets: [${secrets.join(", ")}]`,
+          `nodes: ${nodes}`,
+          "edges: [{ from: START, to: a }, { from: a, to: END }]",
+        ].join("\n"),
+      );
+    // The spawned child itself spawns a grandchild.
+    await file("child", ["CHILD_ONLY"], "[{ id: a, type: spawn, uses: ./grandchild.graph.yaml }]");
+    await file("grandchild", ["GRANDCHILD_ONLY"]);
+    await file("mapped", ["MAPPED_ONLY"]);
+    await file("nested", ["NESTED_ONLY"]);
+    const spec = {
+      apiVersion: "flowgraph/v1",
+      kind: "Graph",
+      metadata: { name: "parent" },
+      secrets: ["ROOT"],
+      nodes: [
+        { id: "kick", type: "spawn", uses: "./child.graph.yaml" },
+        { id: "each", type: "map", with: { over: "{{ state.items }}", node: { id: "one", type: "spawn", uses: "./mapped.graph.yaml" } } },
+        {
+          id: "inline",
+          type: "subgraph",
+          spec: {
+            apiVersion: "flowgraph/v1",
+            kind: "Graph",
+            metadata: { name: "in" },
+            nodes: [{ id: "deep", type: "spawn", uses: "./nested.graph.yaml" }],
+            edges: [],
+          },
+        },
+      ],
+      edges: [],
+    } as unknown as GraphSpec;
+    const out = await collectSecretDeclarations(spec, { graphDir: dir });
+    expect(out.map((d) => d.name).sort()).toEqual(["CHILD_ONLY", "GRANDCHILD_ONLY", "MAPPED_ONLY", "NESTED_ONLY", "ROOT"]);
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+});
+
 describe("a run with resolved values", () => {
   it("reads layered values through withEnvironment and redacts them in results", async () => {
     const spec = {

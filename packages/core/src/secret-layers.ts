@@ -181,9 +181,38 @@ function mergeDeclaration(into: Map<string, SecretDeclaration>, next: SecretDecl
   if (prev.org === prev.name && next.org !== next.name) prev.org = next.org;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+/**
+ * `spawn` nodes in a graph and in every inline subgraph below it (map bodies included), each with
+ * the graph that holds it (whose `subgraphs:` aliases resolve its `uses`).
+ */
+function spawnSites(spec: GraphSpec): Array<{ graph: GraphSpec; uses: string }> {
+  const out: Array<{ graph: GraphSpec; uses: string }> = [];
+  const walk = (graph: GraphSpec, depth: number): void => {
+    if (depth > 64 || !Array.isArray(graph?.nodes)) return;
+    const node = (value: unknown): void => {
+      if (!isRecord(value)) return;
+      if (value["type"] === "spawn" && typeof value["uses"] === "string" && value["uses"].trim()) {
+        out.push({ graph, uses: value["uses"].trim() });
+      }
+      if (value["type"] === "subgraph" && isRecord(value["spec"])) walk(value["spec"] as unknown as GraphSpec, depth + 1);
+      if (value["type"] === "map" && isRecord(value["with"])) node(value["with"]["node"]);
+    };
+    for (const entry of graph.nodes) node(entry);
+  };
+  walk(spec, 0);
+  return out;
+}
+
 /**
  * Every secret declared by a graph, its inline subgraphs and, when `graphDir`
- * is given, the file subgraphs it `uses`, merged by name. A file that cannot be
+ * is given, the file subgraphs it `uses` and the child graphs its `spawn`
+ * nodes start, merged by name. Each of those graphs reads only the names it
+ * declares itself; a host resolves them all before the run because embedded
+ * and spawned children run in the parent's environment. A file that cannot be
  * read is skipped: loading and lint report it.
  */
 export async function collectSecretDeclarations(
@@ -192,6 +221,16 @@ export async function collectSecretDeclarations(
 ): Promise<SecretDeclaration[]> {
   const out = new Map<string, SecretDeclaration>();
   const seenFiles = new Set<string>();
+  const follow = async (graph: GraphSpec, uses: string, dir: string): Promise<void> => {
+    const ref = subgraphAliases(graph)[uses] ?? uses;
+    if (!/\.ya?ml$/i.test(ref)) return;
+    const file = path.resolve(dir, ref);
+    const real = await fs.realpath(file).catch(() => file);
+    if (seenFiles.has(real)) return;
+    seenFiles.add(real);
+    const loaded = await loadGraph(real).catch(() => null);
+    if (loaded?.spec) await visit(loaded.spec, path.dirname(real));
+  };
   const visit = async (graph: GraphSpec, dir: string | undefined): Promise<void> => {
     for (const d of secretDeclarations(graph.secrets)) mergeDeclaration(out, d);
     for (const site of subgraphOutputSites(graph)) {
@@ -201,15 +240,10 @@ export async function collectSecretDeclarations(
         continue;
       }
       if (!site.uses || !dir) continue;
-      const ref = subgraphAliases(site.graph)[site.uses] ?? site.uses;
-      if (!/\.ya?ml$/i.test(ref)) continue;
-      const file = path.resolve(dir, ref);
-      const real = await fs.realpath(file).catch(() => file);
-      if (seenFiles.has(real)) continue;
-      seenFiles.add(real);
-      const loaded = await loadGraph(real).catch(() => null);
-      if (loaded?.spec) await visit(loaded.spec, path.dirname(real));
+      await follow(site.graph, site.uses, dir);
     }
+    if (!dir) return;
+    for (const site of spawnSites(graph)) await follow(site.graph, site.uses, dir);
   };
   await visit(spec, opts.graphDir);
   return [...out.values()];
