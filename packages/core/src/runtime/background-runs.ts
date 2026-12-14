@@ -20,8 +20,11 @@ import { bindEnvironment } from "../environment.js";
  * the host environment ({@link currentEnvironment}): {@link trackBackgroundRun} re-enters the
  * spawning invocation's environment inside the detached context, so a child sees the parent's
  * environment, provider keys and host-layered secrets included, just as an embedded subgraph
- * does. Node policy (`blockSecrets`) still applies to what the child's nodes read. A child that
- * outlives its parent keeps that environment object until it settles.
+ * does. The child still reads only the secrets its own `secrets:` declares, by any route
+ * (`{{ secret.X }}`, `${X}`, apiKeyEnv, a shell `inheritEnv` of a secret name, a skill var), and
+ * node policy (`blockSecrets`) still applies; hosts resolve the child's declarations up front
+ * (collectSecretDeclarations follows spawn targets). A child that outlives its parent keeps that
+ * environment object until it settles.
  */
 const detached = AsyncLocalStorage.snapshot();
 

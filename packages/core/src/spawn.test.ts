@@ -554,6 +554,9 @@ describe("spawn / await: the host environment", () => {
   const KEY = "FG_SPAWN_ENV_KEY";
   const SECRET = "FG_SPAWN_PARENT_ONLY_SECRET";
   const SECRET_VALUE = "parent-only-secret-value-123456";
+  // A host-layered secret whose name does not look like one: only the host's marking classifies it.
+  const PLAIN = "FG_SPAWN_LAYERED_PLAIN";
+  const PLAIN_VALUE = "layered-plain-value-654321";
   const thrown: string[] = [];
 
   beforeAll(async () => {
@@ -567,13 +570,14 @@ describe("spawn / await: the host environment", () => {
         throw err;
       }
     });
-    const child = (name: string, node: Record<string, unknown>) =>
+    const child = (name: string, node: Record<string, unknown>, secrets?: string[]) =>
       fs.writeFile(
         path.join(dir, `${name}.graph.yaml`),
         yaml.stringify({
           apiVersion: "flowgraph/v1",
           kind: "Graph",
           metadata: { name },
+          ...(secrets ? { secrets } : {}),
           state: { channels: { topic: { type: "string" }, review: { type: "string" } } },
           nodes: [{ id: "read", ...node }],
           edges: [
@@ -590,24 +594,33 @@ describe("spawn / await: the host environment", () => {
       with: { fn: "spawnEnvRead", output: { to: "review" } },
     });
     await child("undeclared-runtime-child", { type: "function", with: { fn: "spawnSecretRead", output: { to: "review" } } });
-    // Inherits the parent's host-layered secret by name, with no secrets: of its own.
-    await child("inherit-child", {
+    // Inherits the parent's host-layered secrets by name: declared in the child's own secrets:,
+    // and (the -undeclared variants) not declared.
+    const inheritNode = (name: string) => ({
       type: "shell",
       with: {
         command: process.execPath,
-        args: ["-e", `process.stdout.write("got:" + (process.env.${SECRET} ?? "none"))`],
-        inheritEnv: [SECRET],
+        args: ["-e", `process.stdout.write("got:" + (process.env.${name} ?? "none"))`],
+        inheritEnv: [name],
         output: { map: { review: "{{ result.stdout }}" } },
       },
     });
+    await child("inherit-child", inheritNode(SECRET), [SECRET]);
+    await child("inherit-plain-child", inheritNode(PLAIN), [PLAIN]);
+    await child("inherit-undeclared-child", inheritNode(SECRET));
+    await child("inherit-plain-undeclared-child", inheritNode(PLAIN));
   });
 
   /** The parent declares the secret; the host resolves it through layers into the run's environment. */
   async function runWithHostSecret(child: string, threadId: string, sink?: (ev: unknown) => void, topic?: string): Promise<RunResult> {
-    const spec = { ...parentSpec(child, { gate: false }), secrets: [{ name: SECRET }] } as unknown as GraphSpec;
-    const resolved = await resolveSecretLayers([{ name: SECRET, required: true, org: SECRET }], [
-      staticSecretLayer("user", { [SECRET]: SECRET_VALUE }),
-    ]);
+    const spec = { ...parentSpec(child, { gate: false }), secrets: [{ name: SECRET }, { name: PLAIN }] } as unknown as GraphSpec;
+    const resolved = await resolveSecretLayers(
+      [
+        { name: SECRET, required: true, org: SECRET },
+        { name: PLAIN, required: true, org: PLAIN },
+      ],
+      [staticSecretLayer("user", { [SECRET]: SECRET_VALUE, [PLAIN]: PLAIN_VALUE })],
+    );
     return withEnvironment(resolved.values, async () => {
       const parent = await compileGraph(spec, { cwd: dir, checkpointer: new MemorySaver(), ...(sink ? { sinks: [sink] } : {}) });
       return parent.run({ threadId, onInterrupt: "fail", ...(topic ? { input: { topic } } : {}) });
@@ -665,15 +678,32 @@ describe("spawn / await: the host environment", () => {
     expect(child!.env).toBe("from-parent");
   });
 
-  it("redacts a host-layered secret the child inherits by name, in state and events", async () => {
+  it.each([
+    ["a credential-looking name", "inherit-child", SECRET_VALUE],
+    ["a host-layered name", "inherit-plain-child", PLAIN_VALUE],
+  ])("redacts %s the child declares and inherits by name, in state and events", async (_label, child, value) => {
     const events: unknown[] = [];
-    const done = await runWithHostSecret("inherit-child", "p-inherit", (ev) => events.push(ev));
+    const done = await runWithHostSecret(child, `p-${child}`, (ev) => events.push(ev));
     expect(done.status).toBe("completed");
-    // The child did receive the value (inheritEnv is not a declaration check) ...
+    // The child did receive the value ...
     expect(done.state["reviews"]).toEqual(["got:[REDACTED]"]);
     // ... but it never appears in the parent's state or events.
-    expect(JSON.stringify(done.state)).not.toContain(SECRET_VALUE);
-    expect(JSON.stringify(events)).not.toContain(SECRET_VALUE);
+    expect(JSON.stringify(done.state)).not.toContain(value);
+    expect(JSON.stringify(events)).not.toContain(value);
+  });
+
+  it.each([
+    ["a credential-looking name", "inherit-undeclared-child", SECRET],
+    ["a host-layered name", "inherit-plain-undeclared-child", PLAIN],
+  ])("refuses %s the child inherits without declaring it, with SECRET_UNDECLARED", async (_label, child, name) => {
+    const events: unknown[] = [];
+    const done = await runWithHostSecret(child, `p-${child}`, (ev) => events.push(ev));
+    // A credential-looking name fails the child's load-time check; a host-layered one, the shell node.
+    expect(done.status).toBe("error");
+    expect(done.error?.message).toContain(`reads secret "${name}", which the graph does not declare`);
+    expect(JSON.stringify(done)).not.toContain(SECRET_VALUE);
+    expect(JSON.stringify(done)).not.toContain(PLAIN_VALUE);
+    expect(JSON.stringify(events)).not.toContain(PLAIN_VALUE);
   });
 });
 

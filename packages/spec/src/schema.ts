@@ -1603,6 +1603,7 @@ export const CliFallbackSchema = z
     timeoutMs: z.number().int().nonnegative().optional(),
     /** Override binary name/path. */
     binary: z.string().optional(),
+    inheritEnv: z.array(z.string().min(1)).optional().describe("Host environment variables the CLI process inherits by name, beyond its allowlist (defaults, proxy/CA, profile, the vendor's own prefixed variables): for example AWS_REGION and AWS_PROFILE for Claude Code on Bedrock, or GH_TOKEN. A name that is a secret must be in the graph's secrets: list."),
   })
   .strict();
 
@@ -1678,6 +1679,7 @@ export const CliProviderConfigSchema = z.object({
   strict: z.boolean().optional(),
   /** Wall-clock limit for one CLI call in ms (default 300000; 0 = none beyond the node's own timeout). */
   timeoutMs: z.number().int().nonnegative().optional(),
+  inheritEnv: z.array(z.string().min(1)).optional().describe("Host environment variables the CLI process inherits by name, beyond its allowlist (defaults, proxy/CA, profile, the vendor's own prefixed variables): for example AWS_REGION and AWS_PROFILE for Claude Code on Bedrock, or GH_TOKEN. A name that is a secret must be in the graph's secrets: list."),
   options: z.record(z.unknown()).optional(),
 });
 

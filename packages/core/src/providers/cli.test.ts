@@ -14,7 +14,11 @@ import {
 } from "./cli.js";
 import { readFile } from "node:fs/promises";
 import { withLaunchConfigs } from "../mcp/types.js";
+import { withEnvironment } from "../environment.js";
+import { resolveSecretLayers, staticSecretLayer } from "../secret-layers.js";
 import type { ProviderRunContext } from "./types.js";
+import { DECLARED_SECRETS } from "../runtime/secret-scope.js";
+import { pickHostEnv } from "../runtime/child-env.js";
 
 function fakeCtx(partial: Partial<ProviderRunContext> = {}): ProviderRunContext {
   return {
@@ -312,6 +316,101 @@ describe("createCliProvider", () => {
     expect(() => createCliProvider({ name: "g", vendor: "grok", timeoutMs: -1 })).toThrow(/timeoutMs/);
   });
 
+  it("passes the CLI an allowlisted environment: defaults, proxy, its own vendor's vars and env", async () => {
+    const layered = await resolveSecretLayers([{ name: "FG_CLI_LAYERED", required: true, org: "FG_CLI_LAYERED" }], [
+      staticSecretLayer("user", { FG_CLI_LAYERED: "layered-value" }),
+    ]);
+    const host = {
+      PATH: "/usr/bin",
+      HOME: "/home/u",
+      HTTPS_PROXY: "http://proxy:3128",
+      no_proxy: "localhost",
+      ANTHROPIC_API_KEY: "sk-ant",
+      CLAUDE_CONFIG_DIR: "/home/u/.claude",
+      OPENAI_API_KEY: "sk-openai",
+      CURSOR_API_KEY: "cur",
+      XAI_API_KEY: "xai",
+      GITHUB_TOKEN: "gh",
+      FG_CLI_STRAY: "stray",
+    };
+    const envFor = async (vendor: "claude" | "codex", extra?: Record<string, string>) => {
+      const execFileFn = vi.fn(async () => ({ stdout: "ok", stderr: "" }));
+      const provider = createCliProvider({ name: vendor, vendor, detectFn: async () => true, execFileFn: execFileFn as never, ...(extra ? { env: extra } : {}) });
+      await withEnvironment(host, () => withEnvironment(layered.values, () => provider.run({ prompt: "p", tools: [], permission: "auto" }, fakeCtx())));
+      return (execFileFn.mock.calls[0] as unknown as [string, string[], { env: NodeJS.ProcessEnv }])[2].env;
+    };
+    const claude = await envFor("claude", { EXTRA: "1" });
+    expect(claude).toMatchObject({
+      PATH: "/usr/bin",
+      HOME: "/home/u",
+      HTTPS_PROXY: "http://proxy:3128",
+      no_proxy: "localhost",
+      ANTHROPIC_API_KEY: "sk-ant",
+      CLAUDE_CONFIG_DIR: "/home/u/.claude",
+      EXTRA: "1",
+    });
+    for (const name of ["OPENAI_API_KEY", "CURSOR_API_KEY", "XAI_API_KEY", "GITHUB_TOKEN", "FG_CLI_STRAY", "FG_CLI_LAYERED"]) {
+      expect(claude).not.toHaveProperty(name);
+    }
+    const codex = await envFor("codex");
+    expect(codex).toMatchObject({ PATH: "/usr/bin", OPENAI_API_KEY: "sk-openai" });
+    expect(codex).not.toHaveProperty("ANTHROPIC_API_KEY");
+    expect(codex).not.toHaveProperty("FG_CLI_LAYERED");
+  });
+
+  it("keeps host-resolved secrets with the vendor's prefix out, except its default key and the provider's apiKeyEnv", async () => {
+    const layered = await resolveSecretLayers(
+      ["ANTHROPIC_ADMIN_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_WORK_KEY"].map((name) => ({ name, required: true, org: name })),
+      [staticSecretLayer("user", { ANTHROPIC_ADMIN_KEY: "admin", ANTHROPIC_API_KEY: "sk-ant", ANTHROPIC_WORK_KEY: "work" })],
+    );
+    const host = { PATH: "/usr/bin", OPENAI_API_KEY: "sk-openai", ANTHROPIC_BASE_URL: "https://proxy" };
+    const envFor = async (opts: { apiKeyEnv?: string } = {}) => {
+      const execFileFn = vi.fn(async () => ({ stdout: "ok", stderr: "" }));
+      const provider = createCliProvider({ name: "c", vendor: "claude", detectFn: async () => true, execFileFn: execFileFn as never, ...opts });
+      await withEnvironment(host, () => withEnvironment(layered.values, () => provider.run({ prompt: "p", tools: [], permission: "auto" }, fakeCtx())));
+      return (execFileFn.mock.calls[0] as unknown as [string, string[], { env: NodeJS.ProcessEnv }])[2].env;
+    };
+    const env = await envFor();
+    expect(env).toMatchObject({ ANTHROPIC_API_KEY: "sk-ant", ANTHROPIC_BASE_URL: "https://proxy" });
+    for (const name of ["ANTHROPIC_ADMIN_KEY", "ANTHROPIC_WORK_KEY", "OPENAI_API_KEY"]) expect(env).not.toHaveProperty(name);
+    const withKey = await envFor({ apiKeyEnv: "ANTHROPIC_WORK_KEY" });
+    expect(withKey).toMatchObject({ ANTHROPIC_WORK_KEY: "work" });
+    expect(withKey).not.toHaveProperty("ANTHROPIC_ADMIN_KEY");
+  });
+
+  it("passes terminal, CA and Windows system variables, matched in any case on Windows", async () => {
+    const host = { PATH: "/usr/bin", TERM: "xterm-256color", REQUESTS_CA_BUNDLE: "/ca.pem", all_proxy: "socks5://p", ComSpec: "C:\\Windows\\system32\\cmd.exe", "ProgramFiles(x86)": "C:\\PF86" };
+    const execFileFn = vi.fn(async () => ({ stdout: "ok", stderr: "" }));
+    const provider = createCliProvider({ name: "c", vendor: "codex", detectFn: async () => true, execFileFn: execFileFn as never });
+    await withEnvironment(host, () => provider.run({ prompt: "p", tools: [], permission: "auto" }, fakeCtx()));
+    const env = (execFileFn.mock.calls[0] as unknown as [string, string[], { env: NodeJS.ProcessEnv }])[2].env;
+    expect(env).toMatchObject(host);
+    await withEnvironment({ COMSPEC: "C:\\cmd.exe", PathExt: ".COM;.EXE", SYSTEMDRIVE: "C:" }, () => {
+      expect(pickHostEnv(["ComSpec", "PATHEXT", "SystemDrive"], "win32")).toMatchObject({ COMSPEC: "C:\\cmd.exe", PathExt: ".COM;.EXE", SYSTEMDRIVE: "C:" });
+      expect(pickHostEnv(["ComSpec", "SystemDrive"], "linux")).not.toHaveProperty("COMSPEC");
+    });
+  });
+
+  it("inherits inheritEnv names: plain ones as is, a secret one only when the graph declares it", async () => {
+    const host = { PATH: "/usr/bin", AWS_REGION: "us-east-1", AWS_ACCESS_KEY_ID: "AKIAEXAMPLE", FG_STRAY: "x" };
+    const run = async (declared: string[], inheritEnv: string[]) => {
+      const execFileFn = vi.fn(async () => ({ stdout: "ok", stderr: "" }));
+      const provider = createCliProvider({ name: "bedrock", vendor: "claude", inheritEnv, detectFn: async () => true, execFileFn: execFileFn as never });
+      const ctx = fakeCtx();
+      (ctx.node as unknown as Record<symbol, unknown>)[DECLARED_SECRETS] = new Set(declared);
+      await withEnvironment(host, () => provider.run({ prompt: "p", tools: [], permission: "auto" }, ctx));
+      return (execFileFn.mock.calls[0] as unknown as [string, string[], { env: NodeJS.ProcessEnv }])[2].env;
+    };
+    const plain = await run([], ["AWS_REGION"]);
+    expect(plain).toMatchObject({ AWS_REGION: "us-east-1" });
+    expect(plain).not.toHaveProperty("AWS_ACCESS_KEY_ID");
+    expect(plain).not.toHaveProperty("FG_STRAY");
+    await expect(run([], ["AWS_REGION", "AWS_ACCESS_KEY_ID"])).rejects.toThrow(
+      'CLI provider "bedrock" inheritEnv reads secret "AWS_ACCESS_KEY_ID", which the graph does not declare',
+    );
+    expect(await run(["AWS_ACCESS_KEY_ID"], ["AWS_REGION", "AWS_ACCESS_KEY_ID"])).toMatchObject({ AWS_REGION: "us-east-1", AWS_ACCESS_KEY_ID: "AKIAEXAMPLE" });
+  });
+
   it("declares best-effort CLI capabilities unless strict", () => {
     const caps = createCliProvider({ name: "c", vendor: "claude" }).capabilities;
     expect(caps).toMatchObject({ path: "cli", bestEffort: true, sandboxProfiles: false, imageInput: false, mcp: true, thinking: ["effort"] });
@@ -323,6 +422,8 @@ describe("createCliProvider", () => {
     expect(cliFallbackOptions({ kind: "cli", vendor: "claude", strict: true, timeoutMs: 0, binary: "/bin/claude" })).toEqual({ strict: true, timeoutMs: 0, binary: "/bin/claude" });
     expect(cliFallbackOptions({ kind: "claude", cliFallback: { timeoutMs: 900000 } })).toEqual({ timeoutMs: 900000 });
     expect(cliFallbackOptions({ kind: "claude", binary: "/x/claude" })).toEqual({ binary: "/x/claude" });
+    expect(cliFallbackOptions({ kind: "cli", vendor: "claude", inheritEnv: ["AWS_REGION"] })).toEqual({ inheritEnv: ["AWS_REGION"] });
+    expect(cliFallbackOptions({ kind: "claude", apiKeyEnv: "ANTHROPIC_WORK_KEY", cliFallback: { inheritEnv: ["GH_TOKEN"] } })).toEqual({ inheritEnv: ["GH_TOKEN"], apiKeyEnv: "ANTHROPIC_WORK_KEY" });
   });
 
   it("withLaunchConfigs hands over stdio and header servers, not OAuth ones", async () => {

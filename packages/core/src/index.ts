@@ -258,8 +258,10 @@ export {
   UndeclaredSecretError,
   assertSecretDeclared,
   declaredSecretsOf,
+  isSecretLikeEnvName,
   secretScope,
   undeclaredSecretMessage,
+  undeclaredEnvNameMessage,
   undeclaredBaseUrlKeyMessage,
 } from "./runtime/secret-scope.js";
 export {
@@ -402,6 +404,7 @@ export type {
   GovernanceCtx,
   CliVendor,
   CliProviderOptions,
+  CliFallbackSettings,
   SchemaStubOptions,
   DryRunFixture,
   DryRunGateFixture,
@@ -473,7 +476,8 @@ export {
 export { collectGitDiff } from "./runtime/git-diff.js";
 export { assertContractSchema } from "./runtime/json-schema.js";
 export { enforceBudget } from "./nodes/agent.js";
-export { DEFAULT_INHERITED_ENV, pickHostEnv } from "./runtime/child-env.js";
+export { CLI_NETWORK_ENV, CLI_PROFILE_ENV, CLI_VENDOR_ENV_PREFIXES, CLI_VENDOR_KEY_ENVS, DEFAULT_INHERITED_ENV, cliProviderEnv, pickHostEnv } from "./runtime/child-env.js";
+export type { CliProviderEnvOptions } from "./runtime/child-env.js";
 export { normalizeShellText } from "./nodes/shell.js";
 export { runScopedKey, sanitizeRunKey } from "./runtime/run-key.js";
 export {

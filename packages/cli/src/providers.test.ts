@@ -35,6 +35,14 @@ describe("buildProviders", () => {
     expect(providers[0]?.name).toBe("main");
   });
 
+  it("passes a kind: cli provider's inheritEnv to createCliProvider", async () => {
+    vi.spyOn(core, "detectLocalCli").mockResolvedValue({ ok: true, binary: "claude" });
+    const local = vi.spyOn(core, "createCliProvider");
+    const cfg = { kind: "cli", vendor: "claude", inheritEnv: ["AWS_REGION", "AWS_ACCESS_KEY_ID"] };
+    await buildProviders({ metadata: { name: "bedrock" }, nodes: [], edges: [], secrets: ["AWS_ACCESS_KEY_ID"], providers: { bedrock: cfg } } as unknown as GraphSpec);
+    expect(local).toHaveBeenCalledWith(expect.objectContaining({ name: "bedrock", vendor: "claude", inheritEnv: ["AWS_REGION", "AWS_ACCESS_KEY_ID"] }));
+  });
+
   it("builds named providers from spec.providers", async () => {
     const spec = {
       metadata: { name: "test" },

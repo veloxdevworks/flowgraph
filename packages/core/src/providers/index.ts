@@ -66,6 +66,7 @@ export {
   CLAUDE_CLI_BUILTIN_TOOLS,
   type CliVendor,
   type CliProviderOptions,
+  type CliFallbackSettings,
 } from "./cli.js";
 export {
   normalizeTools,
