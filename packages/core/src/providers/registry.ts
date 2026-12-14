@@ -5,6 +5,7 @@
 import type { PluginProviderConfig } from "@flowgraph/spec";
 import type { ProviderAdapter, ProviderPlugin, ProviderPluginContext } from "./types.js";
 import type { NodeRunContext } from "../context.js";
+import { currentEnvironment } from "../environment.js";
 
 const providers = new Map<string, ProviderAdapter>();
 
@@ -107,7 +108,7 @@ export async function createPluginProvider(
       { code: "PROVIDER_PLUGIN_NOT_FOUND", retryable: false },
     );
   }
-  const env = opts.env ?? process.env;
+  const env = opts.env ?? currentEnvironment();
   const apiKey = cfg.apiKeyEnv ? env[cfg.apiKeyEnv] : undefined;
   const ctx: ProviderPluginContext = {
     name,

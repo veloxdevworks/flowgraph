@@ -9,13 +9,17 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import type { RunResult } from "../compiler.js";
+import { bindEnvironment } from "../environment.js";
 
 /**
  * The async context of module load: no run is active there. A child run starts in it so it is a
  * run of its own and not a nested call of the spawning node (LangGraph keeps the current
  * RunnableConfig in async context and would otherwise checkpoint the child under the parent's
  * task namespace), and so it inherits none of the parent's per-run context (event attribution,
- * usage ledger).
+ * usage ledger, secret redaction: the child's own invocation sets up its own). The one exception is
+ * the host environment ({@link currentEnvironment}): {@link trackBackgroundRun} re-enters the
+ * spawning invocation's environment inside the detached context, so a child reads the same
+ * provider keys and resolved secrets as its parent and not the bare process.env.
  */
 const detached = AsyncLocalStorage.snapshot();
 
@@ -74,8 +78,10 @@ export function trackBackgroundRun(
   }
   const controller = new AbortController();
   const startedAt = Date.now();
+  // The child runs detached from the parent's run context but keeps its host environment.
+  const startInEnv = bindEnvironment(start);
   const settled = Promise.resolve()
-    .then(() => detached(() => start(controller.signal)))
+    .then(() => detached(() => startInEnv(controller.signal)))
     .catch((err: unknown): RunResult => ({
       status: "error",
       state: {},
