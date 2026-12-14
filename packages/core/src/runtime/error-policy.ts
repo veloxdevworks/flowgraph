@@ -21,8 +21,8 @@ export type ErrorDecision =
   | { action: "route"; to: string; source: ErrorDecisionSource };
 
 export type ErrorPolicyOutcome<T> =
-  /** Nothing recovered the error: the caller rethrows it. */
-  | { kind: "fail"; source: ErrorDecisionSource }
+  /** Nothing recovered the error: the caller rethrows `error` (the retry's, after a failed hook retry). */
+  | { kind: "fail"; source: ErrorDecisionSource; error: unknown }
   /** Swallowed: the node produced no result; `issue` is ERROR_SWALLOWED. */
   | { kind: "continue"; source: ErrorDecisionSource; issue: RunIssue }
   /** Routed to `to` (`"END"` included); `issue` is ERROR_ROUTED. */
@@ -49,6 +49,11 @@ export interface ErrorPolicySite<T> {
   } | undefined;
   /** Runs the node again when a hook asks for a retry. */
   retry?: (() => Promise<T>) | undefined;
+  /**
+   * Throws when a failed retry's error must not be recovered (an interrupt, a
+   * flow `fail`, a routing failure), as the caller does for the first error.
+   */
+  screen?: ((err: unknown) => void) | undefined;
   /** The `node.error` event payload for a decision. */
   errorEvent(decision: ErrorDecision, info: ErrorInfo): Record<string, unknown>;
   /** ERROR_SWALLOWED wording for a `continue` decision (`error` is the failure as an Error). */
@@ -68,7 +73,8 @@ function policyDecision(policy: string | undefined): ErrorDecision {
 /**
  * Apply hooks and `on.error` to `err`. Hook `fail` / `continue` (or `veto`) /
  * `route` decide directly; a hook `retry` re-runs the node through
- * `site.retry`; otherwise the declared policy decides.
+ * `site.retry`, and if that fails too the declared policy decides on the
+ * retry's error; otherwise the declared policy decides.
  */
 export async function applyErrorPolicy<T>(err: unknown, site: ErrorPolicySite<T>): Promise<ErrorPolicyOutcome<T>> {
   const error = err instanceof Error ? err : new Error(String(err));
@@ -85,14 +91,20 @@ export async function applyErrorPolicy<T>(err: unknown, site: ErrorPolicySite<T>
     else if (c?.kind === "route") decision = { action: "route", to: c.to, source: "hook" };
     else if (c?.kind === "retry" && site.retry) {
       site.emit("node.retry", { nodeId: site.nodeId, reason: "hook" });
-      return { kind: "retried", value: await site.retry() };
+      try {
+        return { kind: "retried", value: await site.retry() };
+      } catch (retryErr) {
+        // The retry's own failure goes to the declared policy; hooks are not asked again.
+        site.screen?.(retryErr);
+        return applyErrorPolicy(retryErr, { ...site, hooks: undefined, retry: undefined });
+      }
     }
   }
   // A hook saw the error as an Error; the declared policy reports what was thrown.
   const info = errorInfo(decision ? error : err, "NODE_ERROR");
   decision ??= policyDecision(site.policy);
   site.emit("node.error", site.errorEvent(decision, info));
-  if (decision.action === "fail") return { kind: "fail", source: decision.source };
+  if (decision.action === "fail") return { kind: "fail", source: decision.source, error: err };
   const issue = decision.action === "route"
     ? errorRoutedIssue(site.nodeId, site.nodeType, info, decision.to)
     : swallowedIssue(site, decision, info, error);

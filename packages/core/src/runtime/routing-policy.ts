@@ -5,6 +5,32 @@ import type { Hook } from "../hooks/types.js";
 import { timeoutOnlyRouteTarget } from "./gate-deadline.js";
 
 export const ROUTING_CHANNEL = "__routing";
+
+/**
+ * A map item's `on.error: route:` (or routing hook) choice. When several items
+ * of one map route, the lowest item index wins, whatever order they finish in.
+ */
+export type MapItemRoute = { mapRoute: string; index: number };
+
+export function isMapItemRoute(value: unknown): value is MapItemRoute {
+  return !!value && typeof value === "object" && typeof (value as MapItemRoute).mapRoute === "string" && typeof (value as MapItemRoute).index === "number";
+}
+
+/** The routing channel's destination for `id`, reading a map item's route as its target. */
+export function routedTarget(value: unknown): string | string[] | null | undefined {
+  return isMapItemRoute(value) ? value.mapRoute : (value as string | string[] | null | undefined);
+}
+
+/** Later writes replace earlier ones, except that a map item route keeps the lowest index. */
+export function reduceRouting(cur: Record<string, unknown> = {}, inc: Record<string, unknown> = {}): Record<string, unknown> {
+  const out = { ...cur };
+  for (const [id, value] of Object.entries(inc ?? {})) {
+    const prior = out[id];
+    if (isMapItemRoute(value) && isMapItemRoute(prior) && prior.index <= value.index) continue;
+    out[id] = value;
+  }
+  return out;
+}
 const phases = new Set(["node:error"]);
 
 export function recoveryTargets(spec: GraphSpec, node: NodeSpec, hooks: Hook[] = []): string[] {

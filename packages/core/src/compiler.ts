@@ -109,7 +109,7 @@ import { hitlRoutesOnAnswer, hitlRouteTargets } from "./nodes/hitl-routes.js";
 import { acquireThreadRun, adoptThreadRunClaim, defaultThreadRunOwner, threadAdmissionError, type ThreadRunClaim } from "./checkpoint/execution-claim.js";
 import { flowFailure } from "./runtime/failure.js";
 import { captureSubgraphHostContext, SUBGRAPH_HOST_CONTEXT } from "./runtime/subgraph-host-context.js";
-import { exclusiveRouting, isEdgeGuardError, isNoMatchError, isRouterGuardError, isRoutingFailure, normalTargets, recoveryTargets, ROUTING_CHANNEL, selectBranchTarget, type GuardScope } from "./runtime/routing-policy.js";
+import { exclusiveRouting, isEdgeGuardError, routedTarget, type MapItemRoute, isNoMatchError, isRouterGuardError, isRoutingFailure, normalTargets, recoveryTargets, ROUTING_CHANNEL, selectBranchTarget, type GuardScope } from "./runtime/routing-policy.js";
 
 import { isGateTimeout } from "./runtime/gate-deadline.js";
 import { GRAPH_SANDBOXES, NODE_SANDBOX, assertSandboxSupported, nodeSandboxStack, sandboxesOf, type ResolvedSandbox } from "./sandbox/profile.js";
@@ -2144,18 +2144,23 @@ async function assembleCompiledLangGraph(
         events.emit("node.end", { nodeId: nodeSpec.id, update }, placedScope(run.ctx));
         return update;
       } catch (err) {
-        if (isInterruptLike(err)) throw err; // let LangGraph handle the suspend
+        // Errors no policy may recover: thrown as they are (also for a failed hook retry).
+        const screen = (e: unknown): void => {
+          if (isInterruptLike(e)) throw e; // let LangGraph handle the suspend
+          const failure = flowFailure(e);
+          // A `fail` ends the run, except that a subgraph node with `on.error: route:`
+          // sends its child's `fail` to that route.
+          if (failure && !catchesChildFailure(nodeSpec)) {
+            events.emit("node.error", { nodeId: nodeSpec.id, error: failure.reason, code: failure.code }, scope);
+            throw failure;
+          }
+          if (isRoutingFailure(e)) {
+            recordGuardError(e, lgConfig);
+            throw e;
+          }
+        };
+        screen(err);
         const terminal = flowFailure(err);
-        // A `fail` ends the run, except that a subgraph node with `on.error: route:`
-        // sends its child's `fail` to that route.
-        if (terminal && !catchesChildFailure(nodeSpec)) {
-          events.emit("node.error", { nodeId: nodeSpec.id, error: terminal.reason, code: terminal.code }, scope);
-          throw terminal;
-        }
-        if (isRoutingFailure(err)) {
-          recordGuardError(err, lgConfig);
-          throw err;
-        }
 
         // node:error hooks (fail, continue, route, or retry), then on.error
         const outcome = await applyErrorPolicy(err, {
@@ -2173,6 +2178,7 @@ async function assembleCompiledLangGraph(
             events.emit("node.end", { nodeId: nodeSpec.id, update }, placedScope(retried.ctx));
             return update;
           },
+          screen,
           errorEvent: (decision, info) => ({
             nodeId: nodeSpec.id,
             ...info,
@@ -2191,7 +2197,7 @@ async function assembleCompiledLangGraph(
           const goto = outcome.source === "policy" && outcome.to === "END" ? END : outcome.to;
           return new Command({ goto, update: { [ISSUES_CHANNEL]: [outcome.issue] } }) as unknown as Record<string, unknown>;
         }
-        throw err;
+        throw outcome.error;
       }
     };
     const routedNode = exclusiveRouting(nodeSpec.id, recovery.length > 0, executeNode);
@@ -2313,7 +2319,7 @@ async function assembleCompiledLangGraph(
     if (recoveryTargets(spec, node, opts.hooks).length === 0) continue;
     routerIds.add(node.id);
     graph.addConditionalEdges((mapJoinById.get(node.id) ?? node.id) as typeof START, (state: Record<string, unknown>, lgConfig?: LangGraphRunnableConfig) => {
-      const selected = (state[ROUTING_CHANNEL] as Record<string, string | string[] | null> | undefined)?.[node.id];
+      const selected = routedTarget((state[ROUTING_CHANNEL] as Record<string, unknown> | undefined)?.[node.id]);
       let targets: string[];
       try { targets = selected == null ? normalTargets(spec, node.id, edgeScope(state, lgConfig)) : Array.isArray(selected) ? selected : [selected]; }
       catch (err) { throw recordGuardError(err, lgConfig); }
@@ -3529,22 +3535,31 @@ function addCheckpointedMap(
 
   const mapLimit = createExecutionLimit(config.concurrency);
 
-  const recover = async (err: unknown, state: Record<string, unknown>, itemId = mapId, lgConfig?: LangGraphRunnableConfig) => {
-    if (isInterruptLike(err) || ctx.baseCtx.signal?.aborted) throw err;
+  // `retry` re-runs a failed item when a node:error hook asks; the map dispatch itself has none.
+  const recover = async (err: unknown, state: Record<string, unknown>, index: number | undefined, lgConfig?: LangGraphRunnableConfig, retry?: () => Promise<Record<string, unknown>>): Promise<Record<string, unknown>> => {
+    const itemId = index === undefined ? mapId : `${mapId}[${index}]`;
+    // Errors no policy may recover: thrown as they are (also for a failed hook retry).
+    const screen = (e: unknown): void => {
+      if (isInterruptLike(e) || ctx.baseCtx.signal?.aborted) throw e;
+      const failure = flowFailure(e);
+      // A `fail` inside an item's subgraph reaches an `on.error: route:` like any item error;
+      // a `fail` node as the map body, or `continue`, still ends the run.
+      if (failure && (itemId === mapId || !catchesChildFailure({ type: innerType, on: { error: (config.node as { on?: { error?: string } }).on?.error ?? nodeSpec.on?.error } }))) throw failure;
+      if (isRoutingFailure(e)) throw e;
+    };
+    screen(err);
     const terminal = flowFailure(err);
-    // A `fail` inside an item's subgraph reaches an `on.error: route:` like any item error;
-    // a `fail` node as the map body, or `continue`, still ends the run.
-    if (terminal && (itemId === mapId || !catchesChildFailure({ type: innerType, on: { error: (config.node as { on?: { error?: string } }).on?.error ?? nodeSpec.on?.error } }))) throw terminal;
-    if (isRoutingFailure(err)) throw err;
     const error = err instanceof Error ? err : new Error(String(err));
     const meta = (runScopeOf(lgConfig)?.meta ?? ctx.baseCtx.meta) as RunMeta;
     const isItem = itemId !== mapId;
-    const outcome = await applyErrorPolicy<never>(error, {
+    const outcome = await applyErrorPolicy(error, {
       nodeId: itemId,
       nodeType: isItem ? innerType : "map",
       policy: (isItem ? (config.node as { on?: { error?: string } }).on?.error : undefined) ?? nodeSpec.on?.error,
       // Hooks cannot swallow a child's `fail`; only the declared route takes it.
       hooks: terminal ? undefined : { bus: ctx.hooks, state, run: meta, payload: { nodeId: mapId, nodeType: "map" } },
+      retry,
+      screen,
       errorEvent: (decision, info) => ({
         nodeId: itemId,
         ...info,
@@ -3554,8 +3569,12 @@ function addCheckpointedMap(
       emit: (type, payload) => ctx.events.emit(type, payload, type === "run.issue" ? { nodeId: itemId, nodeType: innerType } : { nodeId: itemId, nodeType: isItem ? innerType : "map" }),
       record: (issue) => appendRunIssue(runScopeOf(lgConfig)?.replayWorkspace ?? (!ctx.embedded ? runScopeOf(lgConfig)?.workspace : undefined) ?? ctx.graphWorkspace, runIssuesKey(meta), issue),
     });
-    if (outcome.kind === "fail" || outcome.kind === "retried") throw err;
-    return { [ISSUES_CHANNEL]: [outcome.issue], ...(outcome.kind === "route" ? { [ROUTING_CHANNEL]: { [mapId]: outcome.to } } : {}) };
+    if (outcome.kind === "retried") return outcome.value;
+    if (outcome.kind === "fail") throw outcome.error === error ? err : outcome.error;
+    if (outcome.kind === "continue") return { [ISSUES_CHANNEL]: [outcome.issue] };
+    // Items route by index so the lowest failing item's route wins (see reduceRouting).
+    const route = index === undefined ? outcome.to : ({ mapRoute: outcome.to, index } satisfies MapItemRoute);
+    return { [ISSUES_CHANNEL]: [outcome.issue], [ROUTING_CHANNEL]: { [mapId]: route } };
   };
 
 
@@ -3594,7 +3613,7 @@ function addCheckpointedMap(
         ),
       }) as unknown as Record<string, unknown>;
       } catch (err) {
-        const update = await recover(err, state, mapId, lgConfig);
+        const update = await recover(err, state, undefined, lgConfig);
         return new Command({ goto: joinId, update: { [MAP_COLLECT_CHANNEL]: { [mapId]: [] }, [ROUTING_CHANNEL]: { [mapId]: null }, ...update } }) as unknown as Record<string, unknown>;
       }
     },
@@ -3614,7 +3633,7 @@ function addCheckpointedMap(
     const itemScope = { nodeId: itemId, nodeType: innerType, parentSpanId: mapId };
     const itemLgConfig = namespacedRunnableConfig(lgConfig, itemId);
 
-    try {
+    const runItem = async (): Promise<Record<string, unknown>> => {
       const executeItem = () => runWithPolicy(
         (attempt, signal) => {
           const nodeCtx = buildNodeCtx(
@@ -3671,8 +3690,20 @@ function addCheckpointedMap(
       if (run.issueUpdates.length > 0) update[ISSUES_CHANNEL] = run.issueUpdates;
       if (run.runMemoryUpdates.length > 0) update[RUN_MEMORY_CHANNEL] = run.runMemoryUpdates;
       return (ctx.events.redact?.(update) ?? update) as Record<string, unknown>;
+    };
+
+    try {
+      return await runItem();
     } catch (err) {
-      return recover(ctx.events.redact?.(err) ?? err, state, itemId, lgConfig);
+      // A node:error hook may ask for one more run of the item, as for a plain node.
+      const retry = async () => {
+        try {
+          return await runItem();
+        } catch (retryErr) {
+          throw ctx.events.redact?.(retryErr) ?? retryErr;
+        }
+      };
+      return recover(ctx.events.redact?.(err) ?? err, state, task.index, lgConfig, retry);
     }
   });
 
@@ -3683,7 +3714,7 @@ function addCheckpointedMap(
     const scope = { state, config: ctx.baseCtx.config ?? {}, run: ctx.baseCtx.meta ?? {} };
     const update = collectMapResults(config, bag, mapId, scope);
     ctx.events.emit("node.end", { nodeId: mapId, update, joined: true }, { nodeId: mapId, nodeType: "map" });
-    const to = (state[ROUTING_CHANNEL] as Record<string, string> | undefined)?.[mapId];
+    const to = routedTarget((state[ROUTING_CHANNEL] as Record<string, unknown> | undefined)?.[mapId]);
     if (to) return new Command({ goto: to, update }) as unknown as Record<string, unknown>;
     return update;
   }));

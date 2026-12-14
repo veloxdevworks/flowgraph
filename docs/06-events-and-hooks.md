@@ -162,7 +162,7 @@ type HookResult =
 |---|---|
 | `node:before` | rewrite node `input`; `deny` skips the node; `interrupt` for approval. `route` was removed |
 | `node:after` | rewrite the node's output; YAML may `redact`. `route` was removed |
-| `node:error` | `continue` swallows, `fail` fails the node, `retry`, or `route:<node>` |
+| `node:error` | `continue` swallows, `fail` fails the node, `retry` runs the node (or map item) once more and sends a second failure to its `on.error`, or `route:<node>` |
 | `agent:beforeToolCall` | `deny` blocks a tool call; `interrupt` asks for approval |
 | `agent:afterToolCall` | no YAML control verb |
 | `state:beforeUpdate` | `redact` a channel delta before it is committed |
