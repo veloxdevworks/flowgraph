@@ -76,6 +76,8 @@ export interface BuildContext {
   resolveSubgraph?: (uses: string) => Promise<unknown>;
   /** `runtime.context`: graph-wide context budget defaults for agent nodes. */
   contextDefaults?: ContextConfigInput;
+  /** `runtime.telemetry.agentContent`: false drops content from agent spans. */
+  agentSpanContent?: boolean;
   /** History channels that more than one agent in this graph uses (with.context.history). */
   sharedHistoryChannels?: ReadonlySet<string>;
   /** Wiring for node-as-tool execution, populated by the compiler. */

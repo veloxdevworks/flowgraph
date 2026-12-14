@@ -47,6 +47,8 @@ export type EventType =
   | "agent.tool.result"
   | "agent.token"
   | "agent.usage"
+  | "agent.span.start"
+  | "agent.span.end"
   | "memory.recall"
   | "memory.write"
   | "memory.proposal"

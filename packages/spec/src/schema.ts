@@ -1938,6 +1938,21 @@ export const RuntimeSchema = z.object({
     .optional(),
   /** Graph-wide defaults for every agent node's `with.context`. */
   context: RuntimeContextSchema.optional(),
+  /**
+   * What agent events keep. `agentContent: false` drops the prompt and system prompt, tool args and results,
+   * thinking text and raw provider messages from this graph's agent events
+   * (`agent.span.end` content, `agent.tool.call` / `agent.tool.result`,
+   * `agent.step`); span names, ids, timings, status and usage are still
+   * recorded, and so is the answer (`agent.token`, the node's output).
+   * Default: kept, capped at 16 KB per field, with secret values the run has
+   * resolved (and credential patterns) redacted like every event.
+   */
+  telemetry: z
+    .object({
+      agentContent: z.boolean().optional(),
+    })
+    .strict()
+    .optional(),
   secrets: z
     .object({
       redact: z
