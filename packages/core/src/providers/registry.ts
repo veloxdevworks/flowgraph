@@ -86,6 +86,13 @@ export function validatePluginProviderOptions<Options = unknown>(
   return { ok: errors.length === 0, options: parsed as Options, errors, warnings };
 }
 
+/**
+ * Build a plugin provider's adapter. `apiKeyEnv` is read once, here, from `opts.env` or the current
+ * invocation environment ({@link currentEnvironment}), and handed to the plugin's `create`, which
+ * keeps it for the adapter's lifetime: the compiler calls this at compile time, so a host that sets
+ * provider keys with `withEnvironment` must compile the graph inside the run's environment (not once
+ * outside it and reuse the result across environments).
+ */
 export async function createPluginProvider(
   name: string,
   cfg: PluginProviderConfig,
