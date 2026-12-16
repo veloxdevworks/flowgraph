@@ -23,6 +23,7 @@ import {
   selectRetainedCheckpointIds,
   resolveCheckpointRetention,
   threadDeletionRequested,
+  failedDeletionRequested,
   type ActiveThreadMark,
   type CheckpointRetentionInput,
   type CheckpointThreadStatus,
@@ -46,6 +47,8 @@ interface ThreadRec {
   updatedAt: number;
   deletable: boolean;
   finishedTtlMs: number | null;
+  /** Set on deletable failed rows: the policy's `failedTtl`. */
+  failedTtlMs: number | null;
   maxFinished: number | null;
   activeMark: string | null;
   /** Set on active rows: the policy's `activeTtl` (0 when it has none). */
@@ -158,8 +161,9 @@ export class FlowgraphMemorySaver extends MemorySaver {
 
   markThreadActive(threadId: string): ActiveThreadMark | undefined {
     const policy = this.policyFor(threadId);
-    if (!policy.enabled || !threadDeletionRequested(policy)) return undefined;
     const row = this.threads.get(threadId);
+    // A failed row is always tracked, so resuming it makes it active again even when nothing is deleted.
+    if (!policy.enabled || !(threadDeletionRequested(policy) || failedDeletionRequested(policy) || row?.status === "failed")) return undefined;
     const prior = row ? { status: row.status, updatedAt: row.updatedAt } : undefined;
     const mark = crypto.randomUUID();
     const markedAt = this.clock();
@@ -228,7 +232,12 @@ export class FlowgraphMemorySaver extends MemorySaver {
   async noteThreadStatus(threadId: string, status: CheckpointThreadStatus, now = this.clock()): Promise<void> {
     const policy = this.policyFor(threadId);
     if (!policy.enabled) return;
-    if (status === "paused") this.pinHead(threadId, now);
+    if (status === "paused" || status === "failed") this.pinHead(threadId, now);
+    if (status === "failed") {
+      this.touch(threadId, status, now, policy);
+      if (failedDeletionRequested(policy) && now - this.lastSweepAt >= 60_000) await this.sweep(now);
+      return;
+    }
     if (!threadDeletionRequested(policy)) return;
     this.touch(threadId, status, now, policy);
     if (status !== "finished") return;
@@ -250,6 +259,11 @@ export class FlowgraphMemorySaver extends MemorySaver {
       return !!live && live.deletable && live.status === "finished" && live.updatedAt === seenUpdatedAt;
     };
     for (const [threadId, row] of [...this.threads]) {
+      if (row.deletable && row.status === "failed" && row.failedTtlMs !== null && now - row.updatedAt >= row.failedTtlMs) {
+        const live = this.threads.get(threadId);
+        if (!this.runs.held(threadId) && live?.status === "failed" && live.updatedAt === row.updatedAt) await this.deleteThread(threadId);
+        continue;
+      }
       if (!row.deletable || row.status !== "finished" || row.finishedTtlMs === null) continue;
       if (now - row.updatedAt < row.finishedTtlMs) continue;
       if (!stillFinished(threadId, row.updatedAt)) continue;
@@ -300,6 +314,7 @@ export class FlowgraphMemorySaver extends MemorySaver {
         updatedAt: row.updatedAt,
         deletable: true,
         finishedTtlMs: policy.finishedTtlMs,
+        failedTtlMs: null,
         maxFinished: policy.maxFinishedThreads,
         activeMark: null,
         activeTtlMs: null,
@@ -350,14 +365,15 @@ export class FlowgraphMemorySaver extends MemorySaver {
     policy: ResolvedCheckpointRetention,
     activeMark: string | null = null,
   ): void {
-    const deletable = status === "finished" && threadDeletionRequested(policy);
+    const deletable = (status === "finished" && threadDeletionRequested(policy)) || (status === "failed" && failedDeletionRequested(policy));
     // An active row carries the policy a sweep applies if its run is abandoned.
-    const keepsPolicy = deletable || status === "active";
+    const keepsPolicy = (deletable && status !== "failed") || status === "active";
     this.threads.set(threadId, {
       status,
       updatedAt,
       deletable,
       finishedTtlMs: keepsPolicy ? policy.finishedTtlMs : null,
+      failedTtlMs: status === "failed" && deletable ? policy.failedTtlMs : null,
       maxFinished: keepsPolicy ? policy.maxFinishedThreads : null,
       activeMark,
       activeTtlMs: status === "active" ? (policy.activeTtlMs ?? 0) : null,

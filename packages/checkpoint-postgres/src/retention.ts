@@ -17,6 +17,7 @@ import {
   abandonedFallbackCutoff,
   selectRetainedCheckpointIds,
   threadDeletionRequested,
+  failedDeletionRequested,
   defaultThreadRunOwner,
   type ThreadRunOwner,
   type ThreadRunInfo,
@@ -63,7 +64,7 @@ export async function migratePostgresCheckpointRetention(pool: pg.Pool, schema: 
       `SELECT MAX(version) AS v FROM ${s}.fg_schema_migrations WHERE component = 'checkpoint'`,
     );
     const current = currentRow.rows[0]?.v ?? 0;
-    const latest = 6;
+    const latest = 7;
     if (current > latest) {
       throw new Error(
         `postgres schema ${schema}: checkpoint schema version ${current} is newer than this flowgraph supports (${latest}); upgrade flowgraph`,
@@ -139,6 +140,22 @@ export async function migratePostgresCheckpointRetention(pool: pg.Pool, schema: 
     if (current < 6) {
       await client.query(`ALTER TABLE ${s}.fg_thread_run_claims ADD COLUMN owner JSONB`);
       await client.query(`INSERT INTO ${s}.fg_schema_migrations (component, version, applied_at) VALUES ('checkpoint', 6, $1)`, [Date.now()]);
+      applied += 1;
+    }
+    if (current < 7) {
+      // Adds the `failed` thread status and the TTL a failed row carries. A build that predates this version
+      // refuses the schema at open (newer checkpoint schema), so it never meets a row it cannot place.
+      await client.query(`ALTER TABLE ${s}.fg_checkpoint_threads DROP CONSTRAINT IF EXISTS fg_checkpoint_threads_status_check`);
+      await client.query(
+        `ALTER TABLE ${s}.fg_checkpoint_threads ADD CONSTRAINT fg_checkpoint_threads_status_check
+           CHECK (status IN ('active', 'paused', 'finished', 'failed'))`,
+      );
+      await client.query(`ALTER TABLE ${s}.fg_checkpoint_threads ADD COLUMN IF NOT EXISTS failed_ttl_ms BIGINT`);
+      await client.query(
+        `CREATE INDEX IF NOT EXISTS fg_checkpoint_threads_failed
+           ON ${s}.fg_checkpoint_threads (updated_at) WHERE status = 'failed'`,
+      );
+      await client.query(`INSERT INTO ${s}.fg_schema_migrations (component, version, applied_at) VALUES ('checkpoint', 7, $1)`, [Date.now()]);
       applied += 1;
     }
     const usageVersion = Number((await client.query<{ v: number | null }>(
@@ -283,7 +300,7 @@ export class FlowgraphPostgresSaver extends PostgresSaver {
    * it is still that finished record. A run that marked the thread active
    * first is left alone, including from another saver on this database.
    */
-  private async deleteFinishedIfUnchanged(threadId: string, updatedAt: number): Promise<void> {
+  private async deleteFinishedIfUnchanged(threadId: string, updatedAt: number, status: "finished" | "failed" = "finished"): Promise<void> {
     if (this.runs.held(threadId)) return;
     // A missing fg_memory_threads aborts the transaction if the DELETE runs
     // inside it. Look the table up before BEGIN. Retry a deadlock; replicas
@@ -303,7 +320,7 @@ export class FlowgraphPostgresSaver extends PostgresSaver {
           [threadId],
         );
         const row = locked.rows[0];
-        if (!row || row.status !== "finished" || Number(row.deletable) !== 1 || Number(row.updated_at) !== updatedAt) {
+        if (!row || row.status !== status || Number(row.deletable) !== 1 || Number(row.updated_at) !== updatedAt) {
           await client.query("COMMIT");
           return;
         }
@@ -442,7 +459,7 @@ export class FlowgraphPostgresSaver extends PostgresSaver {
       const removed = !!(await client.query(`DELETE FROM ${this.q}.fg_thread_run_claims WHERE thread_id = $1 AND token = $2`, [threadId, token])).rowCount;
       if (removed) await client.query(
         `UPDATE ${this.q}.fg_checkpoint_threads SET status = 'paused', updated_at = $1, deletable = 0,
-         finished_ttl_ms = NULL, max_finished = NULL, active_mark = NULL, active_ttl_ms = NULL
+         finished_ttl_ms = NULL, max_finished = NULL, failed_ttl_ms = NULL, active_mark = NULL, active_ttl_ms = NULL
          WHERE thread_id = $2 AND status = 'active'`, [this.clock(), threadId],
       );
       await client.query("COMMIT"); return removed;
@@ -508,11 +525,13 @@ export class FlowgraphPostgresSaver extends PostgresSaver {
       return;
     }
     const policy = this.policyFor(threadId);
-    const deletable = prior.status === "finished" && threadDeletionRequested(policy) ? 1 : 0;
+    const finished = prior.status === "finished" && threadDeletionRequested(policy);
+    const failed = prior.status === "failed" && failedDeletionRequested(policy);
+    const deletable = finished || failed ? 1 : 0;
     await this.db().query(
       `UPDATE ${this.q}.fg_checkpoint_threads
        SET status = $2, updated_at = $3, deletable = $4, finished_ttl_ms = $5, max_finished = $6,
-           active_mark = NULL, active_ttl_ms = NULL
+           failed_ttl_ms = $9, active_mark = NULL, active_ttl_ms = NULL
        WHERE thread_id = $1 AND status = 'active' AND active_mark = $7
          AND ($8::bigint IS NULL OR updated_at = $8::bigint)`,
       [
@@ -520,10 +539,11 @@ export class FlowgraphPostgresSaver extends PostgresSaver {
         prior.status,
         prior.updatedAt,
         deletable,
-        deletable ? policy.finishedTtlMs : null,
-        deletable ? policy.maxFinishedThreads : null,
+        finished ? policy.finishedTtlMs : null,
+        finished ? policy.maxFinishedThreads : null,
         activeMark,
         at,
+        failed ? policy.failedTtlMs : null,
       ],
     );
   }
@@ -533,7 +553,7 @@ export class FlowgraphPostgresSaver extends PostgresSaver {
     const result = await this.db().query(
       `UPDATE ${this.q}.fg_checkpoint_threads
        SET status = 'paused', updated_at = $1, deletable = 0, finished_ttl_ms = NULL, max_finished = NULL,
-           active_ttl_ms = NULL
+           failed_ttl_ms = NULL, active_ttl_ms = NULL
        WHERE thread_id = $2 AND status = 'active' AND active_mark = $3`,
       [now, threadId, activeMark],
     );
@@ -547,7 +567,7 @@ export class FlowgraphPostgresSaver extends PostgresSaver {
     const result = await this.db().query(
       `UPDATE ${this.q}.fg_checkpoint_threads
        SET status = 'active', updated_at = $1, deletable = 0, finished_ttl_ms = $2, max_finished = $3,
-           active_ttl_ms = $4
+           failed_ttl_ms = NULL, active_ttl_ms = $4
        WHERE thread_id = $5 AND status = 'paused' AND active_mark = $6`,
       [this.clock(), policy.finishedTtlMs, policy.maxFinishedThreads, policy.activeTtlMs ?? 0, threadId, activeMark],
     );
@@ -565,8 +585,16 @@ export class FlowgraphPostgresSaver extends PostgresSaver {
   async noteThreadStatus(threadId: string, status: CheckpointThreadStatus, now = this.clock()): Promise<void> {
     const policy = this.policyFor(threadId);
     if (!policy.enabled) return;
-    if (status === "paused") await this.pinHead(threadId, now);
+    // A failed thread is resumable, so its head is pinned like a paused one's.
+    if (status === "paused" || status === "failed") await this.pinHead(threadId, now);
     await this.touch(threadId, status, now, policy);
+    if (status === "failed") {
+      if (failedDeletionRequested(policy) && now - this.lastSweepAt >= 60_000) {
+        this.lastSweepAt = now;
+        await this.sweep(now);
+      }
+      return;
+    }
     if (status !== "finished") return;
     const cap = policy.maxFinishedThreads;
     let overCap = false;
@@ -595,6 +623,16 @@ export class FlowgraphPostgresSaver extends PostgresSaver {
       const ttl = Number(row.finished_ttl_ms);
       if (!Number.isFinite(ttl) || now - Number(row.updated_at) < ttl) continue;
       await this.deleteFinishedIfUnchanged(row.thread_id, Number(row.updated_at));
+    }
+    const failedRows = await this.db().query<ThreadRow & { failed_ttl_ms: string | number | null }>(
+      `SELECT thread_id, status, updated_at, finished_ttl_ms, max_finished, deletable, failed_ttl_ms
+       FROM ${this.q}.fg_checkpoint_threads
+       WHERE deletable = 1 AND status = 'failed' AND failed_ttl_ms IS NOT NULL`,
+    );
+    for (const row of failedRows.rows) {
+      const ttl = Number(row.failed_ttl_ms);
+      if (!Number.isFinite(ttl) || now - Number(row.updated_at) < ttl) continue;
+      await this.deleteFinishedIfUnchanged(row.thread_id, Number(row.updated_at), "failed");
     }
     const capped = await this.db().query<ThreadRow>(
       `SELECT thread_id, status, updated_at, finished_ttl_ms, max_finished, deletable
@@ -713,19 +751,22 @@ export class FlowgraphPostgresSaver extends PostgresSaver {
     db: { query: pg.Pool["query"] } = this.db(),
     keepActiveMark = false,
   ): Promise<void> {
-    const deletable = status === "finished" && threadDeletionRequested(policy) ? 1 : 0;
+    const failed = status === "failed" && failedDeletionRequested(policy);
+    const deletable = (status === "finished" && threadDeletionRequested(policy)) || failed ? 1 : 0;
     // An active row carries the policy a sweep applies if its run is abandoned.
     const active = status === "active";
+    const keepsFinished = (deletable === 1 && !failed) || active;
     await db.query(
       `INSERT INTO ${this.q}.fg_checkpoint_threads AS t
-         (thread_id, status, updated_at, deletable, finished_ttl_ms, max_finished, active_mark, active_ttl_ms)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         (thread_id, status, updated_at, deletable, finished_ttl_ms, max_finished, active_mark, active_ttl_ms, failed_ttl_ms)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $10)
        ON CONFLICT (thread_id) DO UPDATE SET
          status = EXCLUDED.status,
          updated_at = EXCLUDED.updated_at,
          deletable = EXCLUDED.deletable,
          finished_ttl_ms = EXCLUDED.finished_ttl_ms,
          max_finished = EXCLUDED.max_finished,
+         failed_ttl_ms = EXCLUDED.failed_ttl_ms,
          active_mark = CASE WHEN $9::boolean AND t.status = 'active' THEN t.active_mark ELSE EXCLUDED.active_mark END,
          active_ttl_ms = EXCLUDED.active_ttl_ms`,
       [
@@ -733,11 +774,12 @@ export class FlowgraphPostgresSaver extends PostgresSaver {
         status,
         now,
         deletable,
-        deletable || active ? policy.finishedTtlMs : null,
-        deletable || active ? policy.maxFinishedThreads : null,
+        keepsFinished ? policy.finishedTtlMs : null,
+        keepsFinished ? policy.maxFinishedThreads : null,
         activeMark,
         active ? (policy.activeTtlMs ?? 0) : null,
         keepActiveMark,
+        failed ? policy.failedTtlMs : null,
       ],
     );
   }

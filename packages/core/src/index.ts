@@ -136,6 +136,7 @@ export {
   retentionStatusForRun,
   selectRetainedCheckpointIds,
   threadDeletionRequested,
+  failedDeletionRequested,
 } from "./checkpoint/retention.js";
 export type {
   ActiveRowPolicy,

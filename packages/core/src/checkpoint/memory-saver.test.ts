@@ -439,4 +439,26 @@ describe("several interrupts then a sweep", () => {
     await again.sweep(Date.now() + 2 * 60 * 60 * 1000);
     expect(again.storage[againThread]).toBeUndefined();
   });
+
+  it("keeps a failed thread until failedTtl, and a resumed failed thread is active again", async () => {
+    const keep = new FlowgraphMemorySaver(resolveCheckpointRetention({ finishedTtl: "1ms", maxFinishedThreads: 0 }));
+    await keep.put(config("bad"), checkpoint("1", { n: 1 }, { n: 1 }), meta(1));
+    await keep.noteThreadStatus("bad", retentionStatusForRun("error", true), 1);
+    expect(keep.savedThreadStatus("bad")).toEqual({ status: "failed", updatedAt: 1 });
+    await keep.sweep(Date.now() + 60_000);
+    expect(keep.storage["bad"]).toBeDefined();
+
+    const saver = new FlowgraphMemorySaver(resolveCheckpointRetention({ failedTtl: "30d" }));
+    await saver.put(config("bad"), checkpoint("1", { n: 1 }, { n: 1 }), meta(1));
+    await saver.put(config("resumed"), checkpoint("1", { n: 1 }, { n: 1 }), meta(1));
+    await saver.noteThreadStatus("bad", "failed", 0);
+    await saver.noteThreadStatus("resumed", "failed", 0);
+    const day = 86_400_000;
+    expect(saver.markThreadActive("resumed")?.prior).toEqual({ status: "failed", updatedAt: 0 });
+    await saver.sweep(30 * day - 1);
+    expect(saver.storage["bad"]).toBeDefined();
+    await saver.sweep(30 * day);
+    expect(saver.storage["bad"]).toBeUndefined();
+    expect(saver.storage["resumed"]).toBeDefined();
+  });
 });

@@ -47,6 +47,7 @@ import {
   resolveCheckpointRetention,
   retentionStatusForRun,
   type CheckpointRetentionInput,
+  type CheckpointThreadStatus,
 } from "./checkpoint/retention.js";
 import {
   appendRunIssue,
@@ -61,6 +62,7 @@ import {
   type IssueInput,
   type RunIssue,
 } from "./runtime/run-issues.js";
+import { inspectThreadLastRun } from "./runtime/thread-outcome.js";
 import { interruptNodeId, resumedGates, type ResumedGate } from "./runtime/gate-history.js";
 import { OUTPUTS_CHANNEL } from "./runtime/apply-output.js";
 import {
@@ -778,11 +780,16 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
       } catch {
         /* ignore unreadable issue logs */
       }
+      // A run that ends in a node error the checkpoint recorded (`thread inspect` says `failed`) leaves a failed thread.
+      let failedRun = false;
+      if (bookkeeping && retention && r.status === "error" && checkpointer) {
+        try { failedRun = (await inspectThreadLastRun(checkpointer, threadId)) !== undefined; } catch { /* the thread stays paused */ }
+      }
       if (retentionOpen) {
         retentionOpen = false;
         try {
           if (bookkeeping) {
-            retention?.endThreadRun?.(threadId, retentionStatusForRun(r.status), runToken, resumed ?? resumedRun());
+            retention?.endThreadRun?.(threadId, retentionStatusForRun(r.status, failedRun), runToken, resumed ?? resumedRun());
           } else {
             // This run never started. Drop its token and do not park it.
             retention?.endThreadRun?.(threadId, "active", runToken, false, true);
@@ -793,7 +800,7 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
       }
       if (retention && bookkeeping) {
         try {
-          await retention.noteThreadStatus(threadId, retentionStatusForRun(r.status));
+          await retention.noteThreadStatus(threadId, retentionStatusForRun(r.status, failedRun));
         } catch (err) {
           // Retention bookkeeping must not fail a run that already finished.
           if ((r.error as { code?: unknown } | undefined)?.code === THREAD_WAIT_NOT_RECORDED) Object.assign(r.error!, { parkError: err });
@@ -809,7 +816,7 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
     // stops before it starts, put the saved status back and drop the token.
     let enteredRun = false;
     let priorRead = false;
-    let priorStatus: { status: "active" | "paused" | "finished"; updatedAt: number } | undefined;
+    let priorStatus: { status: CheckpointThreadStatus; updatedAt: number } | undefined;
     let activeMark: string | undefined;
     let markedAt: number | undefined;
     // While this run waits in-process for an answer it writes nothing, so its
