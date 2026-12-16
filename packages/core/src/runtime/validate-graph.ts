@@ -4,6 +4,7 @@
 
 import { findMergeableRouters, hookVerbMessage, inputFieldChannel, inputValueProblem, normalizeRunsOn, type MergeSpec } from "@flowgraph/spec";
 import type { GraphSpec, Diagnostic, NodeSpec } from "@flowgraph/spec";
+import { templateStaticType } from "@flowgraph/expr";
 import { registry, type NodeRegistry } from "../registry.js";
 import { isReservedChannel, templateRootRefs } from "../node-policy.js";
 import { SANDBOX_ENFORCING_TYPES, mcpGrantMatches } from "../sandbox/profile.js";
@@ -745,6 +746,8 @@ export interface SubgraphOutputSite {
   inputKeys?: string[] | undefined;
   /** `with.entry`: the child node a fresh call starts at. */
   entry?: string | undefined;
+  /** The node's literal `input` object (values are literals or templates). Absent when `input` is not a literal object. */
+  input?: Record<string, unknown> | undefined;
 }
 
 /** Every subgraph node, including map inners and nested inline specs. */
@@ -789,6 +792,7 @@ function siteFor(node: NodeSpec, path: string, graph: GraphSpec): SubgraphOutput
     inKeys: stateMapInKeys(node.with),
     ...(literalInputKeys(node) ? { inputKeys: literalInputKeys(node) } : {}),
     ...(subgraphEntryOf(node) ? { entry: subgraphEntryOf(node) } : {}),
+    ...(isRecord((node as { input?: unknown }).input) ? { input: (node as unknown as { input: Record<string, unknown> }).input } : {}),
   };
 }
 
@@ -870,6 +874,7 @@ export function subgraphInputDiagnostics(site: SubgraphOutputSite, child: GraphS
       path: base,
     });
   }
+  diagnostics.push(...subgraphInputTypeDiagnostics(site, child, base));
   if (site.inputKeys === undefined) return diagnostics;
   const supplied = new Set([
     ...explicit,
@@ -882,6 +887,45 @@ export function subgraphInputDiagnostics(site: SubgraphOutputSite, child: GraphS
       code: "SUBGRAPH_INPUT_MISSING",
       message: `Node "${site.id}" does not supply the child graph's required input "${field.key}". Pass it with input or stateMap.in.`,
       path: base,
+    });
+  }
+  return diagnostics;
+}
+
+const TYPE_FIXES: Readonly<Record<string, (expr: string) => string>> = {
+  string: (e) => `wrap it: "{{ string(${e}) }}"`,
+  number: (e) => `wrap it: "{{ number(${e}) }}"`,
+  boolean: () => `pass a boolean, for example a comparison`,
+};
+
+/**
+ * A value the call passes whose type is known for sure (a literal, a lone `{{ }}` expression with a
+ * known result such as `len(...)`, a comparison, arithmetic, a string, or text with interpolation) but
+ * is not the type the child declares for that input. The run rejects it at the call; nothing is coerced.
+ * A value whose type depends on state is not checked.
+ */
+export function subgraphInputTypeDiagnostics(site: SubgraphOutputSite, child: GraphSpec, base: string): Diagnostic[] {
+  const diagnostics: Diagnostic[] = [];
+  if (!site.input) return diagnostics;
+  for (const field of Array.isArray(child.inputs) ? child.inputs : []) {
+    const declared = field?.type ?? "string";
+    if (!field || !Object.hasOwn(site.input, field.key) || (declared !== "string" && declared !== "number" && declared !== "boolean" && declared !== "select")) continue;
+    const value = site.input[field.key];
+    let actual: string | undefined;
+    let expr: string | undefined;
+    if (typeof value === "string") ({ type: actual, expr } = templateStaticType(value));
+    else if (typeof value === "number" || typeof value === "boolean") actual = typeof value;
+    if (!actual) continue;
+    const wanted = declared === "select" ? "string" : declared;
+    if (actual === wanted) continue;
+    const fix = expr ? TYPE_FIXES[wanted]?.(expr) : undefined;
+    diagnostics.push({
+      severity: "error",
+      code: "SUBGRAPH_INPUT_TYPE",
+      message:
+        `Node "${site.id}" passes input "${field.key}" as a ${actual}${expr ? ` (\`${expr}\`)` : ""}, but the child graph declares it as type ${declared}; ` +
+        `the call is rejected at run time and nothing is converted${fix ? `. To fix: ${fix}` : ""}.`,
+      path: `${base}.input.${field.key}`,
     });
   }
   return diagnostics;

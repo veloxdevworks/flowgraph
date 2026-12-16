@@ -61,9 +61,18 @@ describe("flowgraph resume and graph changes", () => {
     await writeFile(join(dir, "s.graph.yaml"), graph("Second?"));
     const resumed = cli("resume", "s.graph.yaml", "--thread", "t3", "--resume", "false", "--json", "--actor", "carol");
     expect(resumed.stderr).toContain("GRAPH_CHANGED_SINCE_START");
-    const events = resumed.stdout.trim().split("\n").map((l) => JSON.parse(l) as { type: string; data: Record<string, unknown> });
+    const events = resumed.stdout.trim().split("\n").map((l) => JSON.parse(l) as { type: string; runId: string; invocationId?: string; seq: number; data: Record<string, unknown> });
     const changed = events.find((e) => e.type === "custom.graph.changed");
-    expect(changed?.data).toMatchObject({ threadId: "t3", startedHash: first.hash });
+    expect(changed?.data).toMatchObject({ threadId: "t3", startedHash: first.hash, originalHash: first.hash });
+    // Inside the invocation: the run's id, the call's invocation id, and after run.start.
+    const start = events.find((e) => e.type === "run.start")!;
+    expect(changed?.runId).toBe(start.runId);
+    expect(changed?.invocationId).toBe(start.invocationId);
+    expect(start.invocationId).toBeTruthy();
+    expect(changed!.seq).toBeGreaterThan(start.seq);
+    expect(events.find((e) => e.type === "run.issue")?.data).toMatchObject({ code: "GRAPH_CHANGED_SINCE_START", severity: "warning" });
+    const logged = (await readFile(join(dir, ".flowgraph", "runs", "t3", "issues.jsonl"), "utf8")).trim().split("\n").map((l) => JSON.parse(l));
+    expect(logged).toMatchObject([{ code: "GRAPH_CHANGED_SINCE_START", severity: "warning" }]);
     expect(events.find((e) => e.type === "interrupt.resumed" && e.data["actor"] === "carol")).toBeTruthy();
 
     const after = JSON.parse(await readFile(recordFile, "utf8"));

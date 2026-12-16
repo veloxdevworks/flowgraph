@@ -207,7 +207,7 @@ providers:
 | | Claude Code | Codex | Grok Build | Cursor Agent |
 |---|---|---|---|---|
 | `with.thinking.effort` | `--effort` | `-c model_reasoning_effort` (`max` → `xhigh`) | `--effort` | — |
-| `tools.builtin` | `--allowedTools` (Read, Edit, Write, Bash, Glob, Grep, WebSearch, WebFetch, NotebookEdit, TodoWrite, Task) | — | — | — |
+| `tools.builtin` | `--allowedTools` and `--tools` (Read, Edit, Write, Bash, Glob, Grep, WebSearch, WebFetch, NotebookEdit, TodoWrite, Task) | — | — | — |
 | `tools.mcp` | `--mcp-config` (a 0600 temp file) + `--strict-mcp-config`, tools allowed as `mcp__<server>__<tool>` | — | — | — |
 | `tools.function/skill/node` | — | — | — | — |
 | `with.images` | — | — | — | — |
@@ -259,7 +259,7 @@ Every adapter declares what it supports in `capabilities`: `path` (`sdk`, `api` 
 
 Wraps `@anthropic-ai/claude-agent-sdk` (`query({ prompt, options })`). Maps:
 
-- `tools.builtin` → `options.allowedTools` (`Read`, `Edit`, `Bash`, `Glob`, `Grep`, `WebSearch`, `WebFetch`, `Skill`, ...).
+- `tools.builtin` → `options.allowedTools` (pre-approval) and `options.tools` (the builtins offered: exactly the node's, so a node that lists `[Read, Grep, Glob]` is never offered `Bash`, and a node that lists none is offered no builtins; flowgraph's own tools come through `mcpServers`) (`Read`, `Edit`, `Bash`, `Glob`, `Grep`, `WebSearch`, `WebFetch`, `Skill`, ...).
 - `tools.skill/node` → in-process SDK MCP tools (`createSdkMcpServer` / `tool`) that call back into flowgraph.
 - `tools.mcp` → MCP server config.
 - `schema` → structured output via a final tool/`output` contract.

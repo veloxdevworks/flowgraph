@@ -601,10 +601,6 @@ program
       ...mcpOpt,
     });
 
-    if (sourceCheck.status === "changed" && !opts.list) {
-      compiled.events.emit("custom.graph.changed", { threadId: opts.thread, code: "GRAPH_CHANGED_SINCE_START", recordedAt: sourceCheck.recordedAt, startedHash: sourceCheck.startedHash, currentHash: sourceCheck.currentHash, graphPath: path.resolve(cwd, graphPath) });
-    }
-
     const snap = await compiled.getState(opts.thread, { applyWaitTimeouts: false });
     if (!snap) {
       await closeMcpHub(mcpOpt.mcp);
@@ -643,7 +639,7 @@ program
     if (!opts.from) await recordGraphSource(executionWorkspace, opts.thread, path.resolve(cwd, graphPath), sourceHash, "resume");
 
     const policy = opts.onInterrupt ?? "fail";
-    const resumeOpts: ResumeOptions = { threadId: opts.thread, resume: resumeValue, onInterrupt: policy, ...(opts.actor ? { actor: opts.actor } : {}), ...(opts.replayWorkspace?{replayWorkspace:path.resolve(cwd,opts.replayWorkspace)}:{}) };
+    const resumeOpts: ResumeOptions = { threadId: opts.thread, resume: resumeValue, onInterrupt: policy, ...(sourceCheck.status === "changed" ? { graphChanged: { recordedAt: sourceCheck.recordedAt, startedHash: sourceCheck.startedHash, currentHash: sourceCheck.currentHash, ...(sourceCheck.originalHash ? { originalHash: sourceCheck.originalHash } : {}), graphPath: path.resolve(cwd, graphPath), message: graphChangedMessage(opts.thread, sourceCheck) } } : {}), ...(opts.actor ? { actor: opts.actor } : {}), ...(opts.replayWorkspace?{replayWorkspace:path.resolve(cwd,opts.replayWorkspace)}:{}) };
     if (policy === "prompt") resumeOpts.resolveInterrupt = promptResolver;
     let result;
     try {

@@ -288,6 +288,7 @@ describe("createCliProvider", () => {
     const args = (execFileFn.mock.calls[0] as unknown[])[1] as string[];
     expect(args).toEqual(expect.arrayContaining(["--effort", "high", "--strict-mcp-config"]));
     expect(args[args.indexOf("--allowedTools") + 1]).toBe("Read,Bash,mcp__atlassian__search");
+    expect(args[args.indexOf("--tools") + 1]).toBe("Read,Bash");
     expect(mcpConfig).toEqual({ mcpServers: { atlassian: { type: "http", url: "https://mcp.example/sse", headers: { Authorization: "Bearer t" } } } });
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("browser:open, lookup"));
   });

@@ -55,6 +55,8 @@ import {
   issueDedupeKey,
   lastErrorOf,
   readRunIssues,
+  reportsFailure,
+  runFailureIssue,
   summarizeIssues,
   runIssuesKey,
   stampIssue,
@@ -338,6 +340,24 @@ export interface ResumeOptions {
    * history (`__gateHistory`) and on the `interrupt.resumed` event.
    */
   actor?: string;
+  /**
+   * The host found the graph differs from the one this thread last ran on. The run records it as a
+   * `GRAPH_CHANGED_SINCE_START` warning issue and emits `custom.graph.changed`, both inside this
+   * invocation right after `run.start`, so they carry its run id, invocation id and sequence.
+   */
+  graphChanged?: GraphChangedNotice;
+}
+
+export interface GraphChangedNotice {
+  /** When the graph was last recorded for the thread (the previous segment). */
+  recordedAt: string;
+  /** Hash of the graph the previous segment ran on, which the current graph differs from. */
+  startedHash: string;
+  currentHash: string;
+  /** Hash of the graph the thread first started on, when the host recorded segments. */
+  originalHash?: string | undefined;
+  graphPath?: string | undefined;
+  message?: string | undefined;
 }
 
 /** Continue a paused (or checkpointed) thread from its next nodes — not HITL resume. */
@@ -769,6 +789,28 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
       try { return summarizeIssues(dedupeIssues([...compileIssues, ...readRunIssues(workspace, runIssuesKey({ threadId, runId }))])); }
       catch { return summarizeIssues(compileIssues); }
     };
+    // The node whose unrecovered failure ended the run, for the failure issue.
+    let failedNodeId: string | undefined;
+    unsubs.push(events.subscribe((ev) => {
+      if (ev.type !== "node.error" || (ev.threadId !== undefined && ev.threadId !== threadId) || ev.scope.subgraph) return;
+      const d = ev.data as { nodeId?: unknown; routed?: unknown; swallowed?: unknown } | undefined;
+      if (d && typeof d.nodeId === "string" && d.routed === undefined && !d.swallowed) failedNodeId = d.nodeId;
+    }));
+    // A failed run carries its error as an error-severity issue (log, `run.issue`, issue counts), once:
+    // not again when a node already raised an issue for the same failure. Returns the counts for `run.error`.
+    const recordRunFailure = (info: { code: string; message: string }, nodeId?: string) => {
+      const nid = nodeId ?? failedNodeId;
+      const nodeType = nid ? graphSpec.nodes.find((n) => n.id === nid)?.type : undefined;
+      const issue = runFailureIssue(info, { nodeId: nid, nodeType });
+      const key = runIssuesKey({ threadId, runId });
+      try {
+        if (!reportsFailure([...compileIssues, ...readRunIssues(workspace, key)], issue)) {
+          try { appendRunIssue(workspace, key, issue); } catch { /* the event still reports it */ }
+          events.emit("run.issue", issue, nid ? { nodeId: nid, ...(nodeType ? { nodeType } : {}) } : {});
+        }
+      } catch { /* reporting the failure must not replace it */ }
+      return runIssueSummary();
+    };
     const finish = async (r: RunResult, bookkeeping = true, resumed?: boolean): Promise<RunResult> => {
       const invocationId = currentInvocationId();
       if (invocationId !== undefined) r.invocationId = invocationId;
@@ -982,6 +1024,24 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
       ...(mode === "resume" && runScope.resume?.current ? { resumedAt: runScope.resume.current.resumedAt, ...(actor ? { actor } : {}) } : {}),
       ...resumedGateFields(answeredGates),
     }, answeredGates.length === 1 && answeredGates[0]!.nodeId ? { nodeId: answeredGates[0]!.nodeId } : {});
+    const changed = (runOpts as ResumeOptions).graphChanged;
+    if (changed && mode === "resume") {
+      const message = changed.message ?? `GRAPH_CHANGED_SINCE_START: the graph or a file it uses changed since thread "${threadId}" was recorded (${changed.recordedAt}). Resuming on the current graph; a node it no longer has cannot continue.`;
+      const issue = stampIssue(
+        {
+          code: ISSUE_CODE.GRAPH_CHANGED_SINCE_START,
+          severity: "warning",
+          message,
+          impact: "The thread resumes on a different graph than it last ran on; a node it no longer has cannot continue.",
+          remediation: "Restore the graph, or resume with --require-same-graph to refuse a changed graph.",
+          detail: { recordedAt: changed.recordedAt, startedHash: changed.startedHash, currentHash: changed.currentHash, ...(changed.originalHash ? { originalHash: changed.originalHash } : {}) },
+        },
+        {},
+      );
+      events.emit("custom.graph.changed", { threadId, code: ISSUE_CODE.GRAPH_CHANGED_SINCE_START, recordedAt: changed.recordedAt, startedHash: changed.startedHash, currentHash: changed.currentHash, ...(changed.originalHash ? { originalHash: changed.originalHash } : {}), ...(changed.graphPath ? { graphPath: changed.graphPath } : {}) });
+      try { appendRunIssue(workspace, runIssuesKey({ threadId, runId }), issue); } catch { /* the event still reports it */ }
+      events.emit("run.issue", issue);
+    }
     // Emitted once per expiry: the timeout answer consumes the gate under this run's claim.
     if (mode === "resume") {
       for (const gate of expiredGates(payload, pendingResumeInterrupts)) {
@@ -1028,7 +1088,7 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
           "retention" in retention &&
           (retention as { retention?: { enabled?: boolean } }).retention?.enabled !== false;
         const error = checkpointPrunedError(threadId, requestedCheckpoint, { retention: retentionOn });
-        events.emit("run.error", { ...errorInfo(error), durationMs: Date.now() - startMs });
+        events.emit("run.error", { ...errorInfo(error), issues: recordRunFailure(errorInfo(error)), durationMs: Date.now() - startMs });
         // Do not record this as a pause. The outer exit restores the saved status.
         return finish({ status: "error", state: {}, runId, threadId, error, durationMs: Date.now() - startMs }, false, false);
       }
@@ -1180,7 +1240,7 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
               nodeId ? { nodeId } : {},
             );
           }
-          events.emit("run.error", { message, error: message, code:"RESUME_ATTEMPTS_EXHAUSTED", durationMs: Date.now() - startMs });
+          events.emit("run.error", { message, error: message, code:"RESUME_ATTEMPTS_EXHAUSTED", issues: recordRunFailure({ message, code: "RESUME_ATTEMPTS_EXHAUSTED" }), durationMs: Date.now() - startMs });
           return finish({
             status: "error",
             state: clean,
@@ -1354,7 +1414,8 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
         try { await hooks.run("run:error", { state: {}, run: runMeta, payload: { error } }); } catch { /* ignore */ }
       }
       const terminal = flowFailure(error);
-      events.emit("run.error", { ...errorInfo(error), ...(terminal ? { code: terminal.code, reason: terminal.reason } : {}), durationMs: Date.now() - startMs });
+      const failure = { ...errorInfo(error), ...(terminal ? { code: terminal.code } : {}) };
+      events.emit("run.error", { ...failure, ...(terminal ? { reason: terminal.reason } : {}), issues: recordRunFailure(failure), durationMs: Date.now() - startMs });
       await maybeTerminateServices(graphSpec, threadId, undefined, opts.nodePolicy, assembled.compileRegistry);
       // A thread that moved on belongs to someone else now: release this run
       // without writing its status over theirs.

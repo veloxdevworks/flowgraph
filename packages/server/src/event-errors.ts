@@ -162,7 +162,15 @@ export class ErrorMasker {
         }
         return internalErrorMessage(errorId);
       }
-      return mapChildren(v, depth, (item) => walk(item, depth + 1));
+      const out = mapChildren(v, depth, (item) => walk(item, depth + 1));
+      // An issue whose message was masked keeps no errno name as its code either.
+      if (out !== v && out && typeof out === "object" && !Array.isArray(out)) {
+        const o = out as Record<string, unknown>;
+        if (typeof o["code"] === "string" && ERRNO_CODES.has(o["code"]) && typeof o["message"] === "string" && o["message"].startsWith("Internal server error (error id ")) {
+          return { ...o, code: "INTERNAL_ERROR" };
+        }
+      }
+      return out;
     };
     return { value: walk(value, 0) as T, errorIds };
   }
@@ -212,6 +220,16 @@ export class ErrorMasker {
     const out = { ...(masked.value as Record<string, unknown>) };
     // A masked system error keeps no errno name either (`code: "EACCES"`), matching INTERNAL_ERROR_BODY.
     if (masked.errorIds.length > 0 && typeof out["code"] === "string" && ERRNO_CODES.has(out["code"])) out["code"] = "INTERNAL_ERROR";
+    // The run's issue counts are keyed by code: an errno name there is renamed the same way.
+    const issues = out["issues"] as { byCode?: Record<string, number> } | undefined;
+    if (masked.errorIds.length > 0 && issues?.byCode && Object.keys(issues.byCode).some((c) => ERRNO_CODES.has(c))) {
+      const byCode: Record<string, number> = {};
+      for (const [c, n] of Object.entries(issues.byCode)) {
+        const key = ERRNO_CODES.has(c) ? "INTERNAL_ERROR" : c;
+        byCode[key] = (byCode[key] ?? 0) + n;
+      }
+      out["issues"] = { ...issues, byCode };
+    }
     return { ...event, data: { ...out, ...(masked.errorIds[0] ? { errorId: masked.errorIds[0] } : {}) } };
   }
 }

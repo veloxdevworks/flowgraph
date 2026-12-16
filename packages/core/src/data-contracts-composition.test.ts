@@ -242,3 +242,50 @@ describe("output declarations and placed input", () => {
     expect(scoped(declared(body({ when: "{{ item }}" })))).toEqual([]);
   });
 });
+
+describe("static type check of subgraph inputs", () => {
+  const typed = (type: string) => child({ inputs: [{ key: "text", type, required: true }] });
+  const check = (input: Record<string, unknown>, type = "string") => validateSpec(parent({ input }, typed(type))).filter((d) => d.code === "SUBGRAPH_INPUT_TYPE");
+
+  it("rejects a value whose type is known and differs from the declared input", () => {
+    const [d] = check({ text: "{{ len(state.fixLog ?? []) }}" });
+    expect(d).toMatchObject({ severity: "error", path: "nodes.call.input.text" });
+    expect(d!.message).toContain("as a number");
+    expect(d!.message).toContain('"{{ string(len(state.fixLog ?? [])) }}"');
+    expect(check({ text: "{{ 1 + 2 * 3 }}" })).toHaveLength(1);
+    expect(check({ text: "{{ state.a == state.b }}" })).toHaveLength(1);
+    expect(check({ text: "{{ !state.a }}" })).toHaveLength(1);
+    expect(check({ text: 5 })).toHaveLength(1);
+    expect(check({ text: "{{ 'a' }}" }, "number")).toHaveLength(1);
+    expect(check({ text: "n={{ state.n }}" }, "number")).toHaveLength(1);
+    expect(check({ text: "{{ len(state.x) > 1 }}" }, "number")).toHaveLength(1);
+  });
+
+  it("accepts matching types and says nothing when the type is unknown", () => {
+    expect(check({ text: "{{ string(len(state.fixLog ?? [])) }}" })).toEqual([]);
+    expect(check({ text: "{{ 'a' + 1 }}" })).toEqual([]);
+    expect(check({ text: "round {{ len(state.x) }}" })).toEqual([]);
+    expect(check({ text: "{{ len(state.x) }}" }, "number")).toEqual([]);
+    expect(check({ text: "{{ state.word }}" })).toEqual([]);
+    expect(check({ text: "{{ state.a + 1 }}" })).toEqual([]);
+    expect(check({ text: "{{ state.a ?? 1 }}" })).toEqual([]);
+    expect(check({ text: "{{ state.a ? 1 : 'x' }}" })).toEqual([]);
+    expect(check({ text: "{{ len(state.x) }}" }, "json")).toEqual([]);
+    expect(check({ text: "{{ jsonParse(state.x) }}" }, "number")).toEqual([]);
+  });
+
+  it("checks a file-less inline child only where the declared type is a primitive", () => {
+    expect(codes(parent({ input: { text: "{{ len(state.x) }}" } }), "error")).toContain("SUBGRAPH_INPUT_TYPE");
+  });
+
+  it("suggests the conversion when the run rejects a wrong-type value", async () => {
+    const spec = graph({
+      state: { channels: { n: { type: "any" } } },
+      nodes: [{ id: "call", type: "subgraph", spec: child(), input: { text: "{{ state.n }}" } }],
+      edges: line("call"),
+    });
+    const wrong = await (await compileGraph(spec, {})).run({ input: { n: 2 } });
+    expect(wrong.error?.message).toContain("expected a string");
+    expect(wrong.error?.message).toContain('got a number; nothing is converted: pass "{{ string(<expression>) }}"');
+  });
+});

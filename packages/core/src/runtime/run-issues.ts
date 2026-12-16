@@ -45,6 +45,7 @@ export const ISSUE_CODE = {
   CONTEXT_SUMMARY_FAILED: "CONTEXT_SUMMARY_FAILED",
   CONTEXT_HISTORY_READ_ONLY: "CONTEXT_HISTORY_READ_ONLY",
   SANDBOX_DENIED: "SANDBOX_DENIED",
+  GRAPH_CHANGED_SINCE_START: "GRAPH_CHANGED_SINCE_START",
 } as const;
 
 export type IssueInput = Omit<RunIssue, "raisedAt"> & { raisedAt?: string };
@@ -222,4 +223,32 @@ export function stampIssue(
     nodeId: input.nodeId ?? defaults.nodeId,
     nodeType: input.nodeType ?? defaults.nodeType,
   };
+}
+
+/**
+ * The error-severity issue a failed run carries, so the issue log, `run.issue` and the run's issue
+ * counts say why it stopped. Code and message come from the error; `nodeId` names the failing node
+ * when there is one.
+ */
+export function runFailureIssue(
+  error: { code: string; message: string },
+  where: { nodeId?: string | undefined; nodeType?: string | undefined } = {},
+): RunIssue {
+  return stampIssue(
+    {
+      code: error.code,
+      severity: "error",
+      message: error.message,
+      impact: "The run stopped with this error.",
+    },
+    where,
+  );
+}
+
+/**
+ * Whether `issues` already say this failure: an error-severity issue with the same message, on the same
+ * node when both name one (a routing failure records its own issue before the run fails).
+ */
+export function reportsFailure(issues: ReadonlyArray<RunIssue>, failure: RunIssue): boolean {
+  return issues.some((i) => i.severity === "error" && i.message === failure.message && (!i.nodeId || !failure.nodeId || i.nodeId === failure.nodeId));
 }
