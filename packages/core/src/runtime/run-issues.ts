@@ -44,6 +44,7 @@ export const ISSUE_CODE = {
   CONTEXT_OVER_BUDGET: "CONTEXT_OVER_BUDGET",
   CONTEXT_SUMMARY_FAILED: "CONTEXT_SUMMARY_FAILED",
   CONTEXT_HISTORY_READ_ONLY: "CONTEXT_HISTORY_READ_ONLY",
+  SANDBOX_DENIED: "SANDBOX_DENIED",
 } as const;
 
 export type IssueInput = Omit<RunIssue, "raisedAt"> & { raisedAt?: string };
