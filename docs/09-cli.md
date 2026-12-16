@@ -70,6 +70,7 @@ flowgraph run ./triage.graph.yaml \
 | `--thread <id>` | Checkpoint/resume key (required for durable HITL flows). |
 | `--stream` | Pretty-print live events to the terminal. |
 | `--json` | Emit events as JSONL on stdout (machine-readable). |
+| `--json-max-field <bytes>` | With `--json`: cut large fields in `node.end`, `node.output`, `interrupt.raised` and `run.end` (default `8192`; `0` keeps everything). See [Event size](#event-size-under---json). |
 | `--on-interrupt <policy>` | `prompt` \| `fail` (default) \| `approve` \| `webhook`. |
 | `--no-mcp-oauth` | Do not open a browser for MCP OAuth; fail if tokens are missing (CI-safe). |
 | `--targets <file>` | YAML or JSON topology naming the workers that `runsOn` nodes may be placed on ([ADR-0020](./adr/0020-node-placement.md) §4). See below. |
@@ -262,7 +263,7 @@ flowgraph resume ./graph.yaml --thread release-42 --list --json
 | `--thread <id>` | **Required.** Thread to resume. |
 | `--resume <json>` | Explicit JSON answer. Required for a pending human gate; `false` / `null` deny rather than approve. |
 | `--list` | Read-only: list pending interrupt ids and exit, including overdue waits; `--json` prints one JSON document. |
-| `--stream` / `--json` | Same as `run`. |
+| `--stream` / `--json` / `--json-max-field` | Same as `run`. |
 | `--on-interrupt <policy>` | Policy if the run interrupts again. `approve` supplies `{decision:"approve"}` for review gates and `true` for approvals; question/choice/form gates require an explicit answer. |
 | `--actor <name>` | Who is answering. Recorded as given (not verified) with the time in the thread's gate history and on the `interrupt.resumed` event. |
 | `--from <checkpoint-id>` | Resume from a historical checkpoint; already-recorded decisions cannot be replaced. Fork before the gate instead. |
@@ -340,6 +341,19 @@ limits console logs to warnings/errors; `FLOWGRAPH_LOG_LEVEL=silent` suppresses
 console logging while structured log events remain available. Failed runs print
 the thread id and known usage with pending/unknown/unpriced counts on stderr.
 Use terminal run event `data.usage` for machine-readable cumulative totals.
+
+Every event has a `seq` that is unique and increasing within the process, with no gap inside one run's stream: an event that comes from inside a `subgraph` node keeps the number it was given there. Such an event carries `scope.parentNodeId` (the subgraph node that hosts it) and `scope.subgraph` (the chain of subgraph node ids, outermost first, joined with `/`); `scope.parentSpanId` is the same node. `log` events written by a node (for example the shell node's `shell exec`) carry that node's `scope.nodeId` and `nodeType`. `interrupt.raised` and `interrupt.resumed` carry `scope.nodeId` of the gate; `interrupt.resumed` also has `interruptId`, `nodeId`, `decision` and `feedback` (cut at 2048 characters), as in the thread's gate history, and an `answers` list when one answer resolved several gates. `run.end` has `issues: { total, bySeverity, byCode }`, counted over the thread's `issues.jsonl` including earlier resume segments. A usage receipt's `costUSD` from the Claude provider has `costSource: "sdk-estimate"` (the Agent SDK's own estimate, not a bill) and `sdkVersion`.
+
+#### Event size under `--json`
+
+`--json` cuts large fields before it writes them, so a run with a big diff or big state does not produce megabytes of events. It applies to `node.end`, `node.output`, `interrupt.raised` (including `data.interrupts[].payload.data.diff.patch`) and `run.end` (the full state). The limit is `--json-max-field <bytes>`, default `8192`:
+
+- A string longer than the limit becomes `{"__truncated": true, "originalBytes": 275000, "preview": "<first 8192 characters>"}`.
+- An array whose JSON is longer than the limit keeps its first three items and, when it had more, ends with `{"__truncated": true, "originalBytes": n, "length": total, "kept": 3}`. It is still an array.
+- Objects are walked, so one large field does not hide the rest.
+- `--json-max-field 0` writes events whole.
+
+Only the written events are cut. Checkpointed state, `thread inspect`, the final result and `issues.jsonl` are unchanged, and in-process event subscribers still get whole events (`sizeLimitedSink` from `@flowgraph/core` applies the same policy to a sink of your own).
 Custom imported code must likewise keep arbitrary console output off stdout
 when it participates in a JSONL CLI run.
 

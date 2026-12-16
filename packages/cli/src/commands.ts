@@ -3,7 +3,7 @@ import { Command } from "commander";
 import pc from "picocolors";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { graphEdges, loadGraph, readThreadWorkspace, resolveGraphWorkspace, validateSpec, memoryHostDiagnostics, hostSupportDiagnostics, mcpHostDiagnostics, compileGraph, DryRun, consoleSink, loadGraphImports, readGraphImportAliases, withUnresolvedImports, preflightGraphSkills, preflightGraphAgents, preflightGraphRequires, graphWithAgentDefaults, mcpHostView, closeWebhookServers, PlacementUnsatisfiedError, decodeCliInput, resolveGraphInput, isInputValidationError, type RunOptions, type ResumeOptions, type InterruptInfo, type RunResult } from "@flowgraph/core";
+import { graphEdges, loadGraph, readThreadWorkspace, resolveGraphWorkspace, validateSpec, memoryHostDiagnostics, hostSupportDiagnostics, mcpHostDiagnostics, compileGraph, DryRun, consoleSink, sizeLimitedSink, DEFAULT_EVENT_MAX_FIELD_BYTES, loadGraphImports, readGraphImportAliases, withUnresolvedImports, preflightGraphSkills, preflightGraphAgents, preflightGraphRequires, graphWithAgentDefaults, mcpHostView, closeWebhookServers, PlacementUnsatisfiedError, decodeCliInput, resolveGraphInput, isInputValidationError, type RunOptions, type ResumeOptions, type InterruptInfo, type RunResult } from "@flowgraph/core";
 import { isError, generateJsonSchema, type Diagnostic } from "@flowgraph/spec";
 import { buildRecoveryCommand } from "./recovery-command.js";
 import { buildMediaCommand } from "./media-command.js";
@@ -98,6 +98,13 @@ function reportInterrupts(interrupts: InterruptInfo[] | undefined, threadId: str
   } else {
     printInfo("Tip: pass --thread <id> so the run is resumable.");
   }
+}
+
+/** `--json-max-field`: a non-negative integer number of bytes; `0` keeps every field whole. */
+function parseMaxField(raw: string | undefined): number {
+  if (raw === undefined) return DEFAULT_EVENT_MAX_FIELD_BYTES;
+  if (!/^\d+$/.test(raw.trim())) throw new Error(`--json-max-field must be a non-negative integer number of bytes (got "${raw}"). Use 0 to keep every field whole.`);
+  return Number(raw.trim());
 }
 
 function reportRunResult(result: RunResult, opts: { json?: boolean; failOnIssues?: boolean; durableCheckpoint?:boolean }): void {
@@ -254,6 +261,7 @@ program
   .option("--thread <id>", "Thread ID for checkpointing/resume")
   .option("--stream", "Stream events to stdout")
   .option("--json", "Emit events as JSONL on stdout")
+  .option("--json-max-field <bytes>", `With --json: cut any string or array field of node.end, node.output, interrupt.raised and run.end larger than this (0 keeps everything)`, String(DEFAULT_EVENT_MAX_FIELD_BYTES))
   .option("--on-interrupt <policy>", "HITL policy: prompt|fail|approve|webhook", "fail")
   .option("--no-mcp-oauth", "Do not prompt for MCP OAuth on connect; fail if tokens are missing")
   .option("--fail-on-issues", "Exit 1 when the run recorded any issues")
@@ -272,6 +280,7 @@ program
       thread?: string;
       stream?: boolean;
       json?: boolean;
+      jsonMaxField?: string;
       onInterrupt?: "prompt" | "fail" | "approve" | "webhook";
       noMcpOauth?: boolean;
       failOnIssues?: boolean;
@@ -362,7 +371,7 @@ program
 
     // Build sinks
     const sinks = opts.json
-      ? [consoleSink({ format: "json" })]
+      ? [sizeLimitedSink(consoleSink({ format: "json" }), parseMaxField(opts.jsonMaxField))]
       : opts.stream
         ? [consoleSink({ format: "pretty" })]
         : [];
@@ -478,6 +487,7 @@ program
   .option("--require-same-graph", "Refuse to resume when the graph or a file it uses changed since the thread started")
   .option("--stream", "Stream events to stdout")
   .option("--json", "Emit events as JSONL on stdout")
+  .option("--json-max-field <bytes>", `With --json: cut any string or array field of node.end, node.output, interrupt.raised and run.end larger than this (0 keeps everything)`, String(DEFAULT_EVENT_MAX_FIELD_BYTES))
   .option("--on-interrupt <policy>", "HITL policy if it interrupts again: prompt|fail|approve|webhook", "fail")
   .option("--no-mcp-oauth", "Do not prompt for MCP OAuth on connect; fail if tokens are missing")
   .option("--fail-on-issues", "Exit 1 when the run recorded any issues")
@@ -495,6 +505,7 @@ program
       requireSameGraph?: boolean;
       stream?: boolean;
       json?: boolean;
+      jsonMaxField?: string;
       onInterrupt?: "prompt" | "fail" | "approve" | "webhook";
       noMcpOauth?: boolean;
       failOnIssues?: boolean;
@@ -547,7 +558,7 @@ program
     }
 
     const sinks = opts.json
-      ? [consoleSink({ format: "json" })]
+      ? [sizeLimitedSink(consoleSink({ format: "json" }), parseMaxField(opts.jsonMaxField))]
       : opts.stream
         ? [consoleSink({ format: "pretty" })]
         : [];

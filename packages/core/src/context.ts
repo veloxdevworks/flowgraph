@@ -4,7 +4,7 @@
 
 import type { RunUsage, UsageLedger } from "./usage/ledger.js";
 import type { GraphSpec } from "@flowgraph/spec";
-import type { EventBus, EventType } from "./events.js";
+import type { EventBus, EventScope, EventType } from "./events.js";
 import type { HookBus } from "./hooks/bus.js";
 import type { McpHub } from "./mcp/types.js";
 import type { SecretProvider } from "./secrets.js";
@@ -43,6 +43,8 @@ export interface Logger {
   info(msg: string, data?: Record<string, unknown>): void;
   warn(msg: string, data?: Record<string, unknown>): void;
   error(msg: string, data?: Record<string, unknown>): void;
+  /** A logger whose `log` events carry `scope` (the node that logs). Absent on hand-made loggers. */
+  scoped?(scope: EventScope): Logger;
 }
 
 export interface RunConfig {
@@ -116,13 +118,13 @@ export interface RunContext {
   memory?: ScopedMemory | undefined;
 }
 
-export function createLogger(events: EventBus, graphName: string): Logger {
+export function createLogger(events: EventBus, graphName: string, scope: EventScope = {}): Logger {
   const log = (level: string, msg: string, data?: Record<string, unknown>) => {
     const ranks: Record<string, number> = { debug: 0, info: 1, warn: 2, error: 3, silent: 4 };
     const minimum = ranks[process.env["FLOWGRAPH_LOG_LEVEL"] ?? "info"] ?? ranks.info!;
     const safe = events.redact?.({ msg, data }) as { msg: string; data?: Record<string, unknown> } | undefined;
     const message = safe?.msg ?? msg, fields = safe?.data ?? data;
-    events.emit("log", { level, msg: message, ...fields }, {});
+    events.emit("log", { level, msg: message, ...fields }, { ...scope });
     if ((ranks[level] ?? 1) < minimum) return;
     const out = `[${graphName}] ${level.toUpperCase()} ${message}`;
     if (level === "warn") console.warn(out, fields ?? "");
@@ -133,6 +135,7 @@ export function createLogger(events: EventBus, graphName: string): Logger {
     info: (msg, data) => log("info", msg, data),
     warn: (msg, data) => log("warn", msg, data),
     error: (msg, data) => log("error", msg, data),
+    scoped: (extra) => createLogger(events, graphName, { ...scope, ...extra }),
   };
 }
 

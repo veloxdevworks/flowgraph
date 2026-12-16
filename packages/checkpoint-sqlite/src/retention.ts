@@ -19,6 +19,7 @@ import {
   abandonedFallbackCutoff,
   selectRetainedCheckpointIds,
   threadDeletionRequested,
+  failedDeletionRequested,
   defaultThreadRunOwner,
   type ThreadRunOwner,
   type ThreadRunInfo,
@@ -101,6 +102,35 @@ const MIGRATION_V7 = `
 ALTER TABLE checkpoints ADD COLUMN fg_channel_versions TEXT;
 `;
 
+/**
+ * Adds the `failed` thread status. SQLite cannot change a CHECK constraint, so the table is rebuilt (this runs
+ * inside the migration transaction). `failed_ttl_ms` records `failedTtl` on a failed row the way
+ * `finished_ttl_ms` does on a finished one. A build that predates this version refuses the database at open
+ * (newer checkpoint schema), so it never writes a row this table would reject or reads one it cannot place.
+ */
+const MIGRATION_V9 = `
+CREATE TABLE fg_checkpoint_threads_v9 (
+  thread_id TEXT PRIMARY KEY,
+  status TEXT NOT NULL CHECK (status IN ('active', 'paused', 'finished', 'failed')),
+  updated_at INTEGER NOT NULL,
+  deletable INTEGER NOT NULL DEFAULT 0,
+  finished_ttl_ms INTEGER,
+  max_finished INTEGER,
+  active_mark TEXT,
+  active_ttl_ms INTEGER,
+  failed_ttl_ms INTEGER
+) WITHOUT ROWID;
+INSERT INTO fg_checkpoint_threads_v9
+  (thread_id, status, updated_at, deletable, finished_ttl_ms, max_finished, active_mark, active_ttl_ms)
+  SELECT thread_id, status, updated_at, deletable, finished_ttl_ms, max_finished, active_mark, active_ttl_ms
+  FROM fg_checkpoint_threads;
+DROP TABLE fg_checkpoint_threads;
+ALTER TABLE fg_checkpoint_threads_v9 RENAME TO fg_checkpoint_threads;
+CREATE INDEX fg_checkpoint_threads_finished ON fg_checkpoint_threads (updated_at) WHERE status = 'finished';
+CREATE INDEX fg_checkpoint_threads_active ON fg_checkpoint_threads (updated_at) WHERE status = 'active';
+CREATE INDEX fg_checkpoint_threads_failed ON fg_checkpoint_threads (updated_at) WHERE status = 'failed';
+`;
+
 interface IdRow {
   checkpoint_id: string;
 }
@@ -168,6 +198,7 @@ export function migrateSqliteCheckpointRetention(db: SqliteDatabase): number {
 
       { version: 7, sql: MIGRATION_V7 },
       { version: 8, sql: CHUNK_MIGRATION },
+      { version: 9, sql: MIGRATION_V9 },
     ];
     const latest = steps[steps.length - 1]?.version ?? 0;
     if (current > latest) {
@@ -375,7 +406,7 @@ export class FlowgraphSqliteSaver extends SqliteSaver {
       const removed = this.sqlite.prepare(`DELETE FROM fg_thread_run_claims WHERE thread_id = ? AND token = ?`).run(threadId, token).changes > 0;
       if (removed) this.sqlite.prepare(
         `UPDATE fg_checkpoint_threads SET status = 'paused', updated_at = ?, deletable = 0,
-         finished_ttl_ms = NULL, max_finished = NULL, active_mark = NULL, active_ttl_ms = NULL
+         finished_ttl_ms = NULL, max_finished = NULL, failed_ttl_ms = NULL, active_mark = NULL, active_ttl_ms = NULL
          WHERE thread_id = ? AND status = 'active'`,
       ).run(this.clock(), threadId);
       return removed;
@@ -428,11 +459,13 @@ export class FlowgraphSqliteSaver extends SqliteSaver {
       return;
     }
     const policy = this.policyFor(threadId);
-    const deletable = prior.status === "finished" && threadDeletionRequested(policy) ? 1 : 0;
+    const finished = prior.status === "finished" && threadDeletionRequested(policy);
+    const failed = prior.status === "failed" && failedDeletionRequested(policy);
+    const deletable = finished || failed ? 1 : 0;
     this.sqlite
       .prepare(
         `UPDATE fg_checkpoint_threads
-         SET status = ?, updated_at = ?, deletable = ?, finished_ttl_ms = ?, max_finished = ?,
+         SET status = ?, updated_at = ?, deletable = ?, finished_ttl_ms = ?, max_finished = ?, failed_ttl_ms = ?,
              active_mark = NULL, active_ttl_ms = NULL
          WHERE thread_id = ? AND status = 'active' AND active_mark = ? AND (? IS NULL OR updated_at = ?)`,
       )
@@ -440,8 +473,9 @@ export class FlowgraphSqliteSaver extends SqliteSaver {
         prior.status,
         prior.updatedAt,
         deletable,
-        deletable ? policy.finishedTtlMs : null,
-        deletable ? policy.maxFinishedThreads : null,
+        finished ? policy.finishedTtlMs : null,
+        finished ? policy.maxFinishedThreads : null,
+        failed ? policy.failedTtlMs : null,
         threadId,
         activeMark,
         at,
@@ -456,7 +490,7 @@ export class FlowgraphSqliteSaver extends SqliteSaver {
       .prepare(
         `UPDATE fg_checkpoint_threads
          SET status = 'paused', updated_at = ?, deletable = 0, finished_ttl_ms = NULL, max_finished = NULL,
-             active_ttl_ms = NULL
+             failed_ttl_ms = NULL, active_ttl_ms = NULL
          WHERE thread_id = ? AND status = 'active' AND active_mark = ?`,
       )
       .run(now, threadId, activeMark);
@@ -472,7 +506,7 @@ export class FlowgraphSqliteSaver extends SqliteSaver {
       .prepare(
         `UPDATE fg_checkpoint_threads
          SET status = 'active', updated_at = ?, deletable = 0, finished_ttl_ms = ?, max_finished = ?,
-             active_ttl_ms = ?
+             failed_ttl_ms = NULL, active_ttl_ms = ?
          WHERE thread_id = ? AND status = 'paused' AND active_mark = ?`,
       )
       .run(this.clock(), policy.finishedTtlMs, policy.maxFinishedThreads, policy.activeTtlMs ?? 0, threadId, activeMark);
@@ -606,8 +640,16 @@ export class FlowgraphSqliteSaver extends SqliteSaver {
     const policy = this.policyFor(threadId);
     if (!policy.enabled) return;
     this.setup();
-    if (status === "paused") this.pinHead(threadId, now);
+    // A failed thread is resumable, so its head is pinned like a paused one's.
+    if (status === "paused" || status === "failed") this.pinHead(threadId, now);
     this.touch(threadId, status, now, policy);
+    if (status === "failed") {
+      if (failedDeletionRequested(policy) && now - this.lastSweepAt >= 60_000) {
+        this.lastSweepAt = now;
+        this.sweep(now);
+      }
+      return;
+    }
     if (status !== "finished") return;
     const cap = policy.maxFinishedThreads;
     const overCap = cap !== null && this.finishedOverCap(cap);
@@ -647,6 +689,20 @@ export class FlowgraphSqliteSaver extends SqliteSaver {
       const ttl = Number(row.finished_ttl_ms);
       if (!Number.isFinite(ttl) || now - row.updated_at < ttl) continue;
       deleted += this.deleteFinishedIfUnchanged(row.thread_id, Number(row.updated_at));
+    }
+    const failedRows = asRows<ThreadRow & { failed_ttl_ms: number | null }>(
+      this.sqlite
+        .prepare(
+          `SELECT thread_id, status, updated_at, finished_ttl_ms, max_finished, deletable, failed_ttl_ms
+           FROM fg_checkpoint_threads
+           WHERE deletable = 1 AND status = 'failed' AND failed_ttl_ms IS NOT NULL`,
+        )
+        .all(),
+    );
+    for (const row of failedRows) {
+      const ttl = Number(row.failed_ttl_ms);
+      if (!Number.isFinite(ttl) || now - row.updated_at < ttl) continue;
+      deleted += this.deleteFinishedIfUnchanged(row.thread_id, Number(row.updated_at), "failed");
     }
     const capped = asRows<ThreadRow>(
       this.sqlite
@@ -738,30 +794,33 @@ export class FlowgraphSqliteSaver extends SqliteSaver {
     activeMark: string | null = null,
     keepActiveMark = false,
   ): void {
-    const deletable = status === "finished" && threadDeletionRequested(policy) ? 1 : 0;
+    const failed = status === "failed" && failedDeletionRequested(policy);
+    const deletable = (status === "finished" && threadDeletionRequested(policy)) || failed ? 1 : 0;
     // An active row carries the policy a sweep applies if its run is abandoned.
     const active = status === "active";
-    const ttl = deletable || active ? policy.finishedTtlMs : null;
-    const cap = deletable || active ? policy.maxFinishedThreads : null;
+    const ttl = (deletable && !failed) || active ? policy.finishedTtlMs : null;
+    const cap = (deletable && !failed) || active ? policy.maxFinishedThreads : null;
+    const failedTtl = failed ? policy.failedTtlMs : null;
     const activeTtl = active ? (policy.activeTtlMs ?? 0) : null;
     this.sqlite
       .prepare(
         `INSERT INTO fg_checkpoint_threads
-           (thread_id, status, updated_at, deletable, finished_ttl_ms, max_finished, active_mark, active_ttl_ms)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+           (thread_id, status, updated_at, deletable, finished_ttl_ms, max_finished, active_mark, active_ttl_ms, failed_ttl_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (thread_id) DO UPDATE SET
            status = excluded.status,
            updated_at = excluded.updated_at,
            deletable = excluded.deletable,
            finished_ttl_ms = excluded.finished_ttl_ms,
            max_finished = excluded.max_finished,
+           failed_ttl_ms = excluded.failed_ttl_ms,
            active_mark = CASE
              WHEN ? = 1 AND fg_checkpoint_threads.status = 'active' THEN fg_checkpoint_threads.active_mark
              ELSE excluded.active_mark
            END,
            active_ttl_ms = excluded.active_ttl_ms`,
       )
-      .run(threadId, status, now, deletable, ttl, cap, activeMark, activeTtl, keepActiveMark ? 1 : 0);
+      .run(threadId, status, now, deletable, ttl, cap, activeMark, activeTtl, failedTtl, keepActiveMark ? 1 : 0);
   }
 
   private addPin(threadId: string, ns: string, checkpointId: string, reason: string, now: number): void {
@@ -809,7 +868,7 @@ export class FlowgraphSqliteSaver extends SqliteSaver {
    * sweep listed, in one write transaction, so a run that marked it active
    * is left alone. An explicit {@link deleteThread} does not use this.
    */
-  private deleteFinishedIfUnchanged(threadId: string, updatedAt: number): number {
+  private deleteFinishedIfUnchanged(threadId: string, updatedAt: number, status: "finished" | "failed" = "finished"): number {
     if (this.runs.held(threadId)) return 0;
     return this.sqlite.transaction(() => {
       if (this.sqlite.prepare(`SELECT 1 FROM fg_thread_run_claims WHERE thread_id = ?`).get(threadId)) return 0;
@@ -818,7 +877,7 @@ export class FlowgraphSqliteSaver extends SqliteSaver {
           .prepare(`SELECT status, updated_at, deletable FROM fg_checkpoint_threads WHERE thread_id = ?`)
           .get(threadId),
       );
-      if (!row || row.status !== "finished" || Number(row.deletable) !== 1 || Number(row.updated_at) !== updatedAt) {
+      if (!row || row.status !== status || Number(row.deletable) !== 1 || Number(row.updated_at) !== updatedAt) {
         return 0;
       }
       return this.eraseThread(threadId);

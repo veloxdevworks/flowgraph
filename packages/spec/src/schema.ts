@@ -1837,10 +1837,16 @@ export const CheckpointRetentionSchema = z.union([
       maxInterruptPoints: z.number().int().nonnegative().optional(),
       /**
        * Opt-in. Delete completed threads older than this (`14d`, `12h`).
-       * `null` (the default) keeps them. Errored, aborted, and paused threads
-       * are never deleted.
+       * `null` (the default) keeps them. Failed (see `failedTtl`), aborted, and
+       * paused threads are never deleted by this.
        */
       finishedTtl: z.union([DurationSchema, z.null()]).optional(),
+      /**
+       * Opt-in. Delete failed threads (a run that ended with an unrecovered
+       * node error) older than this (`30d`). `null` (the default) keeps them.
+       * A failed thread can still be resumed until it is deleted.
+       */
+      failedTtl: z.union([DurationSchema, z.null()]).optional(),
       /**
        * Opt-in. How many completed threads to keep. `null` (the default) does
        * not cap them. `0` deletes a completed thread when the run finishes.

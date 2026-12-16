@@ -107,12 +107,26 @@ describe("resolveCheckpointRetention", () => {
   });
 });
 
+describe("failed threads", () => {
+  it("only an error that left a node failure makes the thread failed", () => {
+    expect(retentionStatusForRun("error", true)).toBe("failed");
+  });
+
+  it("failedTtl is off by default and resolves from a duration", () => {
+    expect(resolveCheckpointRetention({}).failedTtlMs).toBeNull();
+    expect(resolveCheckpointRetention({ failedTtl: "30d" }).failedTtlMs).toBe(30 * 86_400_000);
+    expect(resolveCheckpointRetention({ failedTtl: null }).failedTtlMs).toBeNull();
+    expect(resolveCheckpointRetention({ failedTtl: "1d" }, { failedTtl: "2d" }).failedTtlMs).toBe(86_400_000);
+  });
+});
+
 describe("retentionStatusForRun", () => {
   it("keeps paused, interrupted, aborted, and errored runs", () => {
     expect(retentionStatusForRun("paused")).toBe("paused");
     expect(retentionStatusForRun("interrupted")).toBe("paused");
     expect(retentionStatusForRun("aborted")).toBe("paused");
     expect(retentionStatusForRun("error")).toBe("paused");
+    expect(retentionStatusForRun("aborted", true)).toBe("paused");
   });
 
   it("marks only a completed run as finished", () => {

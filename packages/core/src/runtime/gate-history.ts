@@ -26,6 +26,46 @@ function decisionOf(result: Record<string, unknown>): string | undefined {
   return undefined;
 }
 
+/** Reviewer feedback is carried on events up to this long (the gate history keeps all of it). */
+export const GATE_EVENT_FEEDBACK_MAX = 2048;
+
+/** What `interrupt.resumed` says about one answered gate; the same names as the gate history entry. */
+export interface ResumedGate {
+  interruptId: string;
+  nodeId?: string;
+  decision?: string;
+  feedback?: string;
+}
+
+/** The node that raised an interrupt (`payload.data.__nodeId`), from its payload. */
+export function interruptNodeId(payload: unknown): string | undefined {
+  const id = (payload as { data?: { __nodeId?: unknown } } | null | undefined)?.data?.__nodeId;
+  return typeof id === "string" ? id : undefined;
+}
+
+/**
+ * Which answer each answered gate got, read from the raw resume value as the caller sent it: one value
+ * for a lone gate, or a map keyed by interrupt id.
+ */
+export function resumedGates(answered: ReadonlyArray<{ id?: string; value?: unknown }>, resume: unknown): ResumedGate[] {
+  const keyed = resume !== null && typeof resume === "object" && !Array.isArray(resume) ? (resume as Record<string, unknown>) : undefined;
+  const out: ResumedGate[] = [];
+  for (const it of answered) {
+    if (typeof it.id !== "string") continue;
+    const answer = keyed && Object.hasOwn(keyed, it.id) ? keyed[it.id] : resume;
+    const record = answer !== null && typeof answer === "object" && !Array.isArray(answer) ? (answer as Record<string, unknown>) : undefined;
+    const decision = record ? decisionOf(record) : typeof answer === "boolean" ? (answer ? "approve" : "reject") : answer === null ? "reject" : undefined;
+    const feedback = typeof record?.["feedback"] === "string" ? truncateFeedback(record["feedback"] as string) : undefined;
+    const nodeId = interruptNodeId(it.value);
+    out.push({ interruptId: it.id, ...(nodeId ? { nodeId } : {}), ...(decision !== undefined ? { decision } : {}), ...(feedback !== undefined ? { feedback } : {}) });
+  }
+  return out;
+}
+
+function truncateFeedback(text: string): string {
+  return text.length > GATE_EVENT_FEEDBACK_MAX ? `${text.slice(0, GATE_EVENT_FEEDBACK_MAX)}… [truncated, ${text.length} characters]` : text;
+}
+
 export function gateHistoryEntry(
   nodeId: string,
   mode: string,

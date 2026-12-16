@@ -47,6 +47,7 @@ import {
   resolveCheckpointRetention,
   retentionStatusForRun,
   type CheckpointRetentionInput,
+  type CheckpointThreadStatus,
 } from "./checkpoint/retention.js";
 import {
   appendRunIssue,
@@ -54,12 +55,15 @@ import {
   issueDedupeKey,
   lastErrorOf,
   readRunIssues,
+  summarizeIssues,
   runIssuesKey,
   stampIssue,
   ISSUE_CODE,
   type IssueInput,
   type RunIssue,
 } from "./runtime/run-issues.js";
+import { inspectThreadLastRun } from "./runtime/thread-outcome.js";
+import { interruptNodeId, resumedGates, type ResumedGate } from "./runtime/gate-history.js";
 import { OUTPUTS_CHANNEL } from "./runtime/apply-output.js";
 import {
   collectNodeWriteChannels,
@@ -575,6 +579,21 @@ export function catchesChildFailure(node: { type: string; on?: { error?: string 
   return node.type === "subgraph" && typeof policy === "string" && policy.startsWith("route:");
 }
 
+/** `interrupt.resumed` data for the gates an answer resolved: the fields of one gate flat, and every gate in `answers`. */
+function resumedGateFields(gates: ResumedGate[]): Record<string, unknown> {
+  if (gates.length === 0) return {};
+  return { ...(gates.length === 1 ? gates[0] : {}), answers: gates };
+}
+
+/**
+ * Where a run's `issues.jsonl` lives: the run's own workspace, whichever node or subgraph records the issue.
+ * A node's `workspace:` or an embedded subgraph's own workspace must not move the log, because the run result
+ * and `thread inspect` read it from the run's.
+ */
+function issueLogRoot(runScope: { replayWorkspace?: string | undefined; workspace?: string | undefined } | undefined, fallback: string): string {
+  return runScope?.replayWorkspace ?? runScope?.workspace ?? fallback;
+}
+
 /** A compile warning as a run issue, so run results report it with the run's own issues. */
 function compileWarningIssue(diag: Diagnostic, raisedAt: string): RunIssue {
   const nodeId = /^nodes\.([^.]+)/.exec(diag.path ?? "")?.[1];
@@ -743,6 +762,11 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
     let answeredResumeIds: string[] = [];
     const resumedRun = () => mode === "resume" || mode === "continue";
     let replay = new ReplayStore();
+    // Every issue of the thread so far (the log accumulates across resumes), as counts.
+    const runIssueSummary = () => {
+      try { return summarizeIssues(dedupeIssues([...compileIssues, ...readRunIssues(workspace, runIssuesKey({ threadId, runId }))])); }
+      catch { return summarizeIssues(compileIssues); }
+    };
     const finish = async (r: RunResult, bookkeeping = true, resumed?: boolean): Promise<RunResult> => {
       if (bookkeeping && enteredRun && r.status !== "completed" && checkpointer && authoredMapNames.size > 0) {
         try { r.state = stripReserved((await getCheckpointState(cfg)).values); } catch { /* preserve the execution error */ }
@@ -756,11 +780,16 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
       } catch {
         /* ignore unreadable issue logs */
       }
+      // A run that ends in a node error the checkpoint recorded (`thread inspect` says `failed`) leaves a failed thread.
+      let failedRun = false;
+      if (bookkeeping && retention && r.status === "error" && checkpointer) {
+        try { failedRun = (await inspectThreadLastRun(checkpointer, threadId)) !== undefined; } catch { /* the thread stays paused */ }
+      }
       if (retentionOpen) {
         retentionOpen = false;
         try {
           if (bookkeeping) {
-            retention?.endThreadRun?.(threadId, retentionStatusForRun(r.status), runToken, resumed ?? resumedRun());
+            retention?.endThreadRun?.(threadId, retentionStatusForRun(r.status, failedRun), runToken, resumed ?? resumedRun());
           } else {
             // This run never started. Drop its token and do not park it.
             retention?.endThreadRun?.(threadId, "active", runToken, false, true);
@@ -771,7 +800,7 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
       }
       if (retention && bookkeeping) {
         try {
-          await retention.noteThreadStatus(threadId, retentionStatusForRun(r.status));
+          await retention.noteThreadStatus(threadId, retentionStatusForRun(r.status, failedRun));
         } catch (err) {
           // Retention bookkeeping must not fail a run that already finished.
           if ((r.error as { code?: unknown } | undefined)?.code === THREAD_WAIT_NOT_RECORDED) Object.assign(r.error!, { parkError: err });
@@ -787,7 +816,7 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
     // stops before it starts, put the saved status back and drop the token.
     let enteredRun = false;
     let priorRead = false;
-    let priorStatus: { status: "active" | "paused" | "finished"; updatedAt: number } | undefined;
+    let priorStatus: { status: CheckpointThreadStatus; updatedAt: number } | undefined;
     let activeMark: string | undefined;
     let markedAt: number | undefined;
     // While this run waits in-process for an answer it writes nothing, so its
@@ -933,16 +962,21 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
       }
       // A stop is a transport boundary even when every remaining gate was
       // announced earlier. Notification clients can use newInterruptIds.
-      events.emit("interrupt.raised", { interrupts, newInterruptIds });
+      const gateNodes = [...new Set(interrupts.map((it) => interruptNodeId(it.payload)).filter((id): id is string => id !== undefined))];
+      events.emit("interrupt.raised", { interrupts, newInterruptIds }, gateNodes.length === 1 ? { nodeId: gateNodes[0]! } : {});
     };
 
     const startEvent =
       mode === "resume" ? "interrupt.resumed" : mode === "continue" ? "run.continued" : "run.start";
     if (mode !== "start") events.emit("run.start", {graphName:graphSpec.metadata.name,mode,checkpointId:(runOpts as ResumeOptions).checkpointId});
+    const answeredGates = mode === "resume"
+      ? resumedGates(pendingResumeInterrupts.filter((it) => it.id !== undefined && answeredResumeIds.includes(it.id)), payload instanceof Command ? payload.resume : undefined)
+      : [];
     events.emit(startEvent, {
       graphName: graphSpec.metadata.name,
       ...(mode === "resume" && runScope.resume?.current ? { resumedAt: runScope.resume.current.resumedAt, ...(actor ? { actor } : {}) } : {}),
-    });
+      ...resumedGateFields(answeredGates),
+    }, answeredGates.length === 1 && answeredGates[0]!.nodeId ? { nodeId: answeredGates[0]!.nodeId } : {});
     // Emitted once per expiry: the timeout answer consumes the gate under this run's claim.
     if (mode === "resume") {
       for (const gate of expiredGates(payload, pendingResumeInterrupts)) {
@@ -1120,7 +1154,7 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
           if (hooks.has("run:after")) {
             await hooks.run("run:after", { state: clean, run: runMeta, payload: { update: clean } });
           }
-          events.emit("run.end", { state: clean, durationMs: Date.now() - startMs });
+          events.emit("run.end", { state: clean, durationMs: Date.now() - startMs, issues: runIssueSummary() });
           await maybeTerminateServices(graphSpec, threadId, result, opts.nodePolicy, assembled.compileRegistry);
           return finish({ status: "completed", state: clean, runId, threadId, durationMs: Date.now() - startMs });
         }
@@ -1226,12 +1260,14 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
                 } else {
                   opts.onWaitTimeout?.({ status: "error", state: {}, runId, threadId, durationMs: 0, error: err instanceof Error ? err : new Error(message) });
                 }
-                events.emit("run.issue", {
+                const timeoutIssue = {
                   code: code === "THREAD_BUSY" ? "WAIT_TIMEOUT_DEFERRED" : "WAIT_TIMEOUT_ADMISSION_FAILED",
-                  severity: "warning", message: `Wait-timeout continuation was not admitted: ${message}`,
+                  severity: "warning" as const, message: `Wait-timeout continuation was not admitted: ${message}`,
                   remediation: "Inspect the active owner and pending deadline; retry the continuation once ownership is available.",
                   threadId,
-                });
+                };
+                events.emit("run.issue", timeoutIssue);
+                try { appendRunIssue(workspace, runIssuesKey({ threadId, runId }), stampIssue(timeoutIssue, {})); } catch { /* the event still reports it */ }
 
               },
             );
@@ -1277,7 +1313,12 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
         }
 
         const answeredNow = noteAnswers(interrupts.map((it) => ({ id: it.id, value: it.payload })));
-        events.emit("interrupt.resumed", { resume: resumeValue, resumedAt: answeredNow.resumedAt, ...(actor ? { actor } : {}) });
+        const answeredGates = resumedGates(interrupts.map((it) => ({ id: it.id, value: it.payload })), resumeValue);
+        events.emit(
+          "interrupt.resumed",
+          { resume: resumeValue, resumedAt: answeredNow.resumedAt, ...(actor ? { actor } : {}), ...resumedGateFields(answeredGates) },
+          answeredGates.length === 1 && answeredGates[0]!.nodeId ? { nodeId: answeredGates[0]!.nodeId } : {},
+        );
         const pendingAnswers = checkpointer
           ? (await getCheckpointState(cfg)).tasks.flatMap(task => task.interrupts ?? [])
           : (result["__interrupt__"] as Array<{ id?: string; value?: unknown }> | undefined) ?? interrupts;
@@ -2229,7 +2270,7 @@ async function assembleCompiledLangGraph(
             ? { message: `node "${nodeSpec.id}" error was swallowed: ${error.message}`, impact: "The node did not produce its expected result; downstream steps may be incomplete." }
             : { message: `node "${nodeSpec.id}" continued after an error: ${info.message}`, impact: "The node produced no result; subsequent nodes and sibling branches continue." },
           emit: (type, payload) => events.emit(type, payload, scope),
-          record: (issue) => appendRunIssue(runScopeOf(lgConfig)?.replayWorkspace ?? (!embedded ? runScopeOf(lgConfig)?.workspace : undefined) ?? graphWorkspace, runIssuesKey(runMeta), issue),
+          record: (issue) => appendRunIssue(issueLogRoot(runScopeOf(lgConfig), graphWorkspace), runIssuesKey(runMeta), issue),
         });
         if (outcome.kind === "retried") return outcome.value;
         if (outcome.kind === "continue") return { [ISSUES_CHANNEL]: [outcome.issue] };
@@ -2339,7 +2380,7 @@ async function assembleCompiledLangGraph(
     );
     events.emit("run.issue", issue, from ? { nodeId: from } : {});
     if (runMeta) {
-      try { appendRunIssue(runScopeOf(lgConfig)?.replayWorkspace ?? (!embedded ? runScopeOf(lgConfig)?.workspace : undefined) ?? graphWorkspace, runIssuesKey(runMeta), issue); } catch { /* the error still fails the run */ }
+      try { appendRunIssue(issueLogRoot(runScopeOf(lgConfig), graphWorkspace), runIssuesKey(runMeta), issue); } catch { /* the error still fails the run */ }
     }
     return err;
   };
@@ -3230,7 +3271,8 @@ function buildNodeCtx(
     if(runScope?.replayWorkspace){const relative=path.relative(executionWorkspace,resolvedWorkspace);if(relative.startsWith("..")||path.isAbsolute(relative))throw Object.assign(new Error(`Node "${nodeId}" workspace escapes the historical replay directory`),{code:"REPLAY_WORKSPACE_ESCAPE",retryable:false});}
   }
 
-  const logger = (base as RunContext).logger ?? { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
+  const runLogger = (base as RunContext).logger ?? { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
+  const logger = runLogger.scoped?.({ nodeId, nodeType, ...(parentSpanId ? { parentSpanId } : {}) }) ?? runLogger;
 
   const ctx: NodeRunContext & {
     _input: Record<string, unknown>;
@@ -3298,7 +3340,7 @@ function buildNodeCtx(
       events.emit("run.issue", stamped, { nodeId, nodeType });
       try {
         appendRunIssue(
-          resolvedWorkspace,
+          issueLogRoot(runScope, workspace),
           runIssuesKey({
             ...(meta?.threadId ? { threadId: meta.threadId } : {}),
             ...(meta?.runId ? { runId: meta.runId } : {}),
@@ -3610,7 +3652,7 @@ function addCheckpointedMap(
       }),
       swallowed: (_decision, _info, failed) => ({ message: `map item/node "${itemId}" failed: ${failed.message}`, impact: "Failed items have no collected value; admitted siblings finish before recovery.", nodeType: innerType }),
       emit: (type, payload) => ctx.events.emit(type, payload, type === "run.issue" ? { nodeId: itemId, nodeType: innerType } : { nodeId: itemId, nodeType: isItem ? innerType : "map" }),
-      record: (issue) => appendRunIssue(runScopeOf(lgConfig)?.replayWorkspace ?? (!ctx.embedded ? runScopeOf(lgConfig)?.workspace : undefined) ?? ctx.graphWorkspace, runIssuesKey(meta), issue),
+      record: (issue) => appendRunIssue(issueLogRoot(runScopeOf(lgConfig), ctx.graphWorkspace), runIssuesKey(meta), issue),
     });
     if (outcome.kind === "retried") return outcome.value;
     if (outcome.kind === "fail") throw outcome.error === error ? err : outcome.error;

@@ -34,8 +34,9 @@ import type { NodeRunContext } from "../context.js";
 import { assertSubgraphFileAllowed, isReservedChannel, nodePolicyOf, withoutReservedKeys } from "../node-policy.js";
 import { childRunConfig } from "../providers/replay-cache.js";
 import type { EventBus, FlowgraphEvent } from "../events.js";
+import { issueDedupeKey, type RunIssue } from "../runtime/run-issues.js";
 import { OWN_WORKTREE_SINK_KEY } from "../runtime/own-worktree-sink.js";
-import { INHERITED_WORKTREES_CHANNEL, ONCE_CHANNEL, RUN_MEMORY_CHANNEL, WORKTREES_CHANNEL, usableWorktreePaths } from "../runtime/state-annotation.js";
+import { INHERITED_WORKTREES_CHANNEL, ISSUES_CHANNEL, ONCE_CHANNEL, RUN_MEMORY_CHANNEL, WORKTREES_CHANNEL, usableWorktreePaths } from "../runtime/state-annotation.js";
 import { diffRunMemory, isRunMemoryState, runMemoryOf } from "../memory/run-memory.js";
 import { ensureDeclaredOutputChannels, subgraphEntryProblem } from "../runtime/validate-graph.js";
 import { InputValidationError, resolveAndValidateInput } from "../inputs.js";
@@ -53,6 +54,7 @@ type Config = z.infer<typeof configSchema>;
 
 type NodeCtx = NodeRunContext & {
   _input?: unknown;
+  _issueUpdates?: RunIssue[];
   _lgConfig?: import("@langchain/langgraph").LangGraphRunnableConfig;
 };
 
@@ -201,6 +203,17 @@ export const subgraphNode = defineNode<Config>({
         if (embedded && !paused) await releaseChildWorktrees(ctx, embedded.spec, [...track.worktrees, ...sink], inherited, "completed");
         if (runMemory && isRunMemoryState(childState[RUN_MEMORY_CHANNEL])) {
           runMemory.merge(diffRunMemory(runSeed, childState[RUN_MEMORY_CHANNEL]));
+        }
+        // The child already emitted, logged and recorded its issues; they join this graph's `__issues` so
+        // every sink of the run agrees (stripSubgraphState drops the child's engine channels).
+        const childIssues = childState[ISSUES_CHANNEL];
+        if (Array.isArray(childIssues) && nodeCtx._issueUpdates) {
+          const known = new Set([...((state[ISSUES_CHANNEL] as RunIssue[] | undefined) ?? []), ...nodeCtx._issueUpdates].map((i) => issueDedupeKey(i)));
+          for (const issue of childIssues as RunIssue[]) {
+            if (!issue || typeof issue !== "object" || typeof issue.code !== "string" || known.has(issueDedupeKey(issue))) continue;
+            known.add(issueDedupeKey(issue));
+            nodeCtx._issueUpdates.push(issue);
+          }
         }
         const clean = exposedChildState(label, child.outputs, stripSubgraphState(childState));
         // Only what flows back into the parent is fetched from the worker (artifact records in it).
@@ -400,10 +413,13 @@ async function loadChild(
   const { spec, cwd, channels, channelDefs, inputs, outputs } = await loadChildSpec(uses, inlineSpec, parentNodeId, ctx, entry);
 
   const forwardSink = (event: FlowgraphEvent) => {
+    // The child numbered the event already; keeping its seq leaves no gap in the parent's stream.
     parentEvents.emit(event.type, event.data, {
       ...event.scope,
       parentSpanId: parentNodeId,
-    });
+      parentNodeId,
+      subgraph: event.scope.subgraph ? `${parentNodeId}/${event.scope.subgraph}` : parentNodeId,
+    }, event.seq);
   };
 
   const hostOpts = subgraphHostOptions(ctx);

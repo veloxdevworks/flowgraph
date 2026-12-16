@@ -51,4 +51,27 @@ describe("gate decision history", () => {
     expect(entry).not.toHaveProperty("actor");
     expect(entry?.resumedAt).toBeTruthy();
   });
+
+  it("names the gate on interrupt.raised and interrupt.resumed, like the history entry", async () => {
+    const saver = new MemorySaver();
+    const g = await compileGraph(loop, { checkpointer: saver });
+    const events: Array<{ type: string; scope: { nodeId?: string }; data: Record<string, unknown> }> = [];
+    g.events.subscribe((e) => { events.push(e as never); });
+    await g.run({ threadId: "t3", onInterrupt: "fail" });
+    const longFeedback = "x".repeat(5000);
+    await g.resume({ threadId: "t3", resume: { decision: "revise", feedback: longFeedback }, actor: "alice", onInterrupt: "fail" });
+
+    const raised = events.filter((e) => e.type === "interrupt.raised");
+    expect(raised.length).toBeGreaterThan(0);
+    expect(raised.every((e) => e.scope.nodeId === "review")).toBe(true);
+
+    const resumed = events.find((e) => e.type === "interrupt.resumed");
+    const [entry] = await inspectGateHistory(saver, "t3");
+    expect(resumed?.scope.nodeId).toBe("review");
+    expect(resumed?.data).toMatchObject({ interruptId: entry!.interruptId, nodeId: "review", decision: "revise", actor: "alice" });
+    const feedback = resumed?.data["feedback"] as string;
+    expect(feedback.startsWith("x".repeat(2048))).toBe(true);
+    expect(feedback.length).toBeLessThan(2200);
+    expect(entry!.feedback).toBe(longFeedback);
+  });
 });

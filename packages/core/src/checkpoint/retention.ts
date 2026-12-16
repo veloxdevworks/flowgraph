@@ -10,8 +10,8 @@
  *
  * Retention keeps the newest checkpoints on each branch of a thread, plus a
  * bounded set of interrupt and resume points. Deleting a finished thread is
- * opt-in. The newest checkpoint on a branch is always kept. Errored, aborted,
- * and paused threads are never deleted.
+ * opt-in. The newest checkpoint on a branch is always kept. Aborted and paused
+ * threads are never deleted. A failed thread is deleted only when `failedTtl` is set.
  */
 
 /**
@@ -29,7 +29,11 @@ export const CHECKPOINT_PIN_CHANNELS: ReadonlySet<string> = new Set([
   "__error__",
 ]);
 
-export type CheckpointThreadStatus = "active" | "paused" | "finished";
+/**
+ * `failed`: the last run ended with an unrecovered node error. The thread can still be resumed, which sets
+ * it `active` again. Unlike `paused` it may be deleted, when `failedTtl` is set.
+ */
+export type CheckpointThreadStatus = "active" | "paused" | "finished" | "failed";
 
 export type CheckpointVacuum = "auto" | "always" | "never";
 
@@ -54,10 +58,17 @@ export interface CheckpointRetentionInput {
   /**
    * Opt-in: delete finished threads whose last activity is older than this.
    * A duration string (`14d`, `12h`) or milliseconds. `null` (the default)
-   * does not delete threads by age. Errored, aborted, and paused threads are
-   * never deleted.
+   * does not delete threads by age. Aborted and paused threads are never
+   * deleted, and a failed thread only by `failedTtl`.
    */
   finishedTtl?: string | number | null | undefined;
+  /**
+   * Opt-in: delete failed threads (the last run ended with an unrecovered
+   * node error) whose last activity is older than this. A duration string
+   * (`30d`) or milliseconds. `null` (the default) keeps failed threads.
+   * Resuming a failed thread makes it active again.
+   */
+  failedTtl?: string | number | null | undefined;
   /**
    * Opt-in: how many finished threads to keep. Oldest are deleted first.
    * `null` (the default) does not cap finished threads. `0` deletes a thread
@@ -96,6 +107,8 @@ export interface ResolvedCheckpointRetention {
   maxInterruptPoints: number;
   /** `null` disables the age sweep. */
   finishedTtlMs: number | null;
+  /** `null` keeps failed threads. */
+  failedTtlMs: number | null;
   /** `null` disables the count cap. */
   maxFinishedThreads: number | null;
   /** `null` never treats an active row as abandoned. */
@@ -113,6 +126,7 @@ export const DEFAULT_CHECKPOINT_RETENTION: ResolvedCheckpointRetention = {
   maxInterruptPoints: 8,
   /** Thread deletion is opt-in. */
   finishedTtlMs: null,
+  failedTtlMs: null,
   maxFinishedThreads: null,
   /** Well above any single checkpoint gap a live run should have. */
   activeTtlMs: DEFAULT_ACTIVE_TTL_MS,
@@ -123,6 +137,11 @@ export const DEFAULT_CHECKPOINT_RETENTION: ResolvedCheckpointRetention = {
 /** True when this policy may delete a finished thread. */
 export function threadDeletionRequested(policy: ResolvedCheckpointRetention): boolean {
   return policy.enabled && (policy.finishedTtlMs !== null || policy.maxFinishedThreads !== null);
+}
+
+/** True when this policy may delete a failed thread. */
+export function failedDeletionRequested(policy: ResolvedCheckpointRetention): boolean {
+  return policy.enabled && policy.failedTtlMs !== null;
 }
 
 const DURATION = /^(\d+(?:\.\d+)?)(ms|s|m|h|d)$/;
@@ -261,7 +280,7 @@ export class ThreadRunGuard {
       const earlier = parks.values().next().value;
       if (earlier !== undefined) parks.delete(earlier);
     }
-    if (status === "paused") parks.add(token);
+    if (status === "paused" || status === "failed") parks.add(token);
     else parks.delete(token);
     if (parks.size === 0) this.parked.delete(threadId);
     else this.parked.set(threadId, parks);
@@ -298,6 +317,7 @@ export function resolveCheckpointRetention(
     if (src.maxCheckpoints !== undefined) merged.maxCheckpoints = src.maxCheckpoints;
     if (src.maxInterruptPoints !== undefined) merged.maxInterruptPoints = src.maxInterruptPoints;
     if (src.finishedTtl !== undefined) merged.finishedTtl = src.finishedTtl;
+    if (src.failedTtl !== undefined) merged.failedTtl = src.failedTtl;
     if (src.maxFinishedThreads !== undefined) merged.maxFinishedThreads = src.maxFinishedThreads;
     if (src.activeTtl !== undefined) merged.activeTtl = src.activeTtl;
     if (src.dedupeChannels !== undefined) merged.dedupeChannels = src.dedupeChannels;
@@ -310,6 +330,10 @@ export function resolveCheckpointRetention(
       : merged.finishedTtl === null
         ? null
         : retentionDurationMs(merged.finishedTtl);
+  const failedTtlMs =
+    merged.failedTtl === undefined || merged.failedTtl === null
+      ? DEFAULT_CHECKPOINT_RETENTION.failedTtlMs
+      : retentionDurationMs(merged.failedTtl);
   const maxFinishedThreads =
     merged.maxFinishedThreads === undefined
       ? DEFAULT_CHECKPOINT_RETENTION.maxFinishedThreads
@@ -338,6 +362,7 @@ export function resolveCheckpointRetention(
       0,
     ),
     finishedTtlMs,
+    failedTtlMs,
     maxFinishedThreads,
     activeTtlMs,
     dedupeChannels: merged.dedupeChannels ?? DEFAULT_CHECKPOINT_RETENTION.dedupeChannels,
@@ -413,12 +438,16 @@ export function selectRetainedCheckpointIds(args: RetainCheckpointsArgs): Set<st
 
 /**
  * Only a completed run may be deleted, and only when thread deletion is
- * turned on. Interrupted, paused, aborted, and errored runs stay.
+ * turned on. A run that ended in an unrecovered node error (`failed: true`)
+ * makes the thread `failed`, deleted only by `failedTtl`. Interrupted,
+ * paused, and aborted runs stay `paused`.
  */
 export function retentionStatusForRun(
   status: "completed" | "interrupted" | "paused" | "error" | "aborted",
+  failed = false,
 ): CheckpointThreadStatus {
-  return status === "completed" ? "finished" : "paused";
+  if (status === "completed") return "finished";
+  return status === "error" && failed ? "failed" : "paused";
 }
 
 /** Policy recorded on an active row, applied if a sweep finds the run abandoned. */

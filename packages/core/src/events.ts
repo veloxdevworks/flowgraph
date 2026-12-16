@@ -78,6 +78,10 @@ export interface EventScope {
   placement?: { target: string; childThreadId: string };
   /** Set on events forwarded from a background child run (`spawn` / `await`): the child's thread id. */
   childThreadId?: string;
+  /** Set on events from inside a `subgraph` node: the subgraph node that hosts the event, as `parentSpanId`. */
+  parentNodeId?: string;
+  /** Set on events from inside a `subgraph` node: the chain of subgraph node ids, outermost first, joined with `/`. */
+  subgraph?: string;
 }
 
 let _seq = 0;
@@ -98,7 +102,11 @@ export type EventSink = (event: FlowgraphEvent) => void | Promise<void>;
 
 export interface EventBus {
   redact?: (value: unknown) => unknown;
-  emit(type: EventType, data: unknown, scope?: EventScope): void;
+  /**
+   * `seq` is only for a forwarder re-emitting an event another bus already numbered (embedded subgraphs,
+   * background child runs): it keeps that number, so one event uses one sequence number and the stream has no gaps.
+   */
+  emit(type: EventType, data: unknown, scope?: EventScope, seq?: number): void;
   subscribe(sink: EventSink): () => void;
   /** For streaming: get an async iterable of events */
   stream(opts?: { threadId?: string; includeBuffered?: boolean; signal?: AbortSignal }): AsyncIterable<FlowgraphEvent>;
@@ -116,7 +124,7 @@ export function createEventBus(opts: EventBusOptions): EventBus {
   const buffer: FlowgraphEvent[] = [];
   const streamListeners = new Set<(ev: FlowgraphEvent) => void>();
 
-  function emit(type: EventType, data: unknown, scope: EventScope = {}): void {
+  function emit(type: EventType, data: unknown, scope: EventScope = {}, forwardedSeq?: number): void {
     const accounting = usageLedgerOf();
     if (accounting && ["run.end", "run.error", "run.aborted", "run.paused"].includes(type)) {
       data = { ...(data as Record<string, unknown>), usage: accounting.snapshot() };
@@ -131,7 +139,7 @@ export function createEventBus(opts: EventBusOptions): EventBus {
       graph: opts.graph,
       scope,
       data,
-      seq: _seq++,
+      seq: forwardedSeq ?? _seq++,
     };
     const threadId = opts.threadId ?? attribution?.threadId;
     if (threadId !== undefined) event.threadId = threadId;
@@ -214,4 +222,78 @@ export function jsonlSink(opts: { write: (line: string) => void }): EventSink {
   return (event) => {
     opts.write(JSON.stringify(event) + "\n");
   };
+}
+
+// ---------------------------------------------------------------------------
+// Payload size policy
+// ---------------------------------------------------------------------------
+
+/** Default cap on one field of an event written to a machine-readable stream (`--json-max-field`). */
+export const DEFAULT_EVENT_MAX_FIELD_BYTES = 8192;
+
+/** The events whose data can carry whole state updates or diffs. */
+const SIZE_LIMITED_EVENTS: ReadonlySet<string> = new Set(["node.end", "node.output", "interrupt.raised", "run.end"]);
+
+/** How many items of an oversized array an event keeps. */
+const KEPT_ARRAY_ITEMS = 3;
+
+/** What replaces a value that was cut: `__truncated`, its size, and what is kept of it. */
+export interface TruncatedField {
+  __truncated: true;
+  originalBytes: number;
+  /** The start of a cut string. */
+  preview?: string;
+  /** On the last element of a cut array: the array's length. */
+  length?: number;
+  /** On the last element of a cut array: how many leading items were kept. */
+  kept?: number;
+}
+
+function byteSize(value: unknown): number {
+  try {
+    return Buffer.byteLength(JSON.stringify(value) ?? "", "utf8");
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Cut the large fields of an event payload to `maxFieldBytes`. A string longer than the cap becomes
+ * `{ __truncated: true, originalBytes, preview }` (the preview is its first `maxFieldBytes` characters); an array
+ * whose JSON is larger keeps its first three items (each limited the same way) and, when it had more, ends with
+ * the element `{ __truncated: true, originalBytes, length, kept }`, so it is still an array. Objects are walked, so one big field does not hide the others. `0` (or less) leaves
+ * the value as it is. Returns a copy; the input, and any checkpointed state it came from, is not changed.
+ */
+export function limitFieldSize(value: unknown, maxFieldBytes: number, depth = 0): unknown {
+  if (!(maxFieldBytes > 0) || value === null || typeof value !== "object" && typeof value !== "string" || depth > 64) return value;
+  if (typeof value === "string") {
+    const bytes = Buffer.byteLength(value, "utf8");
+    if (bytes <= maxFieldBytes) return value;
+    const cut: TruncatedField = { __truncated: true, originalBytes: bytes, preview: value.slice(0, maxFieldBytes) };
+    return cut;
+  }
+  if (Array.isArray(value)) {
+    const bytes = byteSize(value);
+    if (bytes <= maxFieldBytes) return value;
+    const kept = value.slice(0, KEPT_ARRAY_ITEMS).map((item) => limitFieldSize(item, maxFieldBytes, depth + 1));
+    if (value.length <= KEPT_ARRAY_ITEMS) return kept;
+    // Still an array, so a reader that walks it keeps working; the last element says what was left out.
+    const note: TruncatedField = { __truncated: true, originalBytes: bytes, length: value.length, kept: KEPT_ARRAY_ITEMS };
+    return [...kept, note];
+  }
+  if (byteSize(value) <= maxFieldBytes) return value;
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) out[key] = limitFieldSize(item, maxFieldBytes, depth + 1);
+  return out;
+}
+
+/** The event with its payload limited by `limitFieldSize`, for the event types that can be large; others are returned as they are. */
+export function limitEventSize(event: FlowgraphEvent, maxFieldBytes: number): FlowgraphEvent {
+  if (!(maxFieldBytes > 0) || !SIZE_LIMITED_EVENTS.has(event.type)) return event;
+  return { ...event, data: limitFieldSize(event.data, maxFieldBytes) };
+}
+
+/** A sink that passes events to `sink` with `limitEventSize` applied. Only what the sink sees is cut; the bus and checkpoints are not. */
+export function sizeLimitedSink(sink: EventSink, maxFieldBytes: number): EventSink {
+  return (event) => sink(limitEventSize(event, maxFieldBytes));
 }

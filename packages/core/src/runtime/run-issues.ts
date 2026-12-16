@@ -67,6 +67,22 @@ export function dedupeIssues(issues: RunIssue[]): RunIssue[] {
   return out;
 }
 
+/** The counts `run.end` carries: how many issues the run has recorded, by severity and by code. */
+export type RunIssueSummary = {
+  total: number;
+  bySeverity: Partial<Record<RunIssueSeverity, number>>;
+  byCode: Record<string, number>;
+};
+
+export function summarizeIssues(issues: ReadonlyArray<Pick<RunIssue, "code" | "severity">>): RunIssueSummary {
+  const summary: RunIssueSummary = { total: issues.length, bySeverity: {}, byCode: {} };
+  for (const issue of issues) {
+    summary.bySeverity[issue.severity] = (summary.bySeverity[issue.severity] ?? 0) + 1;
+    summary.byCode[issue.code] = (summary.byCode[issue.code] ?? 0) + 1;
+  }
+  return summary;
+}
+
 export function runIssuesPath(workspace: string, key: string): string {
   const safe = sanitizeRunKey(key);
   return join(workspace, ".flowgraph", "runs", safe, "issues.jsonl");
