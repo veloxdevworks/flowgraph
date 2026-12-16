@@ -400,10 +400,13 @@ async function loadChild(
   const { spec, cwd, channels, channelDefs, inputs, outputs } = await loadChildSpec(uses, inlineSpec, parentNodeId, ctx, entry);
 
   const forwardSink = (event: FlowgraphEvent) => {
+    // The child numbered the event already; keeping its seq leaves no gap in the parent's stream.
     parentEvents.emit(event.type, event.data, {
       ...event.scope,
       parentSpanId: parentNodeId,
-    });
+      parentNodeId,
+      subgraph: event.scope.subgraph ? `${parentNodeId}/${event.scope.subgraph}` : parentNodeId,
+    }, event.seq);
   };
 
   const hostOpts = subgraphHostOptions(ctx);

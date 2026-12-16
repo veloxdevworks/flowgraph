@@ -3230,7 +3230,8 @@ function buildNodeCtx(
     if(runScope?.replayWorkspace){const relative=path.relative(executionWorkspace,resolvedWorkspace);if(relative.startsWith("..")||path.isAbsolute(relative))throw Object.assign(new Error(`Node "${nodeId}" workspace escapes the historical replay directory`),{code:"REPLAY_WORKSPACE_ESCAPE",retryable:false});}
   }
 
-  const logger = (base as RunContext).logger ?? { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
+  const runLogger = (base as RunContext).logger ?? { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
+  const logger = runLogger.scoped?.({ nodeId, nodeType, ...(parentSpanId ? { parentSpanId } : {}) }) ?? runLogger;
 
   const ctx: NodeRunContext & {
     _input: Record<string, unknown>;

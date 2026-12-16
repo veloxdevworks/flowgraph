@@ -78,6 +78,10 @@ export interface EventScope {
   placement?: { target: string; childThreadId: string };
   /** Set on events forwarded from a background child run (`spawn` / `await`): the child's thread id. */
   childThreadId?: string;
+  /** Set on events from inside a `subgraph` node: the subgraph node that hosts the event, as `parentSpanId`. */
+  parentNodeId?: string;
+  /** Set on events from inside a `subgraph` node: the chain of subgraph node ids, outermost first, joined with `/`. */
+  subgraph?: string;
 }
 
 let _seq = 0;
@@ -98,7 +102,11 @@ export type EventSink = (event: FlowgraphEvent) => void | Promise<void>;
 
 export interface EventBus {
   redact?: (value: unknown) => unknown;
-  emit(type: EventType, data: unknown, scope?: EventScope): void;
+  /**
+   * `seq` is only for a forwarder re-emitting an event another bus already numbered (embedded subgraphs,
+   * background child runs): it keeps that number, so one event uses one sequence number and the stream has no gaps.
+   */
+  emit(type: EventType, data: unknown, scope?: EventScope, seq?: number): void;
   subscribe(sink: EventSink): () => void;
   /** For streaming: get an async iterable of events */
   stream(opts?: { threadId?: string; includeBuffered?: boolean; signal?: AbortSignal }): AsyncIterable<FlowgraphEvent>;
@@ -116,7 +124,7 @@ export function createEventBus(opts: EventBusOptions): EventBus {
   const buffer: FlowgraphEvent[] = [];
   const streamListeners = new Set<(ev: FlowgraphEvent) => void>();
 
-  function emit(type: EventType, data: unknown, scope: EventScope = {}): void {
+  function emit(type: EventType, data: unknown, scope: EventScope = {}, forwardedSeq?: number): void {
     const accounting = usageLedgerOf();
     if (accounting && ["run.end", "run.error", "run.aborted", "run.paused"].includes(type)) {
       data = { ...(data as Record<string, unknown>), usage: accounting.snapshot() };
@@ -131,7 +139,7 @@ export function createEventBus(opts: EventBusOptions): EventBus {
       graph: opts.graph,
       scope,
       data,
-      seq: _seq++,
+      seq: forwardedSeq ?? _seq++,
     };
     const threadId = opts.threadId ?? attribution?.threadId;
     if (threadId !== undefined) event.threadId = threadId;

@@ -153,7 +153,7 @@ async function compileChild(
       ...event.scope,
       parentSpanId: nodeId,
       childThreadId,
-    });
+    }, event.seq);
   };
   const hostOpts = subgraphHostOptions(ctx);
   const extraContext: Record<symbol, unknown> = {};
