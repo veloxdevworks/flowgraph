@@ -54,6 +54,7 @@ import {
   issueDedupeKey,
   lastErrorOf,
   readRunIssues,
+  summarizeIssues,
   runIssuesKey,
   stampIssue,
   ISSUE_CODE,
@@ -575,6 +576,15 @@ export function catchesChildFailure(node: { type: string; on?: { error?: string 
   return node.type === "subgraph" && typeof policy === "string" && policy.startsWith("route:");
 }
 
+/**
+ * Where a run's `issues.jsonl` lives: the run's own workspace, whichever node or subgraph records the issue.
+ * A node's `workspace:` or an embedded subgraph's own workspace must not move the log, because the run result
+ * and `thread inspect` read it from the run's.
+ */
+function issueLogRoot(runScope: { replayWorkspace?: string | undefined; workspace?: string | undefined } | undefined, fallback: string): string {
+  return runScope?.replayWorkspace ?? runScope?.workspace ?? fallback;
+}
+
 /** A compile warning as a run issue, so run results report it with the run's own issues. */
 function compileWarningIssue(diag: Diagnostic, raisedAt: string): RunIssue {
   const nodeId = /^nodes\.([^.]+)/.exec(diag.path ?? "")?.[1];
@@ -743,6 +753,11 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
     let answeredResumeIds: string[] = [];
     const resumedRun = () => mode === "resume" || mode === "continue";
     let replay = new ReplayStore();
+    // Every issue of the thread so far (the log accumulates across resumes), as counts.
+    const runIssueSummary = () => {
+      try { return summarizeIssues(dedupeIssues([...compileIssues, ...readRunIssues(workspace, runIssuesKey({ threadId, runId }))])); }
+      catch { return summarizeIssues(compileIssues); }
+    };
     const finish = async (r: RunResult, bookkeeping = true, resumed?: boolean): Promise<RunResult> => {
       if (bookkeeping && enteredRun && r.status !== "completed" && checkpointer && authoredMapNames.size > 0) {
         try { r.state = stripReserved((await getCheckpointState(cfg)).values); } catch { /* preserve the execution error */ }
@@ -1120,7 +1135,7 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
           if (hooks.has("run:after")) {
             await hooks.run("run:after", { state: clean, run: runMeta, payload: { update: clean } });
           }
-          events.emit("run.end", { state: clean, durationMs: Date.now() - startMs });
+          events.emit("run.end", { state: clean, durationMs: Date.now() - startMs, issues: runIssueSummary() });
           await maybeTerminateServices(graphSpec, threadId, result, opts.nodePolicy, assembled.compileRegistry);
           return finish({ status: "completed", state: clean, runId, threadId, durationMs: Date.now() - startMs });
         }
@@ -1226,12 +1241,14 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
                 } else {
                   opts.onWaitTimeout?.({ status: "error", state: {}, runId, threadId, durationMs: 0, error: err instanceof Error ? err : new Error(message) });
                 }
-                events.emit("run.issue", {
+                const timeoutIssue = {
                   code: code === "THREAD_BUSY" ? "WAIT_TIMEOUT_DEFERRED" : "WAIT_TIMEOUT_ADMISSION_FAILED",
-                  severity: "warning", message: `Wait-timeout continuation was not admitted: ${message}`,
+                  severity: "warning" as const, message: `Wait-timeout continuation was not admitted: ${message}`,
                   remediation: "Inspect the active owner and pending deadline; retry the continuation once ownership is available.",
                   threadId,
-                });
+                };
+                events.emit("run.issue", timeoutIssue);
+                try { appendRunIssue(workspace, runIssuesKey({ threadId, runId }), stampIssue(timeoutIssue, {})); } catch { /* the event still reports it */ }
 
               },
             );
@@ -2229,7 +2246,7 @@ async function assembleCompiledLangGraph(
             ? { message: `node "${nodeSpec.id}" error was swallowed: ${error.message}`, impact: "The node did not produce its expected result; downstream steps may be incomplete." }
             : { message: `node "${nodeSpec.id}" continued after an error: ${info.message}`, impact: "The node produced no result; subsequent nodes and sibling branches continue." },
           emit: (type, payload) => events.emit(type, payload, scope),
-          record: (issue) => appendRunIssue(runScopeOf(lgConfig)?.replayWorkspace ?? (!embedded ? runScopeOf(lgConfig)?.workspace : undefined) ?? graphWorkspace, runIssuesKey(runMeta), issue),
+          record: (issue) => appendRunIssue(issueLogRoot(runScopeOf(lgConfig), graphWorkspace), runIssuesKey(runMeta), issue),
         });
         if (outcome.kind === "retried") return outcome.value;
         if (outcome.kind === "continue") return { [ISSUES_CHANNEL]: [outcome.issue] };
@@ -2339,7 +2356,7 @@ async function assembleCompiledLangGraph(
     );
     events.emit("run.issue", issue, from ? { nodeId: from } : {});
     if (runMeta) {
-      try { appendRunIssue(runScopeOf(lgConfig)?.replayWorkspace ?? (!embedded ? runScopeOf(lgConfig)?.workspace : undefined) ?? graphWorkspace, runIssuesKey(runMeta), issue); } catch { /* the error still fails the run */ }
+      try { appendRunIssue(issueLogRoot(runScopeOf(lgConfig), graphWorkspace), runIssuesKey(runMeta), issue); } catch { /* the error still fails the run */ }
     }
     return err;
   };
@@ -3299,7 +3316,7 @@ function buildNodeCtx(
       events.emit("run.issue", stamped, { nodeId, nodeType });
       try {
         appendRunIssue(
-          resolvedWorkspace,
+          issueLogRoot(runScope, workspace),
           runIssuesKey({
             ...(meta?.threadId ? { threadId: meta.threadId } : {}),
             ...(meta?.runId ? { runId: meta.runId } : {}),
@@ -3611,7 +3628,7 @@ function addCheckpointedMap(
       }),
       swallowed: (_decision, _info, failed) => ({ message: `map item/node "${itemId}" failed: ${failed.message}`, impact: "Failed items have no collected value; admitted siblings finish before recovery.", nodeType: innerType }),
       emit: (type, payload) => ctx.events.emit(type, payload, type === "run.issue" ? { nodeId: itemId, nodeType: innerType } : { nodeId: itemId, nodeType: isItem ? innerType : "map" }),
-      record: (issue) => appendRunIssue(runScopeOf(lgConfig)?.replayWorkspace ?? (!ctx.embedded ? runScopeOf(lgConfig)?.workspace : undefined) ?? ctx.graphWorkspace, runIssuesKey(meta), issue),
+      record: (issue) => appendRunIssue(issueLogRoot(runScopeOf(lgConfig), ctx.graphWorkspace), runIssuesKey(meta), issue),
     });
     if (outcome.kind === "retried") return outcome.value;
     if (outcome.kind === "fail") throw outcome.error === error ? err : outcome.error;
