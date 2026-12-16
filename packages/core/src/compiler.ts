@@ -61,6 +61,7 @@ import {
   type IssueInput,
   type RunIssue,
 } from "./runtime/run-issues.js";
+import { interruptNodeId, resumedGates, type ResumedGate } from "./runtime/gate-history.js";
 import { OUTPUTS_CHANNEL } from "./runtime/apply-output.js";
 import {
   collectNodeWriteChannels,
@@ -576,6 +577,12 @@ export function catchesChildFailure(node: { type: string; on?: { error?: string 
   return node.type === "subgraph" && typeof policy === "string" && policy.startsWith("route:");
 }
 
+/** `interrupt.resumed` data for the gates an answer resolved: the fields of one gate flat, and every gate in `answers`. */
+function resumedGateFields(gates: ResumedGate[]): Record<string, unknown> {
+  if (gates.length === 0) return {};
+  return { ...(gates.length === 1 ? gates[0] : {}), answers: gates };
+}
+
 /**
  * Where a run's `issues.jsonl` lives: the run's own workspace, whichever node or subgraph records the issue.
  * A node's `workspace:` or an embedded subgraph's own workspace must not move the log, because the run result
@@ -948,16 +955,21 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
       }
       // A stop is a transport boundary even when every remaining gate was
       // announced earlier. Notification clients can use newInterruptIds.
-      events.emit("interrupt.raised", { interrupts, newInterruptIds });
+      const gateNodes = [...new Set(interrupts.map((it) => interruptNodeId(it.payload)).filter((id): id is string => id !== undefined))];
+      events.emit("interrupt.raised", { interrupts, newInterruptIds }, gateNodes.length === 1 ? { nodeId: gateNodes[0]! } : {});
     };
 
     const startEvent =
       mode === "resume" ? "interrupt.resumed" : mode === "continue" ? "run.continued" : "run.start";
     if (mode !== "start") events.emit("run.start", {graphName:graphSpec.metadata.name,mode,checkpointId:(runOpts as ResumeOptions).checkpointId});
+    const answeredGates = mode === "resume"
+      ? resumedGates(pendingResumeInterrupts.filter((it) => it.id !== undefined && answeredResumeIds.includes(it.id)), payload instanceof Command ? payload.resume : undefined)
+      : [];
     events.emit(startEvent, {
       graphName: graphSpec.metadata.name,
       ...(mode === "resume" && runScope.resume?.current ? { resumedAt: runScope.resume.current.resumedAt, ...(actor ? { actor } : {}) } : {}),
-    });
+      ...resumedGateFields(answeredGates),
+    }, answeredGates.length === 1 && answeredGates[0]!.nodeId ? { nodeId: answeredGates[0]!.nodeId } : {});
     // Emitted once per expiry: the timeout answer consumes the gate under this run's claim.
     if (mode === "resume") {
       for (const gate of expiredGates(payload, pendingResumeInterrupts)) {
@@ -1294,7 +1306,12 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
         }
 
         const answeredNow = noteAnswers(interrupts.map((it) => ({ id: it.id, value: it.payload })));
-        events.emit("interrupt.resumed", { resume: resumeValue, resumedAt: answeredNow.resumedAt, ...(actor ? { actor } : {}) });
+        const answeredGates = resumedGates(interrupts.map((it) => ({ id: it.id, value: it.payload })), resumeValue);
+        events.emit(
+          "interrupt.resumed",
+          { resume: resumeValue, resumedAt: answeredNow.resumedAt, ...(actor ? { actor } : {}), ...resumedGateFields(answeredGates) },
+          answeredGates.length === 1 && answeredGates[0]!.nodeId ? { nodeId: answeredGates[0]!.nodeId } : {},
+        );
         const pendingAnswers = checkpointer
           ? (await getCheckpointState(cfg)).tasks.flatMap(task => task.interrupts ?? [])
           : (result["__interrupt__"] as Array<{ id?: string; value?: unknown }> | undefined) ?? interrupts;
