@@ -53,9 +53,14 @@ export async function recordGraphSource(
 
 export type GraphSourceCheck =
   | { status: "same" | "unknown" }
-  | { status: "changed"; recordedAt: string; startedHash: string; currentHash: string };
+  | { status: "changed"; recordedAt: string; startedHash: string; currentHash: string; originalHash?: string };
 
-/** Compare the thread's recorded graph with the graph about to resume it. */
+/**
+ * Compare the graph about to resume the thread with the one it last ran on. Every resume re-records
+ * its graph (`recordGraphSource`), so this compares against the previous segment, not the original start:
+ * each change is reported once, by the resume that first runs on it, and later resumes on the same graph
+ * stay quiet. `originalHash` names the first segment's graph for context.
+ */
 export async function checkGraphSource(
   workspace: string,
   threadId: string,
@@ -69,6 +74,7 @@ export async function checkGraphSource(
     recordedAt: record.recordedAt,
     startedHash: record.hash,
     currentHash,
+    ...(record.segments?.[0]?.hash ? { originalHash: record.segments[0].hash } : {}),
   };
 }
 

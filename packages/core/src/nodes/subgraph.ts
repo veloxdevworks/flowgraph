@@ -513,6 +513,20 @@ function subgraphError(code: string, message: string): Error {
  * key the child does not declare is an error instead of being dropped. A same-name parent channel
  * that is copied in implicitly and holds `null` means "no value yet" and is not checked.
  */
+/** For a value of the wrong primitive type, how to convert it in the call; nothing is coerced at run time. */
+function conversionHint(issue: string, child: Pick<ChildSpecInfo, "inputs">, values: Record<string, unknown>): string {
+  for (const field of child.inputs ?? []) {
+    const value = values[field.key];
+    const wanted = field.type ?? "string";
+    if (!issue.includes(`(${field.key}): expected a`) || typeof value === wanted) continue;
+    const given = typeof value;
+    if (given !== "string" && given !== "number" && given !== "boolean") continue;
+    const fn = wanted === "string" || wanted === "number" ? wanted : undefined;
+    return ` (got a ${given}; nothing is converted${fn ? `: pass "{{ ${fn}(<expression>) }}"` : ""})`;
+  }
+  return "";
+}
+
 export function checkChildInput(
   label: string,
   child: Pick<ChildSpecInfo, "channels" | "inputs">,
@@ -530,7 +544,7 @@ export function checkChildInput(
   } catch (err) {
     if (!(err instanceof InputValidationError)) throw err;
     throw new InputValidationError(
-      err.issues.map((issue) => `subgraph "${label}": ${issue}`),
+      err.issues.map((issue) => `subgraph "${label}": ${issue}${conversionHint(issue, child, checked)}`),
       err.errors,
     );
   }

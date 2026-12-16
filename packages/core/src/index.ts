@@ -162,6 +162,7 @@ export type {
   CompileOptions,
   RunOptions,
   ResumeOptions,
+  GraphChangedNotice,
   ContinueOptions,
   RunResult,
   CompiledGraph,

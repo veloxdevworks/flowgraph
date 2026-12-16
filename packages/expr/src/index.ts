@@ -8,6 +8,8 @@ export { evalExpr, EvalError, HIDDEN_STATE_PREFIX } from "./evaluator.js";
 export type { EvalScope } from "./evaluator.js";
 
 export { scanTemplate, soleTemplateExpr } from "./scan.js";
+export { staticExprType, templateStaticType } from "./static-type.js";
+export type { StaticType } from "./static-type.js";
 export type { TemplateScan, TemplateSpan } from "./scan.js";
 
 export { renderTemplate, renderDeep, stringifyRendered, evalGuard, guardExpression, collectRefs } from "./template.js";
