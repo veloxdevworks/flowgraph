@@ -131,6 +131,27 @@ CREATE INDEX fg_checkpoint_threads_active ON fg_checkpoint_threads (updated_at) 
 CREATE INDEX fg_checkpoint_threads_failed ON fg_checkpoint_threads (updated_at) WHERE status = 'failed';
 `;
 
+/**
+ * Backfills the `failed` status for threads that failed before version 9. Such a thread reads `paused` with no
+ * TTL, so retention never deleted it. It is failed when its newest root checkpoint (the one a resume reads)
+ * still holds an `__error__` write, the same test `inspectThreadLastRun` applies. A paused thread waiting at a
+ * gate, a finished one and an active one are untouched. `deletable` and `failed_ttl_ms` stay as they are: the
+ * migration has no retention config, and the sweep applies the current `failedTtl` to failed rows without one.
+ * The version bump keeps builds from before this one from opening the database.
+ */
+const MIGRATION_V10 = `
+UPDATE fg_checkpoint_threads SET status = 'failed'
+WHERE status = 'paused'
+  AND EXISTS (
+    SELECT 1 FROM writes w
+    WHERE w.thread_id = fg_checkpoint_threads.thread_id AND w.checkpoint_ns = '' AND w.channel = '__error__'
+      AND w.checkpoint_id = (
+        SELECT MAX(c.checkpoint_id) FROM checkpoints c
+        WHERE c.thread_id = fg_checkpoint_threads.thread_id AND c.checkpoint_ns = ''
+      )
+  );
+`;
+
 interface IdRow {
   checkpoint_id: string;
 }
@@ -199,6 +220,7 @@ export function migrateSqliteCheckpointRetention(db: SqliteDatabase): number {
       { version: 7, sql: MIGRATION_V7 },
       { version: 8, sql: CHUNK_MIGRATION },
       { version: 9, sql: MIGRATION_V9 },
+      { version: 10, sql: MIGRATION_V10 },
     ];
     const latest = steps[steps.length - 1]?.version ?? 0;
     if (current > latest) {
@@ -689,6 +711,15 @@ export class FlowgraphSqliteSaver extends SqliteSaver {
       const ttl = Number(row.finished_ttl_ms);
       if (!Number.isFinite(ttl) || now - row.updated_at < ttl) continue;
       deleted += this.deleteFinishedIfUnchanged(row.thread_id, Number(row.updated_at));
+    }
+    // A failed row recorded before `failedTtl` was set (or backfilled by migration 10) carries no TTL. Apply the current one.
+    if (failedDeletionRequested(this.retention)) {
+      this.sqlite
+        .prepare(
+          `UPDATE fg_checkpoint_threads SET deletable = 1, failed_ttl_ms = ?
+           WHERE status = 'failed' AND deletable = 0 AND failed_ttl_ms IS NULL`,
+        )
+        .run(this.retention.failedTtlMs);
     }
     const failedRows = asRows<ThreadRow & { failed_ttl_ms: number | null }>(
       this.sqlite

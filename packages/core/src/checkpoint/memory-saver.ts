@@ -259,6 +259,11 @@ export class FlowgraphMemorySaver extends MemorySaver {
       return !!live && live.deletable && live.status === "finished" && live.updatedAt === seenUpdatedAt;
     };
     for (const [threadId, row] of [...this.threads]) {
+      // Parity with the persistent savers: a failed row recorded without a TTL takes the current `failedTtl`.
+      if (row.status === "failed" && !row.deletable && row.failedTtlMs === null && failedDeletionRequested(this.retention)) {
+        row.deletable = true;
+        row.failedTtlMs = this.retention.failedTtlMs;
+      }
       if (row.deletable && row.status === "failed" && row.failedTtlMs !== null && now - row.updatedAt >= row.failedTtlMs) {
         const live = this.threads.get(threadId);
         if (!this.runs.held(threadId) && live?.status === "failed" && live.updatedAt === row.updatedAt) await this.deleteThread(threadId);

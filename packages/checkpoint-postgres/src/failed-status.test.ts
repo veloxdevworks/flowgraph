@@ -58,11 +58,11 @@ describe.skipIf(!DB)("postgres failed thread status", () => {
     await pool.query(`ALTER TABLE "${schema}".fg_checkpoint_threads ADD CONSTRAINT fg_checkpoint_threads_status_check CHECK (status IN ('active', 'paused', 'finished'))`);
     await pool.query(`ALTER TABLE "${schema}".fg_checkpoint_threads DROP COLUMN failed_ttl_ms`);
     await pool.query(`DROP INDEX "${schema}".fg_checkpoint_threads_failed`);
-    await pool.query(`DELETE FROM "${schema}".fg_schema_migrations WHERE component = 'checkpoint' AND version = 7`);
+    await pool.query(`DELETE FROM "${schema}".fg_schema_migrations WHERE component = 'checkpoint' AND version >= 7`);
     await pool.query(`INSERT INTO "${schema}".fg_checkpoint_threads (thread_id, status, updated_at) VALUES ('old', 'paused', 1)`);
     await expect(pool.query(`INSERT INTO "${schema}".fg_checkpoint_threads (thread_id, status, updated_at) VALUES ('x', 'failed', 1)`)).rejects.toThrow();
 
-    expect(await migratePostgresCheckpointRetention(pool, schema)).toBe(1);
+    expect(await migratePostgresCheckpointRetention(pool, schema)).toBe(2);
     await pool.query(`INSERT INTO "${schema}".fg_checkpoint_threads (thread_id, status, updated_at) VALUES ('x', 'failed', 1)`);
     expect((await pool.query(`SELECT status FROM "${schema}".fg_checkpoint_threads WHERE thread_id = 'old'`)).rows[0]?.status).toBe("paused");
     expect(await migratePostgresCheckpointRetention(pool, schema)).toBe(0);
@@ -70,8 +70,33 @@ describe.skipIf(!DB)("postgres failed thread status", () => {
 
   it("makes a build that does not know the migration refuse the schema", async () => {
     const { pool, schema } = await saverAt({});
-    await pool.query(`INSERT INTO "${schema}".fg_schema_migrations (component, version, applied_at) VALUES ('checkpoint', 8, 1)`);
-    await expect(migratePostgresCheckpointRetention(pool, schema)).rejects.toThrow(/checkpoint schema version 8 is newer than this flowgraph supports \(7\); upgrade flowgraph/);
+    await pool.query(`INSERT INTO "${schema}".fg_schema_migrations (component, version, applied_at) VALUES ('checkpoint', 9, 1)`);
+    await expect(migratePostgresCheckpointRetention(pool, schema)).rejects.toThrow(/checkpoint schema version 9 is newer than this flowgraph supports \(8\); upgrade flowgraph/);
+  });
+
+  it("backfills failed on a version 7 schema: error write -> failed, gate -> paused, finished untouched", async () => {
+    const { saver, pool, schema } = await saverAt({ failedTtl: "30d" });
+    const s = `"${schema}"`;
+    for (const t of ["old-failed", "gate", "done", "superseded"]) await put(saver, t);
+    await pool.query(`INSERT INTO ${s}.checkpoints (thread_id,checkpoint_ns,checkpoint_id,parent_checkpoint_id,checkpoint,metadata) SELECT thread_id,checkpoint_ns,'c0002',checkpoint_id,checkpoint,metadata FROM ${s}.checkpoints WHERE thread_id='superseded'`);
+    const write = (thread: string, channel: string) =>
+      pool.query(`INSERT INTO ${s}.checkpoint_writes (thread_id,checkpoint_ns,checkpoint_id,task_id,idx,channel,type,blob) VALUES ($1,'','c0001','task',0,$2,'json',$3)`, [thread, channel, Buffer.from('"x"')]);
+    await write("old-failed", "__error__"); await write("gate", "__interrupt__"); await write("done", "__error__"); await write("superseded", "__error__");
+    await pool.query(`DELETE FROM ${s}.fg_checkpoint_threads`);
+    for (const [t, st] of [["old-failed", "paused"], ["gate", "paused"], ["done", "finished"], ["superseded", "paused"]]) {
+      await pool.query(`INSERT INTO ${s}.fg_checkpoint_threads (thread_id, status, updated_at) VALUES ($1, $2, $3)`, [t, st, T0]);
+    }
+    await pool.query(`DELETE FROM ${s}.fg_schema_migrations WHERE component = 'checkpoint' AND version = 8`);
+    expect(await migratePostgresCheckpointRetention(pool, schema)).toBe(1);
+    const rows = (await pool.query<{ thread_id: string; status: string }>(`SELECT thread_id, status FROM ${s}.fg_checkpoint_threads`)).rows;
+    expect(Object.fromEntries(rows.map((r) => [r.thread_id, r.status]))).toEqual({ "old-failed": "failed", gate: "paused", done: "finished", superseded: "paused" });
+
+    await saver.sweep(T0 + 29 * DAY);
+    expect(await count(pool, schema, "old-failed")).toBe(1);
+    await saver.sweep(T0 + 30 * DAY);
+    expect(await count(pool, schema, "old-failed")).toBe(0);
+    expect(await count(pool, schema, "gate")).toBe(1);
+    expect(await count(pool, schema, "done")).toBe(1);
   });
 
   it("keeps a failed thread unless failedTtl is set, and a resumed one is not swept", async () => {

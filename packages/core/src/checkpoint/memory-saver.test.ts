@@ -461,4 +461,15 @@ describe("several interrupts then a sweep", () => {
     expect(saver.storage["bad"]).toBeUndefined();
     expect(saver.storage["resumed"]).toBeDefined();
   });
+
+  it("gives a failed row recorded without a TTL the current failedTtl at the next sweep", async () => {
+    const saver = new FlowgraphMemorySaver(resolveCheckpointRetention({ failedTtl: "1d" }));
+    await saver.put(config("old"), checkpoint("1", { n: 1 }, { n: 1 }), meta(1));
+    saver.noteThreadPolicy("old", resolveCheckpointRetention({}));
+    await saver.noteThreadStatus("old", "failed", 0);
+    await saver.sweep(86_400_000 - 1);
+    expect(saver.storage["old"]).toBeDefined();
+    await saver.sweep(86_400_000);
+    expect(saver.storage["old"]).toBeUndefined();
+  });
 });
