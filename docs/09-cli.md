@@ -264,6 +264,7 @@ flowgraph resume ./graph.yaml --thread release-42 --list --json
 | `--list` | Read-only: list pending interrupt ids and exit, including overdue waits; `--json` prints one JSON document. |
 | `--stream` / `--json` | Same as `run`. |
 | `--on-interrupt <policy>` | Policy if the run interrupts again. `approve` supplies `{decision:"approve"}` for review gates and `true` for approvals; question/choice/form gates require an explicit answer. |
+| `--actor <name>` | Who is answering. Recorded as given (not verified) with the time in the thread's gate history and on the `interrupt.resumed` event. |
 | `--from <checkpoint-id>` | Resume from a historical checkpoint; already-recorded decisions cannot be replaced. Fork before the gate instead. |
 | `--replay-workspace <dir>` | Separate output directory required when historical replay may repeat side effects. |
 | `--workspace <dir>` | Confirm the original execution workspace for a legacy thread that predates workspace recording. A recorded thread refuses a different explicit workspace. |
@@ -273,6 +274,10 @@ flowgraph resume ./graph.yaml --thread release-42 --list --json
 Requires a durable checkpoint backend (`runtime.checkpoint.backend: sqlite` or Postgres). See [07 §HITL](./07-runtime-and-execution.md#5-human-in-the-loop).
 
 **Graph changes.** `flowgraph run` records a fingerprint of the graph a thread starts on in `<workspace>/.flowgraph/runs/<thread>/graph-source.json`. The fingerprint covers the graph file and the local files it inlines for a remote bundle: subgraph files, `with.agent` definitions and script `with.file` sources (skills and plugin modules are not covered). When `resume` finds a different fingerprint it prints a `GRAPH_CHANGED_SINCE_START` warning and resumes on the current graph, then records the new fingerprint. `--require-same-graph` turns the warning into a refusal. Threads started before this record existed resume without a check. Hosts use the same `fingerprintGraphSource()` from `@flowgraph/core`.
+
+**How the fingerprint is computed.** It is not a hash of the file's bytes. The CLI loads the graph, inlines the local subgraph files, `with.agent` definitions and script sources the same way a remote run bundles them, and hashes that bundled spec: `sha256:` plus the SHA-256 of its canonical JSON (object keys sorted at every level, `undefined` members dropped). Comments, key order and formatting in the YAML therefore do not change it; any change to the parsed graph or an inlined file does. References it cannot inline (skills, plugin modules) are not covered.
+
+On a changed graph `resume` also emits a `custom.graph.changed` event (visible with `--json`) carrying `threadId`, `startedHash`, `currentHash`, `recordedAt` and `graphPath`, in addition to the stderr warning. `graph-source.json` keeps a `segments` list: one entry for the run that started the thread and one per resume (`command`, the `hash` that segment ran on, `at`, and `changedFrom` when it differs from the previous segment). Resuming from a historical checkpoint with `--from` records nothing.
 
 ## 10. `flowgraph mcp` — **shipped**
 
@@ -341,7 +346,13 @@ when it participates in a JSONL CLI run.
 ### Inspecting and reconciling usage
 
 `flowgraph usage inspect [graph] --thread <id>` prints the persisted ledger,
-including pending and unresolved receipt ids. After stopping/reconciling the old
+including pending and unresolved receipt ids. `completed` lists every finished
+call by receipt id with its node, start and finish time, and the provider's
+usage detail: `inputTokens`, `outputTokens`, `cacheReadInputTokens` and
+`cacheCreationInputTokens` (cache tokens are not part of `inputTokens` or
+`totalTokens`), `costUSD`, the `model` that served it, `durationMs` and
+`numTurns`. Providers that do not report a field leave it out, and records
+written by older builds have no `completed` section. After stopping/reconciling the old
 owner and provider outcome, resolve an exact receipt:
 
 ```bash
@@ -362,6 +373,12 @@ stale token. Neither claims nor usage receipts expire automatically.
 
 For a database configured by a server/host rather than the graph, both command
 groups accept `--backend sqlite|postgres --path <database>` and an optional graph:
+
+`flowgraph thread inspect` prints `lastRun: {status: "failed", error}` when the thread's newest checkpoint carries a node error (otherwise `null`); the checkpoint store's own thread status stays `paused` for a failed run because it can be resumed. It also prints `gateHistory`: every accepted `hitl` answer
+on the thread, oldest first, with `nodeId`, `interruptId`, `decision`, `feedback`,
+`actor` (from `resume --actor`), `resumedAt` and the gate's `round`. Unlike the
+gate's output channel, an earlier answer is not lost when the gate is answered
+again (for example `revise`, then `approve`).
 
 ```bash
 flowgraph usage inspect --backend sqlite --path /data/checkpoints.db --thread issue-123

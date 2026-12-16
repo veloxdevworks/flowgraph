@@ -6,7 +6,21 @@
  */
 
 import type { NodeRunContext } from "../context.js";
-import { assertSandboxToolCall, sandboxesOf } from "../sandbox/profile.js";
+import { assertSandboxToolCall, sandboxesOf, SandboxDeniedError } from "../sandbox/profile.js";
+import { ISSUE_CODE } from "../runtime/run-issues.js";
+
+const REFUSED_TARGET_MAX = 200;
+
+/** What a refused call was aiming at: its command, else its path or url, cut short. */
+function refusedTarget(args: unknown): string | undefined {
+  if (!args || typeof args !== "object") return undefined;
+  const a = args as Record<string, unknown>;
+  for (const key of ["command", "file_path", "notebook_path", "path", "pattern", "url"]) {
+    const v = a[key];
+    if (typeof v === "string" && v) return v.length > REFUSED_TARGET_MAX ? `${v.slice(0, REFUSED_TARGET_MAX)}…` : v;
+  }
+  return undefined;
+}
 
 export interface GovernanceCtx {
   node: NodeRunContext;
@@ -33,7 +47,28 @@ export function checkSandboxToolCall(
 ): void {
   const stack = sandboxesOf(g.node);
   if (stack.length === 0 || g.isFlowgraphTool?.(tool)) return;
-  assertSandboxToolCall(stack, tool, args, { cwd: g.node.workspace, ...opts });
+  try {
+    assertSandboxToolCall(stack, tool, args, { cwd: g.node.workspace, ...opts });
+  } catch (err) {
+    if (err instanceof SandboxDeniedError) recordRefusal(g.node, tool, args, err);
+    throw err;
+  }
+}
+
+/** A refusal is handed back to the model, not raised to the run, so it is logged here. */
+function recordRefusal(node: NodeRunContext, tool: string, args: unknown, err: SandboxDeniedError): void {
+  try {
+    const target = refusedTarget(args);
+    const reason = err.message.length > REFUSED_TARGET_MAX ? `${err.message.slice(0, REFUSED_TARGET_MAX)}…` : err.message;
+    node.issue?.({
+      code: ISSUE_CODE.SANDBOX_DENIED,
+      severity: "warning",
+      message: `sandbox refused ${tool}${target ? `: ${target}` : ""}`,
+      impact: "The tool call did not run; the agent was told it was refused.",
+      remediation: "Widen the node's sandbox profile if the call is legitimate.",
+      detail: { tool, reason, code: err.code, ...(target ? { target } : {}) },
+    });
+  } catch { /* recording must never turn a refusal into a different failure */ }
 }
 
 export async function requireToolApproval(

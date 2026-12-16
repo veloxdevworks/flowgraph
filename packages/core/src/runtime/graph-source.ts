@@ -73,11 +73,28 @@ export async function fingerprintGraphSource(
 
 /** What a host records when a thread starts, to compare on resume. */
 export interface GraphSourceRecord {
+  /** The graph the thread last ran on (updated by each resume that finds a different one). */
   hash: string;
   /** Absolute path of the graph file the thread started from. */
   graphPath: string;
   recordedAt: string;
+  /**
+   * One entry per segment of the thread, oldest first: the run that started it and each
+   * resume, with the graph hash that segment ran on. Absent in records from older builds.
+   */
+  segments?: GraphSourceSegment[];
 }
+
+export interface GraphSourceSegment {
+  command: "run" | "resume";
+  hash: string;
+  at: string;
+  /** Set on a resume that found a graph different from the previous segment's. */
+  changedFrom?: string;
+}
+
+/** Segments kept per thread; the oldest are dropped past this. */
+export const GRAPH_SOURCE_SEGMENT_CAP = 200;
 
 /** `<root>/runs/<thread>/graph-source.json`, using the run-issues file name rule. */
 export function graphSourceRecordPath(root: string, threadId: string): string {

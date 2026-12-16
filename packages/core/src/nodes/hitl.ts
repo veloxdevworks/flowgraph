@@ -11,6 +11,8 @@ import { renderDeep, stringifyRendered } from "@flowgraph/expr";
 import { defineNode, type CompiledNode, type BuildContext, type NodeResult } from "../registry.js";
 import type { InterruptKind, NodeRunContext } from "../context.js";
 import { applyOutput } from "./output.js";
+import { GATE_HISTORY_CHANNEL } from "../runtime/state-annotation.js";
+import { gateHistoryEntry } from "../runtime/gate-history.js";
 import { assertContractSchema, validateJsonSchema } from "../runtime/json-schema.js";
 import { collectGitDiff } from "../runtime/git-diff.js";
 import { assertHostExecAllowed, hostExecAllowed, nodePolicyOf } from "../node-policy.js";
@@ -136,11 +138,18 @@ export const hitlNode = defineNode<Config>({
                 ...(base ? { base } : {}),
                 ...(paths ? { paths } : {}),
               });
-              data["diff"] = { cwd: diff.cwd, base: diff.base, patch: diff.patch };
-              data["diffStat"] = diff.stat;
+              // With no `diff:` block the workspace diff is a courtesy: show it only
+              // when it has something to say. Never put an undefined `base` in the
+              // payload (it serializes as a LangChain "undefined" marker).
+              if (config.diff || diff.patch || diff.stat) {
+                data["diff"] = { cwd: diff.cwd, ...(diff.base ? { base: diff.base } : {}), patch: diff.patch };
+                data["diffStat"] = diff.stat;
+              }
             } catch (err) {
-              data["diffStat"] = err instanceof Error ? err.message : String(err);
-              data["diff"] = { cwd, error: data["diffStat"] };
+              if (config.diff) {
+                data["diffStat"] = err instanceof Error ? err.message : String(err);
+                data["diff"] = { cwd, error: data["diffStat"] };
+              }
             }
           }
         }
@@ -179,10 +188,13 @@ export const hitlNode = defineNode<Config>({
 
         ctx.emit("node.output", { hitl: { mode: config.mode, result } });
 
-        const update = applyOutput(config.output, result, {
-          nodeId: String(nodeSpec["id"] ?? ctx.nodeId),
-          scope,
-        });
+        const update = {
+          ...applyOutput(config.output, result, {
+            nodeId: String(nodeSpec["id"] ?? ctx.nodeId),
+            scope,
+          }),
+          [GATE_HISTORY_CHANNEL]: [gateHistoryEntry(String(nodeSpec["id"] ?? ctx.nodeId), config.mode, result, ctx.resumeInfo)],
+        };
 
         // `routes`: the answer picks the next node, like a router would.
         const routes = normalizeHitlRoutes(config.routes);

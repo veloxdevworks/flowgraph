@@ -76,24 +76,36 @@ export async function addBaseWorktree(opts: {
   validateRef(opts.ref, opts.where);
   const top = (await git(opts.cwd, ["rev-parse", "--show-toplevel"])).trim();
   const sha = (await git(top, ["rev-parse", "--verify", "--end-of-options", `${opts.ref}^{commit}`])).trim();
-  await fs.mkdir(opts.parent, { recursive: true });
-  const root = await fs.mkdtemp(path.join(opts.parent, `${opts.name}-`));
+  // A check ending beside this one may remove the parent once it is empty;
+  // make it again if that lands between the mkdir and the mkdtemp.
+  let root: string | undefined;
+  for (let attempt = 0; root === undefined; attempt++) {
+    await fs.mkdir(opts.parent, { recursive: true });
+    try {
+      root = await fs.mkdtemp(path.join(opts.parent, `${opts.name}-`));
+    } catch (err) {
+      if ((err as { code?: string }).code !== "ENOENT" || attempt >= 3) throw err;
+    }
+  }
+  const checkout = root;
   // mkdtemp made the directory; git wants to create it, and accepts an empty one.
   const remove = async (): Promise<void> => {
     try {
-      await git(top, ["worktree", "remove", "--force", "--", root]);
+      await git(top, ["worktree", "remove", "--force", "--", checkout]);
     } catch {
       /* fall through to the directory removal */
     }
-    await fs.rm(root, { recursive: true, force: true }).catch(() => undefined);
+    await fs.rm(checkout, { recursive: true, force: true }).catch(() => undefined);
     await git(top, ["worktree", "prune"]).catch(() => undefined);
+    // Leave nothing behind: rmdir only removes an empty directory, so a sibling's checkout stays.
+    await fs.rmdir(opts.parent).catch(() => undefined);
   };
   try {
-    await git(top, ["worktree", "add", "--detach", "--", root, sha]);
+    await git(top, ["worktree", "add", "--detach", "--", checkout, sha]);
   } catch (err) {
     await remove();
     throw err;
   }
   const rel = path.relative(await fs.realpath(top), await fs.realpath(opts.cwd));
-  return { root, cwd: path.join(root, rel), sha, remove };
+  return { root: checkout, cwd: path.join(checkout, rel), sha, remove };
 }

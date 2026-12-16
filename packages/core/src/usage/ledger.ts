@@ -41,6 +41,13 @@ export interface UnresolvedUsageReceipt extends UsageReceipt {
   /** Older draft ledgers recorded uncertainty counters without receipt ids. */
   legacy?: Pick<RunUsage, "unknownCalls" | "unpricedCalls" | "unreportedTokenCalls">;
 }
+/** One finished paid call, kept so tokens can be reconciled with cost per call. */
+export interface CompletedUsageReceipt extends UsageReceipt {
+  completedAt: string;
+  usage: TokenUsage;
+  /** The call outcome was unknown (e.g. the process died mid-request). */
+  unknown?: boolean;
+}
 export interface UsageRecord {
   version: 1;
   revision?: number;
@@ -49,8 +56,10 @@ export interface UsageRecord {
   unresolved?: Record<string, UnresolvedUsageReceipt>;
   /** Explicit reconciliation audit; also prevents a late response charging twice. */
   resolved?: Record<string, { usage: TokenUsage; at: string }>;
+  /** Finished calls keyed by receipt id; absent in records written by older builds. */
+  completed?: Record<string, CompletedUsageReceipt>;
 }
-type RecordState = UsageRecord & Required<Pick<UsageRecord, "revision" | "unresolved" | "resolved">>;
+type RecordState = UsageRecord & Required<Pick<UsageRecord, "revision" | "unresolved" | "resolved" | "completed">>;
 export interface UsageCheckpointStore {
   readThreadUsage(threadId: string): UsageRecord | undefined | Promise<UsageRecord | undefined>;
   writeThreadUsage(threadId: string, record: UsageRecord): void | Promise<void>;
@@ -90,9 +99,9 @@ function error(code: string, message: string): Error & { code: string; retryable
 function copy<T>(value: T): T { return JSON.parse(JSON.stringify(value)) as T; }
 function recordState(value?: UsageRecord): RecordState {
   const { pendingCalls: _, ...totals } = emptyUsage();
-  if (value === undefined) return { version: 1, revision: 0, totals, pending: {}, unresolved: {}, resolved: {} };
-  if (!value || value.version !== 1 || !value.totals || !value.pending || Array.isArray(value.totals) || Array.isArray(value.pending) || Array.isArray(value.unresolved) || Array.isArray(value.resolved)) throw error("USAGE_SCHEMA_INVALID", "Unsupported usage record");
-  const record = copy({ ...value, revision: value.revision ?? 0, totals: { ...totals, ...value.totals }, unresolved: value.unresolved ?? {}, resolved: value.resolved ?? {} });
+  if (value === undefined) return { version: 1, revision: 0, totals, pending: {}, unresolved: {}, resolved: {}, completed: {} };
+  if (!value || value.version !== 1 || !value.totals || !value.pending || Array.isArray(value.totals) || Array.isArray(value.pending) || Array.isArray(value.unresolved) || Array.isArray(value.resolved) || Array.isArray(value.completed)) throw error("USAGE_SCHEMA_INVALID", "Unsupported usage record");
+  const record = copy({ ...value, revision: value.revision ?? 0, totals: { ...totals, ...value.totals }, unresolved: value.unresolved ?? {}, resolved: value.resolved ?? {}, completed: value.completed ?? {} });
   if (!Number.isSafeInteger(record.revision) || record.revision < 0 || Object.values(record.totals).some(n => !Number.isFinite(n) || n < 0)) throw error("USAGE_SCHEMA_INVALID", "Invalid usage totals or revision");
   if (value.unresolved === undefined && (record.totals.unknownCalls > 0 || record.totals.unreportedTokenCalls > 0)) {
     record.unresolved["legacy-unreported"] = {
@@ -110,6 +119,13 @@ export function normalizeUsage(usage: TokenUsage): TokenUsage {
     if (!Number.isFinite(n) || n < 0) throw error("USAGE_INVALID", `Provider reported invalid ${key}: ${n}`);
     out[key] = n;
   }
+  for (const key of ["cacheReadInputTokens", "cacheCreationInputTokens", "durationMs", "numTurns"] as const) {
+    const n = usage[key];
+    if (n === undefined) continue;
+    if (!Number.isFinite(n) || n < 0) throw error("USAGE_INVALID", `Provider reported invalid ${key}: ${n}`);
+    out[key] = n;
+  }
+  if (typeof usage.model === "string" && usage.model) out.model = usage.model;
   if (out.totalTokens === undefined && (out.inputTokens !== undefined || out.outputTokens !== undefined)) out.totalTokens = (out.inputTokens ?? 0) + (out.outputTokens ?? 0);
   if (out.totalTokens !== undefined && !Number.isFinite(out.totalTokens)) throw error("USAGE_INVALID", "Token total overflowed");
   return out;
@@ -233,8 +249,8 @@ export class UsageLedger {
       if (parallel) { unlock?.(); unlock = undefined; }
       let result: T;
       try { result = await invoke(); }
-      catch (err) { await this.complete(ctx, id, kind, this.price(options.errorUsage?.(err), options.priced), options.errorOutcomeUnknown?.(err)); throw err; }
-      await this.complete(ctx, id, kind, this.price(options.usage(result), options.priced));
+      catch (err) { await this.complete(ctx, id, kind, this.price(options.errorUsage?.(err), options.priced), options.errorOutcomeUnknown?.(err), options.priced); throw err; }
+      await this.complete(ctx, id, kind, this.price(options.usage(result), options.priced), undefined, options.priced);
       return result;
     } finally { unlock?.(); }
   }
@@ -272,8 +288,13 @@ export class UsageLedger {
       totals[key] = key === "costUSD" ? addUSD(totals[key], sign * (usage[key] ?? 0)) : totals[key] + sign * (usage[key] ?? 0);
     }
   }
-  private async complete(ctx: NodeRunContext, id: string, kind: string, reported?: TokenUsage, outcomeUnknown?: boolean): Promise<void> {
+  private async complete(ctx: NodeRunContext, id: string, kind: string, reported?: TokenUsage, outcomeUnknown?: boolean, priced?: PricedCall): Promise<void> {
     const usage = reported ? normalizeUsage(reported) : {};
+    // Prefer the model the provider says served the call; else what was requested.
+    if (usage.model === undefined && priced) {
+      const model = effectiveModel(priced, priced.provider ? this.pricing?.providerModels?.[priced.provider] : undefined);
+      if (model) usage.model = model;
+    }
     const unknown = outcomeUnknown === true || !Object.keys(usage).length;
     let reconciled = false;
     await this.mutate(() => {
@@ -282,6 +303,7 @@ export class UsageLedger {
       if (!receipt) throw error("USAGE_RECEIPT_MISSING", `Receipt ${id} disappeared; inspect/reconcile its provider outcome`);
       delete this.record.pending[id]; this.record.totals.calls++;
       this.applyUsage(kind, usage, 1, unknown);
+      this.record.completed[id] = { ...receipt, completedAt: new Date().toISOString(), usage, ...(unknown ? { unknown } : {}) };
       if (unknown || kind !== "media" && usage.totalTokens === undefined) this.record.unresolved[id] = { ...receipt, usage, unknown };
     });
     if (reconciled) return;
@@ -324,6 +346,8 @@ export class UsageLedger {
       if (unresolved) this.applyUsage(receipt.kind, old, -1, unresolved.unknown); else this.record.totals.calls++;
       delete this.record.pending[receiptId]; delete this.record.unresolved[receiptId];
       this.applyUsage(receipt.kind, usage, 1);
+      const done = this.record.completed[receiptId];
+      if (done) this.record.completed[receiptId] = { ...done, usage: { ...done.usage, ...usage }, unknown: false };
       if (receipt.kind !== "media" && usage.totalTokens === undefined) this.record.unresolved[receiptId] = { ...receipt, usage, unknown: false };
       else this.record.resolved[receiptId] = { usage, at: new Date().toISOString() };
     });

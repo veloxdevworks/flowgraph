@@ -36,6 +36,9 @@ export const WORKTREES_CHANNEL = "__worktrees";
 export const INHERITED_WORKTREES_CHANNEL = "__inheritedWorktrees";
 /** Accumulated run issues (capped; full history is on disk). */
 export const ISSUES_CHANNEL = "__issues";
+/** Append-only record of every accepted gate answer (who, when, what), kept across loops. */
+export const GATE_HISTORY_CHANNEL = "__gateHistory";
+export const GATE_HISTORY_CAP = 500;
 
 export const RESERVED_STATE_CHANNELS = [
   ROUTING_CHANNEL,
@@ -51,6 +54,7 @@ export const RESERVED_STATE_CHANNELS = [
   WORKTREES_CHANNEL,
   INHERITED_WORKTREES_CHANNEL,
   ISSUES_CHANNEL,
+  GATE_HISTORY_CHANNEL,
   RUN_MEMORY_CHANNEL,
 ] as const;
 
@@ -284,6 +288,13 @@ export function buildStateAnnotation(
         out.push(issue);
       }
       return out.length > ISSUES_CHANNEL_CAP ? out.slice(-ISSUES_CHANNEL_CAP) : out;
+    },
+    default: () => [],
+  });
+  fields[GATE_HISTORY_CHANNEL] = Annotation<unknown[]>({
+    reducer: (cur: unknown[] = [], inc: unknown) => {
+      const out = [...cur, ...(Array.isArray(inc) ? inc : [inc])];
+      return out.length > GATE_HISTORY_CAP ? out.slice(-GATE_HISTORY_CAP) : out;
     },
     default: () => [],
   });

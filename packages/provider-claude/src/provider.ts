@@ -211,6 +211,19 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null;
 }
 
+/** The model that did the work: the heaviest entry of the SDK's per-model usage. */
+function resultModel(msg: Record<string, unknown>): string | undefined {
+  const byModel = msg["modelUsage"];
+  if (!isRecord(byModel)) return undefined;
+  let best: string | undefined;
+  let bestOut = -1;
+  for (const [name, entry] of Object.entries(byModel)) {
+    const out = isRecord(entry) && typeof entry["outputTokens"] === "number" ? entry["outputTokens"] : 0;
+    if (out > bestOut) { best = name; bestOut = out; }
+  }
+  return best;
+}
+
 function extractResultMessage(msg: unknown): {
   text?: string;
   structured?: unknown;
@@ -228,11 +241,22 @@ function extractResultMessage(msg: unknown): {
   }
   if (subtype === "success") {
     const usageRaw = msg["usage"] as Record<string, number> | undefined;
+    const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : undefined);
+    const cacheRead = num(usageRaw?.["cache_read_input_tokens"]);
+    const cacheCreation = num(usageRaw?.["cache_creation_input_tokens"]);
+    const durationMs = num(msg["duration_ms"]);
+    const numTurns = num(msg["num_turns"]);
+    const model = resultModel(msg);
     const usage: TokenUsage = {
       inputTokens: usageRaw?.["input_tokens"] ?? 0,
       outputTokens: usageRaw?.["output_tokens"] ?? 0,
       totalTokens: (usageRaw?.["input_tokens"] ?? 0) + (usageRaw?.["output_tokens"] ?? 0),
       ...(typeof msg["total_cost_usd"] === "number" ? { costUSD: msg["total_cost_usd"] } : {}),
+      ...(cacheRead !== undefined ? { cacheReadInputTokens: cacheRead } : {}),
+      ...(cacheCreation !== undefined ? { cacheCreationInputTokens: cacheCreation } : {}),
+      ...(model ? { model } : {}),
+      ...(durationMs !== undefined ? { durationMs } : {}),
+      ...(numTurns !== undefined ? { numTurns } : {}),
     };
     return {
       ...(typeof msg["result"] === "string" ? { text: msg["result"] } : {}),

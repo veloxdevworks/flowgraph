@@ -460,6 +460,12 @@ describe("check: baseline comparison in a temporary worktree", () => {
     expect(strayWorktrees(dir)).toEqual([]);
   });
 
+  it("removes the baseline directory once it is empty, and creates it under .flowgraph by default", async () => {
+    const { dir, base } = repo({ "src/a.txt": "TODO a\n" });
+    await runCheck(dir, { tool: "t", ...jsonLines(), baseline: baseline(base) });
+    expect(fs.existsSync(path.join(dir, ".flowgraph", "check-base"))).toBe(false);
+  });
+
   it("renders the ref from state", async () => {
     const { dir, base } = repo({ "src/a.txt": "TODO a\n" });
     const { out } = await runCheck(dir, { tool: "t", ...jsonLines(), baseline: baseline("{{ state.baseRef }}") }, { state: { baseRef: base } });
@@ -478,12 +484,11 @@ describe("check: baseline comparison in a temporary worktree", () => {
     } as unknown as NodeRunContext;
     const ok = (await build(".worktrees").run({}, ctx)) as unknown as { update: { outputs: Record<string, CheckResult> } };
     expect(ok.update.outputs[NODE]!.status).toBe("passed");
-    expect(fs.existsSync(path.join(dir, ".worktrees", ".check-base"))).toBe(true);
-    expect(fs.readdirSync(path.join(dir, ".worktrees", ".check-base"))).toEqual([]);
+    // The baseline directory is removed again once it is empty.
+    expect(fs.existsSync(path.join(dir, ".worktrees", ".check-base"))).toBe(false);
     // A `.check-base` that is a link out of the root is refused.
     const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), "fg-check-elsewhere-"));
     roots.push(elsewhere);
-    fs.rmSync(path.join(dir, ".worktrees", ".check-base"), { recursive: true });
     fs.symlinkSync(elsewhere, path.join(dir, ".worktrees", ".check-base"));
     await expect(build(".worktrees").run({}, ctx)).rejects.toThrow(/inside the worktree root/);
     expect(fs.readdirSync(elsewhere)).toEqual([]);

@@ -122,6 +122,16 @@ export interface TokenUsage {
   outputTokens?: number;
   totalTokens?: number;
   costUSD?: number;
+  /** Tokens served from the prompt cache; not part of `inputTokens`. */
+  cacheReadInputTokens?: number;
+  /** Tokens written to the prompt cache; not part of `inputTokens`. */
+  cacheCreationInputTokens?: number;
+  /** Model that actually served the call, when the provider reports it. */
+  model?: string;
+  /** Provider-reported wall time of the call. */
+  durationMs?: number;
+  /** Provider-reported number of model turns in the call. */
+  numTurns?: number;
 }
 
 export interface AgentStep {

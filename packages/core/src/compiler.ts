@@ -34,7 +34,7 @@ import {
 } from "./context.js";
 import type { NodeResult } from "./registry.js";
 import { createMapMemo, mapMemoGeneration, clearMapMemo } from "./runtime/map-memo.js";
-import { buildStateAnnotation, channelReducerAndDefault, reduceMapCollect, REPLAY_WORKSPACE_CHANNEL, WORKSPACE_CHANNEL, WORKSPACE_NODES_CHANNEL, ONCE_CHANNEL, MAP_COLLECT_CHANNEL, MAP_TASK_CHANNEL, SERVICES_CHANNEL, WORKTREES_CHANNEL, ISSUES_CHANNEL, RESERVED_STATE_CHANNELS, RUN_MEMORY_CHANNEL } from "./runtime/state-annotation.js";
+import { buildStateAnnotation, channelReducerAndDefault, reduceMapCollect, REPLAY_WORKSPACE_CHANNEL, WORKSPACE_CHANNEL, WORKSPACE_NODES_CHANNEL, ONCE_CHANNEL, MAP_COLLECT_CHANNEL, MAP_TASK_CHANNEL, SERVICES_CHANNEL, WORKTREES_CHANNEL, ISSUES_CHANNEL, GATE_HISTORY_CHANNEL, RESERVED_STATE_CHANNELS, RUN_MEMORY_CHANNEL } from "./runtime/state-annotation.js";
 import { createRunMemory, nodeMemory, RUN_MEMORY, type RunMemoryOp, type RunMemoryState } from "./memory/run-memory.js";
 import { canonicalWorkspace, savedWorkspace, workspaceDeclarations, assertWorkspaceDeclarations, inlinedSubgraphPaths, workspaceError } from "./runtime/thread-workspace.js";
 import { FlowgraphMemorySaver } from "./checkpoint/memory-saver.js";
@@ -109,6 +109,7 @@ import { wrapperSpecForNode } from "./placement/remote.js";
 import { hitlRoutesOnAnswer, hitlRouteTargets } from "./nodes/hitl-routes.js";
 import { acquireThreadRun, adoptThreadRunClaim, defaultThreadRunOwner, threadAdmissionError, type ThreadRunClaim } from "./checkpoint/execution-claim.js";
 import { flowFailure } from "./runtime/failure.js";
+import type { ResumeProvenance } from "./context.js";
 import { captureSubgraphHostContext, SUBGRAPH_HOST_CONTEXT } from "./runtime/subgraph-host-context.js";
 import { exclusiveRouting, isEdgeGuardError, routedTarget, type MapItemRoute, isNoMatchError, isRouterGuardError, isRoutingFailure, normalTargets, recoveryTargets, ROUTING_CHANNEL, selectBranchTarget, type GuardScope } from "./runtime/routing-policy.js";
 
@@ -312,6 +313,8 @@ export interface RunOptions {
   onInterrupt?: InterruptPolicy;
   /** Resolver used when onInterrupt is "prompt"/"approve". Returns the resume value. */
   resolveInterrupt?: (interrupts: InterruptInfo[]) => Promise<unknown> | unknown;
+  /** Who answers gates in this run (recorded with each answer; not verified). */
+  actor?: string;
 }
 
 export interface ResumeOptions {
@@ -326,6 +329,11 @@ export interface ResumeOptions {
   replayWorkspace?: string;
   /** Time-travel: start this resume from a historical checkpoint id. */
   checkpointId?: string;
+  /**
+   * Who is answering. Recorded, unverified, with the time, in the thread's gate
+   * history (`__gateHistory`) and on the `interrupt.resumed` event.
+   */
+  actor?: string;
 }
 
 /** Continue a paused (or checkpointed) thread from its next nodes — not HITL resume. */
@@ -896,8 +904,24 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
       });
     }
     replay.setRedactor(value => events.redact?.(value) ?? value);
-    const runScope: RunScope = { replay, workspace: binding.root, checkpointer: checkpointer ?? compiledLg, ...(replayWorkspace ? { replayWorkspace } : {}), path: [], meta: runMeta, signal: runOpts.signal, pauseSignal: runOpts.pauseSignal, accounting };
+    const runScope: RunScope = { replay, workspace: binding.root, checkpointer: checkpointer ?? compiledLg, ...(replayWorkspace ? { replayWorkspace } : {}), path: [], meta: runMeta, signal: runOpts.signal, pauseSignal: runOpts.pauseSignal, accounting, resume: {} };
     (cfg["configurable"] as Record<string, unknown>)[RUN_SCOPE_KEY] = runScope;
+    const actor = (runOpts as { actor?: string }).actor?.trim() || undefined;
+    // The gate answers applied by this invocation, stamped when they arrive.
+    const noteAnswers = (answered: Array<{ id?: string; value?: unknown }>, ids?: readonly string[]): ResumeProvenance => {
+      const wanted = ids ? new Set(ids) : undefined;
+      const info: ResumeProvenance = {
+        ...(actor ? { actor } : {}),
+        resumedAt: new Date().toISOString(),
+        answered: answered.filter((it) => typeof it.id === "string" && (!wanted || wanted.has(it.id))).map((it) => {
+          const data = (it.value as { data?: { __nodeId?: unknown } } | undefined)?.data;
+          return { id: it.id!, ...(typeof data?.__nodeId === "string" ? { nodeId: data.__nodeId } : {}) };
+        }),
+      };
+      runScope.resume!.current = info;
+      return info;
+    };
+    if (mode === "resume") noteAnswers(pendingResumeInterrupts, answeredResumeIds);
     const raised = new Set(pendingResumeInterrupts.map(it => interruptFingerprint(toInterruptInfo(it))));
     const emitStopInterrupts = (interrupts: InterruptInfo[]) => {
       const newInterruptIds: string[] = [];
@@ -917,6 +941,7 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
     if (mode !== "start") events.emit("run.start", {graphName:graphSpec.metadata.name,mode,checkpointId:(runOpts as ResumeOptions).checkpointId});
     events.emit(startEvent, {
       graphName: graphSpec.metadata.name,
+      ...(mode === "resume" && runScope.resume?.current ? { resumedAt: runScope.resume.current.resumedAt, ...(actor ? { actor } : {}) } : {}),
     });
     // Emitted once per expiry: the timeout answer consumes the gate under this run's claim.
     if (mode === "resume") {
@@ -1134,6 +1159,7 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
         const scripted = assembled.dryRun ? dryRunGateAnswers(assembled.dryRun, interrupts) : undefined;
         if (scripted) {
           // Not raised: nobody is asked. The resumed event names the gates it answered.
+          noteAnswers(interrupts.filter((it) => it.id && Object.hasOwn(scripted, it.id)).map((it) => ({ id: it.id, value: it.payload })));
           events.emit("interrupt.resumed", { resume: scripted, dryRun: true, interrupts: interrupts.filter((it) => it.id && Object.hasOwn(scripted, it.id)) });
           const pendingAnswers = checkpointer
             ? (await getCheckpointState(cfg)).tasks.flatMap(task => task.interrupts ?? [])
@@ -1250,7 +1276,8 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
           });
         }
 
-        events.emit("interrupt.resumed", { resume: resumeValue });
+        const answeredNow = noteAnswers(interrupts.map((it) => ({ id: it.id, value: it.payload })));
+        events.emit("interrupt.resumed", { resume: resumeValue, resumedAt: answeredNow.resumedAt, ...(actor ? { actor } : {}) });
         const pendingAnswers = checkpointer
           ? (await getCheckpointState(cfg)).tasks.flatMap(task => task.interrupts ?? [])
           : (result["__interrupt__"] as Array<{ id?: string; value?: unknown }> | undefined) ?? interrupts;
@@ -2675,6 +2702,7 @@ function resolveMemory(
 const OWNED_RESERVED: Readonly<Record<string, readonly string[]>> = {
   service: [SERVICES_CHANNEL],
   worktree: [WORKTREES_CHANNEL],
+  hitl: [GATE_HISTORY_CHANNEL],
 };
 const ENGINE_CHANNELS: ReadonlySet<string> = new Set([...RESERVED_STATE_CHANNELS, "__interrupt__"]);
 
@@ -3240,6 +3268,7 @@ function buildNodeCtx(
       });
     },
     emit(type, data) { events.emit(type, data, { nodeId, nodeType, ...(parentSpanId ? { parentSpanId } : {}) }); },
+    get resumeInfo() { return runScope?.resume?.current; },
     interrupt<T = unknown>(payload: { reason: string; data?: unknown; kind?: import("./context.js").InterruptKind }): T {
       // `__` keys in interrupt data are the engine's (`__nodeId`, `__agentReplay`);
       // drop any the node or graph author put there before adding ours.

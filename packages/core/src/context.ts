@@ -137,7 +137,18 @@ export function createLogger(events: EventBus, graphName: string): Logger {
 }
 
 /** Context available inside a node's run() call */
+/** Who answered the gates of the current resume, and when. */
+export interface ResumeProvenance {
+  /** `--actor` / `ResumeOptions.actor`; the engine does not verify it. */
+  actor?: string | undefined;
+  resumedAt: string;
+  /** The interrupts this resume answered, with the node that raised each. */
+  answered: Array<{ id: string; nodeId?: string | undefined }>;
+}
+
 export interface NodeRunContext extends RunContext {
+  /** Set while a resume's answers are being applied; absent on a first run. */
+  readonly resumeInfo?: ResumeProvenance | undefined;
   nodeId: string;
   nodeType: string;
   attempt: number;

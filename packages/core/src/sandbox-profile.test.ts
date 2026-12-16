@@ -319,6 +319,40 @@ describe("agents under a profile", () => {
   });
 });
 
+describe("sandbox refusals are recorded", () => {
+  it("raise a SANDBOX_DENIED issue and event per refused native call, without failing the run", async () => {
+    const long = `cat ${path.join(outside, "x".repeat(400))}`;
+    const compiled = await compileGraph(
+      graph([{ id: "coder", type: "agent", provider: "probe", sandbox: { read: ["."] }, with: { prompt: "go" } }]),
+      {
+        cwd: ws,
+        providers: [{
+          name: "probe",
+          capabilities: { toolCalling: true, structuredOutput: false, streaming: false, sandboxProfiles: true },
+          async run(_req, ctx) {
+            for (const input of [{ file_path: path.join(outside, "secret.txt") }]) {
+              try { ctx.checkSandbox!("Read", input); } catch { /* handed back to the model */ }
+            }
+            try { ctx.checkSandbox!("Bash", { command: long }); } catch { /* same */ }
+            try { ctx.checkSandbox!("Read", { file_path: "src/a.txt" }); } catch { throw new Error("allowed call refused"); }
+            return { output: {}, stopReason: "done" };
+          },
+        }],
+      },
+    );
+    const events: Array<{ type: string; data: Record<string, unknown>; nodeId?: string }> = [];
+    compiled.events.subscribe((e) => { events.push(e as never); });
+    const r = await compiled.run({ input: {} });
+    expect(r.status).toBe("completed");
+    const refused = (r.issues ?? []).filter((i) => i.code === "SANDBOX_DENIED");
+    expect(refused).toHaveLength(2);
+    expect(refused[0]).toMatchObject({ nodeId: "coder", severity: "warning", detail: { tool: "Read", target: path.join(outside, "secret.txt") } });
+    expect(refused[0]!.detail!["reason"]).toEqual(expect.any(String));
+    expect(String(refused[1]!.detail!["target"]).length).toBeLessThanOrEqual(201);
+    expect(events.filter((e) => e.type === "run.issue" && e.data["code"] === "SANDBOX_DENIED")).toHaveLength(2);
+  });
+});
+
 describe("PR review regressions", () => {
   it("refuse unquoted globs, which the shell expands through links", () => {
     const s = profile({ read: ["."], commands: ["cat *", "ls *", "grep *"] });
