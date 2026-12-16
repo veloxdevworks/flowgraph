@@ -1,13 +1,26 @@
 import { usageLedgerOf } from "./usage/ledger.js";
 import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
 
 interface EventAttribution {
   threadId: string;
   /** Per-invocation run id, applied only to the bus whose own run id is `from`. */
   run?: { from: string; to: string } | undefined;
+  /** Identifies this one run/resume/continue call. Shared by subgraph buses started inside it. */
+  invocationId: string;
 }
 
 const eventThread = new AsyncLocalStorage<EventAttribution>();
+
+/** A fresh `inv-<uuid>` for one process invocation of a run (start, resume or continue). */
+export function newInvocationId(): string {
+  return `inv-${randomUUID()}`;
+}
+
+/** @internal The invocation id of the call running in this async context, if any. */
+export function currentInvocationId(): string | undefined {
+  return eventThread.getStore()?.invocationId;
+}
 
 /**
  * @internal Keep event attribution local to an invocation, including concurrent threads.
@@ -15,8 +28,8 @@ const eventThread = new AsyncLocalStorage<EventAttribution>();
  * invocation of one compiled graph reports its own run id. Other buses (embedded
  * subgraphs, child graphs) keep their own.
  */
-export function withEventThread<T>(threadId: string, run: () => T, runId?: { from: string; to: string }): T {
-  return eventThread.run({ threadId, ...(runId && runId.from !== runId.to ? { run: runId } : {}) }, run);
+export function withEventThread<T>(threadId: string, run: () => T, runId?: { from: string; to: string }, invocationId: string = newInvocationId()): T {
+  return eventThread.run({ threadId, invocationId, ...(runId && runId.from !== runId.to ? { run: runId } : {}) }, run);
 }
 
 /**
@@ -91,6 +104,11 @@ export interface FlowgraphEvent<T = unknown> {
   type: EventType;
   ts: string;
   runId: string;
+  /**
+   * One run/resume/continue call (`inv-<uuid>`). `runId` is stable per thread and `seq` restarts per process,
+   * so `(runId, invocationId, seq)` is unique. Subgraph events carry the parent's.
+   */
+  invocationId?: string | undefined;
   threadId?: string | undefined;
   graph: string;
   scope: EventScope;
@@ -141,6 +159,7 @@ export function createEventBus(opts: EventBusOptions): EventBus {
       data,
       seq: forwardedSeq ?? _seq++,
     };
+    if (attribution?.invocationId !== undefined) event.invocationId = attribution.invocationId;
     const threadId = opts.threadId ?? attribution?.threadId;
     if (threadId !== undefined) event.threadId = threadId;
 

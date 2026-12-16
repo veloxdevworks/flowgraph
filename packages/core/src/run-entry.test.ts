@@ -324,3 +324,56 @@ describe("graph inputs are resolved once", () => {
     expect(() => decodeCliInput(compiled.spec, { cfg: "{nope" })).toThrowError(expect.objectContaining({ code: "INPUT_INVALID" }));
   });
 });
+
+describe("invocation ids", () => {
+  const twoGates = () => graph([
+    { id: "g1", type: "hitl", with: { mode: "approve", message: "one?" } },
+    { id: "g2", type: "hitl", with: { mode: "approve", message: "two?" } },
+  ]);
+
+  it("gives a start with a generated-pattern thread id the embedded run id", async () => {
+    const compiled = await compileGraph(twoGates(), { workspace: workspace(), checkpointer: "memory" });
+    const threadId = "thread-run-e3e00fe2-1111-4222-8333-444455556666";
+    const events: FlowgraphEvent[] = [];
+    compiled.events.subscribe((e) => { events.push(e); });
+    const started = await compiled.run({ threadId });
+    expect(started.runId).toBe("run-e3e00fe2-1111-4222-8333-444455556666");
+    expect(new Set(events.map((e) => e.runId))).toEqual(new Set([started.runId]));
+    const prepared = await compiled.prepare({ mode: "start", options: { threadId: "thread-run-aaaaaaaa-1111-4222-8333-444455556666" } });
+    expect(prepared.runId).toBe("run-aaaaaaaa-1111-4222-8333-444455556666");
+    await prepared.release();
+  });
+
+  it("gives a start and two resumes three invocation ids and one run id", async () => {
+    const compiled = await compileGraph(twoGates(), { workspace: workspace(), checkpointer: "memory" });
+    const events: FlowgraphEvent[] = [];
+    compiled.events.subscribe((e) => { events.push(e); });
+    const threadId = "thread-run-b3e00fe2-1111-4222-8333-444455556666";
+    const started = await compiled.run({ threadId });
+    const first = await compiled.resume({ threadId, resume: { approved: true } });
+    const second = await compiled.resume({ threadId, resume: { approved: true } });
+    expect(second.status).toBe("completed");
+    const ids = [started, first, second].map((r) => r.invocationId);
+    expect(ids.every((id) => /^inv-[0-9a-f-]{36}$/.test(id ?? ""))).toBe(true);
+    expect(new Set(ids).size).toBe(3);
+    expect(new Set([started, first, second].map((r) => r.runId)).size).toBe(1);
+    expect(new Set(events.map((e) => e.runId)).size).toBe(1);
+    expect(events.every((e) => e.invocationId !== undefined)).toBe(true);
+    expect(new Set(events.map((e) => e.invocationId))).toEqual(new Set(ids));
+    const keys = events.map((e) => `${e.runId}|${e.invocationId}|${e.seq}`);
+    expect(new Set(keys).size).toBe(keys.length);
+    const starts = events.filter((e) => e.type === "run.start").map((e) => (e.data as { invocationId?: string }).invocationId);
+    expect(starts).toEqual(ids);
+  });
+
+  it("stamps subgraph events with the parent's invocation id", async () => {
+    const child = graph([{ id: "c", type: "function", with: { fn: "runEntryEcho", output: { to: "got" } }, input: {} }]);
+    const compiled = await compileGraph(graph([{ id: "sg", type: "subgraph", spec: child, with: {} }]), { workspace: workspace() });
+    const events: FlowgraphEvent[] = [];
+    compiled.events.subscribe((e) => { events.push(e); });
+    const res = await compiled.run();
+    const inner = events.filter((e) => e.scope.subgraph !== undefined);
+    expect(inner.length).toBeGreaterThan(0);
+    expect(new Set(events.map((e) => e.invocationId))).toEqual(new Set([res.invocationId]));
+  });
+});
