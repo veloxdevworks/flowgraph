@@ -45,6 +45,32 @@ describe("@flowgraph/provider-claude", () => {
     expect((r.state["answer"] as { text: string }).text).toBe("All done.");
   });
 
+  it("reports cache tokens, model, duration and turns from the result message", async () => {
+    const provider = createClaudeProvider({
+      deps: {
+        query: fakeQuery([
+          {
+            type: "result", subtype: "success", result: "ok", total_cost_usd: 0.5, duration_ms: 900, num_turns: 3,
+            usage: { input_tokens: 2, output_tokens: 7, cache_read_input_tokens: 1000, cache_creation_input_tokens: 50 },
+            modelUsage: { "claude-haiku": { outputTokens: 1 }, "claude-opus": { outputTokens: 6 } },
+          },
+        ]),
+        createSdkMcpServer: () => ({}),
+        tool: () => ({}),
+      },
+    });
+    const compiled = await compileGraph(baseSpec({ prompt: "Hi", output: { to: "answer" } }), { providers: [provider] });
+    const r = await compiled.run({ input: {} });
+    expect(r.usage).toMatchObject({ inputTokens: 2, outputTokens: 7, costUSD: 0.5 });
+    const events: Array<{ type: string; data: unknown }> = [];
+    const again = await compileGraph(baseSpec({ prompt: "Hi", output: { to: "answer" } }), { providers: [provider] });
+    again.events.subscribe((e) => { events.push(e); });
+    await again.run({ input: {} });
+    expect(events.find((e) => e.type === "agent.usage")?.data).toMatchObject({
+      cacheReadInputTokens: 1000, cacheCreationInputTokens: 50, model: "claude-opus", durationMs: 900, numTurns: 3,
+    });
+  });
+
   it("maps builtin tools to allowedTools", async () => {
     let capturedOptions: Record<string, unknown> | undefined;
     const provider = createClaudeProvider({
