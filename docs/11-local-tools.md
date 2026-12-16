@@ -168,6 +168,22 @@ A grant is `server` (every tool, and resource reads) or `server:tool`, where `*`
 
 **Registered function tools** run under a profile only when they say how they relate to one: `registerTool({ …, sandbox: "checked" })` for a tool that checks its own access (the `fs_*` tools, and `start_service` / `restart_service`, which check the command, working directory and ready URL and refuse `env`), or `sandbox: "none"` for one that touches no files, programs or hosts (`ask_human`, `list_services`). Any other function tool is refused with `SANDBOX_DENIED` under a profile.
 
+### Roots that are only known at run time
+
+Relative roots (`.`, `src`) resolve against the **node's workspace**, and a node's `workspace:` is a template rendered per run. So a path a profile cannot name, such as a worktree created earlier in the run, is covered by rooting the node there and keeping the profile relative (a named profile works the same):
+
+```yaml
+sandboxes:
+  in-worktree: { read: [.], write: [.], commands: ["git *", "pnpm *"] }
+
+- id: implement
+  type: agent
+  workspace: "{{ state.worktree.path }}"   # the agent's cwd and the profile's base
+  sandbox: in-worktree
+```
+
+The roots in the profile itself stay literal (a `{{ }}` in `read` / `write` is a validation error). Profiles stack, so a profile on an outer `subgraph` is still resolved against that node's own workspace and keeps applying inside. Under a profile, Claude's native builtins (`Read`, `Write`, `Edit`, `Glob`, `Grep`, `Bash`, `WebFetch`, ...) are checked by the same rules in a `PreToolUse` hook before Claude's own allow rules run, and Claude's own sandbox backs `Bash` as a second layer.
+
 ### Which nodes take a profile
 
 `sandbox` is accepted on `agent`, `shell`, `script`, `skill`, `subgraph`, `map` and `http` nodes, and on node types that reach nothing on the host (`function`, `router`, `hitl`, `wait`, …). Any other type is a validation error (`SANDBOX_UNSUPPORTED`).
