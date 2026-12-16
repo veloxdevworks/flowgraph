@@ -249,8 +249,8 @@ export type {
   ScriptPermissions,
 } from "./nodes/script.js";
 
-export { createEventBus, consoleSink, jsonlSink } from "./events.js";
-export type { FlowgraphEvent, EventType, EventBus, EventSink, EventScope } from "./events.js";
+export { createEventBus, consoleSink, jsonlSink, sizeLimitedSink, limitEventSize, limitFieldSize, DEFAULT_EVENT_MAX_FIELD_BYTES } from "./events.js";
+export type { TruncatedField, FlowgraphEvent, EventType, EventBus, EventSink, EventScope } from "./events.js";
 
 export {
   createEnvSecretProvider,
