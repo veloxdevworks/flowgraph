@@ -35,7 +35,7 @@ import {
   runScopedKey,
   sandboxesOf,
   secretScope,
-  WORKTREES_CHANNEL,
+  usableWorktreePaths,
   assertHostExecAllowed,
   type BuildContext,
   type CompiledNode,
@@ -95,13 +95,9 @@ function toArg(value: unknown, where: string): string {
   return String(value);
 }
 
-/** The roots a working directory may sit in: the run workspace and worktrees this thread created. */
+/** The roots a working directory may sit in: the run workspace, worktrees this thread created, and worktrees a parent handed down (`inheritWorktrees`). */
 function allowedRoots(state: Record<string, unknown>, workspace: string): string[] {
-  const raw = state[WORKTREES_CHANNEL];
-  const worktrees = Array.isArray(raw)
-    ? raw.flatMap((w) => (typeof (w as { path?: unknown })?.path === "string" ? [(w as { path: string }).path] : []))
-    : [];
-  return [workspace, ...worktrees];
+  return [workspace, ...usableWorktreePaths(state)];
 }
 
 async function assertCwdAllowed(cwd: string, roots: string[], where: string): Promise<void> {
@@ -293,8 +289,10 @@ export const checkNode = defineNode<CheckWith>({
         let result: CheckResult;
         try {
           if (head.reportText.trim() !== "") {
+            // The run's root, not a child workspace or worktree: the parent resolves the path there.
+            const artifactRoot = ctx.artifactRoot ?? ctx.workspace;
             const dir = artifactDir(
-              ctx.workspace,
+              artifactRoot,
               runScopedKey({
                 ...(ctx.meta?.threadId ? { threadId: ctx.meta.threadId } : {}),
                 ...(ctx.meta?.runId ? { runId: ctx.meta.runId } : {}),
@@ -305,7 +303,7 @@ export const checkNode = defineNode<CheckWith>({
             const kind = REPORT_EXT[report.format];
             reportPath = path.join(dir, `${timestampSlug()}-report.${kind.ext}`);
             await fs.writeFile(reportPath, head.reportText, "utf8");
-            reportArtifact = await describeArtifactFile(ctx.workspace, reportPath, {
+            reportArtifact = await describeArtifactFile(artifactRoot, reportPath, {
               mimeType: kind.mime,
               meta: { tool, format: report.format },
             });

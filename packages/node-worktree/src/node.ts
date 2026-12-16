@@ -9,6 +9,7 @@ import {
   applyOutput,
   defineNode,
   WORKTREES_CHANNEL,
+  inheritedWorktreePaths,
   type BuildContext,
   type CompiledNode,
   type NodeResult,
@@ -86,6 +87,11 @@ export const worktreeNode = defineNode<WorktreeWith>({
 
         if (action === "remove") {
           const wtPath = await requirePath(config.path, scope, ctx.workspace, root, nodeId);
+          if (inheritedWorktreePaths(state).some((p) => path.resolve(p) === wtPath)) {
+            throw new Error(
+              `worktree node "${nodeId}": "${wtPath}" belongs to a parent graph (subgraph inheritWorktrees); a child may use it but not remove it.`,
+            );
+          }
           const own = ownWorktrees(state).some((w) => w.path === wtPath && w.repo === repo);
           await git(repo, ["worktree", "remove", ...(own ? ["--force"] : []), "--", wtPath]);
           const result = { action, path: wtPath, repo, forced: own };

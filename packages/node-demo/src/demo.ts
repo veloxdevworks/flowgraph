@@ -58,7 +58,7 @@ import {
   runScopedKey,
   secretScope,
   UndeclaredSecretError,
-  WORKTREES_CHANNEL,
+  usableWorktreePaths,
   type BuildContext,
   type CompiledNode,
   type NodeResult,
@@ -654,11 +654,7 @@ async function captureSteps(
 
 /** Files a capture may attach: the run workspace and this thread's own worktrees. */
 function assertAttachable(source: string, state: Record<string, unknown>, workspace: string): void {
-  const worktrees = Array.isArray(state[WORKTREES_CHANNEL])
-    ? (state[WORKTREES_CHANNEL] as Array<{ path?: unknown }>).flatMap((w) =>
-        typeof w?.path === "string" ? [w.path] : [],
-      )
-    : [];
+  const worktrees = usableWorktreePaths(state);
   const real = realpathSync(source);
   for (const root of [workspace, ...worktrees]) {
     let realRoot: string;

@@ -3211,6 +3211,7 @@ function buildNodeCtx(
     events,
     logger,
     workspace: resolvedWorkspace,
+    artifactRoot: runScope?.replayWorkspace ?? runScope?.workspace ?? workspace,
     nodeId,
     nodeType,
     attempt,

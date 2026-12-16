@@ -785,6 +785,25 @@ edges:
 
 `flowgraph validate` warns when an `out` key is not a declared parent channel (`UNDECLARED_OUTPUT_CHANNEL`; compile declares it as `type: any`) and errors when an `out` value names a child channel that does not exist, or is not one of the child's declared `outputs` (`SUBGRAPH_OUTPUT_UNKNOWN`). It also errors when the parent passes a key the child does not declare (`SUBGRAPH_INPUT_UNKNOWN`) and when a required child input is neither passed nor defaulted (`SUBGRAPH_INPUT_MISSING`). An inline `spec` is validated like a top-level graph, and so is a `uses:` file when the graph is loaded ([02 §11](./02-graph-spec.md#11-validation--diagnostics)).
 
+### Using the parent's worktrees in a child
+
+A child starts from its own engine channels, so it does not see the worktrees its parent created: a `check` (or `demo` file capture) in the child whose `cwd` is the parent's worktree is refused ("must be inside the run workspace or a worktree this thread created"). That is deliberate, not an omission: reserved `__` channels are written only by the engine, and `__worktrees` is what `runtime.worktrees.cleanupOnEnd` force-removes and what `check` trusts as a working directory, so it never crosses the subgraph boundary in either direction. To opt in:
+
+```yaml
+- id: gates
+  type: subgraph
+  uses: ./gates.graph.yaml
+  with:
+    inheritWorktrees: true       # default false
+```
+
+- The child may **use** the worktrees this thread can use (its own plus any it inherited itself) as a `cwd` and as an attachable source. It cannot **remove** them: a `worktree` `remove` of an inherited path fails, and the end-of-run cleanup only ever sees the top graph's own list.
+- Worktrees the child creates are the child's own, kept apart from the inherited ones. They do not flow back to the parent, so the parent's `cleanupOnEnd` does not remove them; remove them in the child.
+- It is one level per opt-in: a grandchild sees them only if the child's subgraph node also sets `inheritWorktrees: true`.
+- Not supported on a placed subgraph (`runsOn`, `SUBGRAPH_INHERIT_WORKTREES_PLACED`): the paths are on this host.
+
+Artifacts written by a `check` in a child go under the **run's** workspace (`<workspace>/.flowgraph/artifacts/...`, the top graph's), whatever the child's own workspace is, so the `report` record's `path` resolves against the same root in the parent. (`ctx.artifactRoot` carries that root for node authors.)
+
 ### Committee preset
 
 Use Committee to get independent perspectives on a question, compare options, or review a draft. Each member receives the prompt and context. A supervisor synthesizes the replies into a recommendation and records material disagreements. To request an adversarial review, supply the draft as context and ask members to identify weaknesses in the rubric.
@@ -1650,7 +1669,7 @@ The checkout has no installed dependencies: use `install` (or a tool that does n
 
 ### Running the tool
 
-`run` follows the `shell` node's argv mode: no shell, `command` is never a template, each `args` entry is rendered to one argument, and a sandbox profile is checked before anything starts. The child gets the default environment allowlist plus the `env` you set (templates and `{{ secret.X }}` work). `inheritEnv` is not available here; set the value explicitly. `cwd` must be inside the run workspace or inside a worktree created by this thread's `worktree` nodes, also after resolving symlinks. A `report.path` must resolve inside `cwd`. A report file that existed before the run and was not rewritten counts as missing; the node never deletes it. The node does not use crash replay: a `check` that is reached again runs again, which is what a fix loop needs.
+`run` follows the `shell` node's argv mode: no shell, `command` is never a template, each `args` entry is rendered to one argument, and a sandbox profile is checked before anything starts. The child gets the default environment allowlist plus the `env` you set (templates and `{{ secret.X }}` work). `inheritEnv` is not available here; set the value explicitly. `cwd` must be inside the run workspace or inside a worktree created by this thread's `worktree` nodes (or handed down by a parent with [`inheritWorktrees`](#using-the-parents-worktrees-in-a-child)), also after resolving symlinks. A `report.path` must resolve inside `cwd`. A report file that existed before the run and was not rewritten counts as missing; the node never deletes it. The node does not use crash replay: a `check` that is reached again runs again, which is what a fix loop needs.
 
 The child runs in its own process group. A timeout (`run.timeout`, per process) or a cancel kills the whole tree. A node-level `timeout` aborts the attempt like a cancel does and fails it with `Node timed out`; `run.timeout` returns `error` instead, so a graph can route on it.
 
@@ -1679,7 +1698,7 @@ The child runs in its own process group. A timeout (`run.timeout`, per process) 
 }
 ```
 
-Report bytes never enter state. The raw report is a file under `<workspace>/.flowgraph/artifacts/<threadId|runId>/<nodeId>/` (one per run of the node, so a fix loop keeps every round's evidence) and `report` is its `Artifact` record (`mimeType` `application/sarif+json`, `application/xml`, `application/x-ndjson` or `text/plain`; `meta.tool`, `meta.format`). A `hitl` gate shows it with `with.artifacts: ["{{ state.lintResult.report }}"]` like any other artifact. Unlike `demo`, `check` writes no entry to the demo manifest.
+Report bytes never enter state. The raw report is a file under `<workspace>/.flowgraph/artifacts/<threadId|runId>/<nodeId>/` (one per run of the node, so a fix loop keeps every round's evidence) and `report` is its `Artifact` record (written under the run's workspace, also inside a subgraph) (`mimeType` `application/sarif+json`, `application/xml`, `application/x-ndjson` or `text/plain`; `meta.tool`, `meta.format`). A `hitl` gate shows it with `with.artifacts: ["{{ state.lintResult.report }}"]` like any other artifact. Unlike `demo`, `check` writes no entry to the demo manifest.
 
 ### Routing
 

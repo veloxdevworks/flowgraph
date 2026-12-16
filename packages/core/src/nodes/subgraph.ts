@@ -34,7 +34,7 @@ import type { NodeRunContext } from "../context.js";
 import { assertSubgraphFileAllowed, isReservedChannel, nodePolicyOf, withoutReservedKeys } from "../node-policy.js";
 import { childRunConfig } from "../providers/replay-cache.js";
 import type { EventBus, FlowgraphEvent } from "../events.js";
-import { ONCE_CHANNEL, RUN_MEMORY_CHANNEL } from "../runtime/state-annotation.js";
+import { INHERITED_WORKTREES_CHANNEL, ONCE_CHANNEL, RUN_MEMORY_CHANNEL, usableWorktreePaths } from "../runtime/state-annotation.js";
 import { diffRunMemory, isRunMemoryState, runMemoryOf } from "../memory/run-memory.js";
 import { ensureDeclaredOutputChannels, subgraphEntryProblem } from "../runtime/validate-graph.js";
 import { InputValidationError, resolveAndValidateInput } from "../inputs.js";
@@ -158,6 +158,14 @@ export const subgraphNode = defineNode<Config>({
         // Run memory is the thread's: an embedded child starts from the
         // parent's and its changes come back as this node's writes. A placed
         // child runs elsewhere and does not see run memory.
+        // Opt-in (`inheritWorktrees`): the child may use, not remove, the worktrees its parent can use.
+        // A placed child runs on another machine, where these paths mean nothing.
+        if (config.inheritWorktrees && remote) {
+          throw subgraphError("SUBGRAPH_INHERIT_WORKTREES_PLACED", `subgraph "${label}": inheritWorktrees is not supported on a placed subgraph (runsOn): the worktrees are on this host.`);
+        }
+        const inherited = config.inheritWorktrees
+          ? [...new Set(usableWorktreePaths(state))].map((p) => ({ path: p }))
+          : [];
         const runMemory = remote ? undefined : runMemoryOf(ctx);
         const runSeed = runMemory?.snapshot();
         const childState = remote
@@ -166,6 +174,7 @@ export const subgraphNode = defineNode<Config>({
               {
                 ...withoutReservedKeys(childInput),
                 ...(runSeed && Object.keys(runSeed).length > 0 ? { [RUN_MEMORY_CHANNEL]: [{ kind: "replace", state: runSeed }] } : {}),
+                ...(inherited.length > 0 ? { [INHERITED_WORKTREES_CHANNEL]: inherited } : {}),
               },
               childRunConfig(lgConfig, ctx.nodeId),
             );

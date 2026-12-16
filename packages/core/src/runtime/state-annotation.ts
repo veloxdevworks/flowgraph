@@ -29,6 +29,11 @@ export const MAP_TASK_CHANNEL = "__mapTask";
 export const SERVICES_CHANNEL = "__services";
 /** Paths of git worktrees created by `type: worktree` (cleanupOnEnd). */
 export const WORKTREES_CHANNEL = "__worktrees";
+/**
+ * Worktree paths a subgraph may use but did not create: the parent thread's, handed down only by
+ * a `subgraph` node with `inheritWorktrees: true`. Read-only for the child (see {@link usableWorktreePaths}).
+ */
+export const INHERITED_WORKTREES_CHANNEL = "__inheritedWorktrees";
 /** Accumulated run issues (capped; full history is on disk). */
 export const ISSUES_CHANNEL = "__issues";
 
@@ -44,6 +49,7 @@ export const RESERVED_STATE_CHANNELS = [
   MAP_MEMO_CHANNEL,
   SERVICES_CHANNEL,
   WORKTREES_CHANNEL,
+  INHERITED_WORKTREES_CHANNEL,
   ISSUES_CHANNEL,
   RUN_MEMORY_CHANNEL,
 ] as const;
@@ -261,6 +267,10 @@ export function buildStateAnnotation(
     },
     default: () => [],
   });
+  fields[INHERITED_WORKTREES_CHANNEL] = Annotation<unknown[]>({
+    reducer: (_cur: unknown[] = [], inc: unknown) => (Array.isArray(inc) ? inc : []),
+    default: () => [],
+  });
   fields[ISSUES_CHANNEL] = Annotation<RunIssue[]>({
     reducer: (cur: RunIssue[] = [], inc: unknown) => {
       const incoming = (Array.isArray(inc) ? inc : [inc]) as RunIssue[];
@@ -379,4 +389,25 @@ function deepMerge(
     }
   }
   return out;
+}
+
+function worktreePaths(raw: unknown): string[] {
+  return Array.isArray(raw)
+    ? raw.flatMap((w) => (typeof (w as { path?: unknown } | null)?.path === "string" ? [(w as { path: string }).path] : []))
+    : [];
+}
+
+/** Paths of the worktrees this thread's own `worktree` nodes created (the ones it may remove). */
+export function ownWorktreePaths(state: Record<string, unknown>): string[] {
+  return worktreePaths(state[WORKTREES_CHANNEL]);
+}
+
+/** Paths a subgraph was handed by its parent with `inheritWorktrees: true`: usable, never removable. */
+export function inheritedWorktreePaths(state: Record<string, unknown>): string[] {
+  return worktreePaths(state[INHERITED_WORKTREES_CHANNEL]);
+}
+
+/** Worktrees a node may use as a working directory: this thread's own, then any inherited from a parent. */
+export function usableWorktreePaths(state: Record<string, unknown>): string[] {
+  return [...ownWorktreePaths(state), ...inheritedWorktreePaths(state)];
 }

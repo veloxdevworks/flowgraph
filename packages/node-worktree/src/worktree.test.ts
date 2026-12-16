@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import type { NodeRunContext } from "@flowgraph/core";
+import { INHERITED_WORKTREES_CHANNEL, WORKTREES_CHANNEL, type NodeRunContext } from "@flowgraph/core";
 import { WorktreeWithSchema, worktreeNode } from "./index.js";
 
 describe("WorktreeWithSchema", () => {
@@ -104,5 +104,16 @@ describe("worktree add: startPoint", () => {
     await expect(add(dir, { startPoint: tree })).rejects.toThrow(/does not resolve to a commit/);
     expect(fs.existsSync(path.join(dir, ".worktrees/wt"))).toBe(false);
     expect(git(dir, "branch", "--list", "feat")).toBe("");
+  });
+
+  it("remove: a worktree inherited from a parent graph is usable but not removable; an own one is", async () => {
+    const { dir } = repo();
+    await add(dir, {});
+    const wt = path.join(dir, ".worktrees/wt");
+    const state = { [INHERITED_WORKTREES_CHANNEL]: [{ path: wt }] };
+    await expect(add(dir, { action: "remove", path: ".worktrees/wt" }, state)).rejects.toThrow(/belongs to a parent graph/);
+    expect(fs.existsSync(wt)).toBe(true);
+    await add(dir, { action: "remove", path: ".worktrees/wt" }, { [WORKTREES_CHANNEL]: [{ path: wt, repo: dir, branch: "feat" }] });
+    expect(fs.existsSync(wt)).toBe(false);
   });
 });
