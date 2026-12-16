@@ -11,9 +11,10 @@ import {
 } from "@flowgraph/core";
 import type { GraphSpec } from "@flowgraph/spec";
 // Registers the media vendors and moved product node packages so trusted runs
-// can use media, workshop, demo, service, port, worktree, and localTools;
+// can use media, workshop, demo, check, service, port, worktree, and localTools;
 // untrusted uploads remain restricted by the default-deny upload policy.
 import "@flowgraph/media";
+import "@flowgraph/node-check";
 import "@flowgraph/node-demo";
 import "@flowgraph/node-port";
 import "@flowgraph/node-service";

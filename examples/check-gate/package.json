@@ -1,0 +1,20 @@
+{
+  "name": "check-gate-example",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "flowgraph run check-gate.graph.yaml --input target=fixtures/dirty",
+    "start:clean": "flowgraph run check-gate.graph.yaml --input target=fixtures/clean",
+    "validate": "flowgraph validate check-gate.graph.yaml",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@flowgraph/cli": "workspace:*",
+    "@flowgraph/core": "workspace:*",
+    "@flowgraph/node-check": "workspace:*"
+  },
+  "devDependencies": {
+    "vitest": "^4.1.9"
+  }
+}

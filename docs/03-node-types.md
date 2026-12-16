@@ -1570,6 +1570,123 @@ Need to log in, click through a flow, or drive a custom mobile script? Do that i
 
 ---
 
+## 9b2. `check` — deterministic quality gate
+
+Runs a tool (a linter, a test runner, an analyzer), reads its report into one normalized findings shape, optionally compares it with the same tool run at a base revision so that only **new** findings count, and returns a `status` a graph can route on. No model is involved: the same report always gives the same verdict. It is the pass/fail step between agents that write code and the nodes that ship it.
+
+```yaml
+- id: lint
+  type: check
+  with:
+    tool: biome                         # label for reports and messages
+    run:                                # argv, no shell: same rules as `shell` without `shell: true`
+      command: pnpm
+      args: [exec, biome, lint, --reporter=sarif, .]
+      cwd: "{{ state.worktree.path }}"  # the run workspace, or a worktree this thread created
+      timeout: 10m                      # for each process the node starts (default 10m)
+      env: { CI: "1" }
+    report:
+      from: stdout                      # stdout (default) | file
+      # path: reports/biome.sarif       # with from: file; resolved inside cwd
+      format: sarif                     # sarif | junit | json-lines | exit-code
+    baseline:                           # optional
+      ref: "{{ state.baseRef }}"
+      install: [pnpm, install, --frozen-lockfile]
+    gate:
+      failOn: new                       # new | any | none (default: new with a baseline, else any)
+      minSeverity: warning              # error | warning | note (default warning)
+    output: { to: lintResult }
+
+- id: gate
+  type: router
+  with:
+    mode: rules
+    routes:
+      - { name: ok, when: "{{ state.lintResult.status == 'passed' }}", to: ship }
+      - { name: fix, when: "{{ state.lintResult.status == 'failed' }}", to: fix-it }
+      - { name: broken, default: true, to: tooling-broken }
+```
+
+Runnable: [`examples/check-gate`](../examples/check-gate/).
+
+### Status
+
+| `status` | Meaning |
+|---|---|
+| `passed` | The tool ran, its report was read, and the gate found nothing to block on |
+| `failed` | The gate found blocking findings (`failOn`). Raises a `CHECK_FAILED` run issue (warning) and the run continues, unless `with.strict: true` |
+| `error` | The check could not be made, so nothing was decided: the program was not found, it timed out, was killed, or wrote more than 64M characters; the report is missing, empty, stale or unreadable; the baseline could not be checked. Raises `CHECK_FAILED` (severity `error`; `TOOL_NOT_FOUND` for a missing program). `reason` says why |
+
+An `error` is never a `passed`: route it (a default route in a `router` catches it) rather than treating "not failed" as "good". `with.strict: true` throws for both `failed` and `error`. Cancelling the run is neither: the node rejects with the abort reason, raises no issue and keeps no files.
+
+A non-zero exit is **not** an error when a report was produced, since linters exit 1 on findings. The exit code is returned as `exitCode`, and the findings decide the status. The exceptions are the cases where the report cannot be trusted: an empty `sarif` / `junit` report, an empty `json-lines` report from a tool that exited non-zero, a program killed by a signal.
+
+### Report formats
+
+| `format` | Reads |
+|---|---|
+| `sarif` | SARIF 2.1.0: `runs[].results[]`. `ruleId` (or `rule.id`, or `rules[ruleIndex].id`), `level` (`error` → error, `warning` or missing → warning, `note` / `none` → note), `locations[0].physicalLocation` (`artifactLocation.uri`, `region.startLine`), `message.text`. Suppressed results are skipped |
+| `junit` | JUnit XML. Every `<testcase>` with a `<failure>` or `<error>` is an `error` finding: `ruleId` is the `classname`, `message` is `<test name>: <failure message>`, and the path is the `file` attribute, or the `classname` when it looks like a path (Vitest, Jest). `<skipped>` is a `note`. Read by a small built-in XML reader: no dependency, no entity expansion, no network |
+| `json-lines` | One JSON object per line with `ruleId`, `severity`, `path?`, `line?` and `message` (`severity` also accepts `info`, `warn`, `fatal`, …). An empty report is zero findings |
+| `exit-code` | Nothing is parsed. A non-zero exit is one `error` finding (`exit-code`: `<tool> exited with code N`); the combined output is kept as the report. This is the default when `report` is not set |
+
+Absolute paths inside `cwd` (Biome writes absolute `file` URIs) are made relative to it, so base and head compare equal.
+
+### Fingerprints and the baseline
+
+Each finding has a `fingerprint`: a hash of the rule id, the normalized path, and the message with numbers and white space collapsed. **The line is not part of it**, so code that moved is not new. Head and base findings are compared as a multiset by fingerprint: with 3 findings of one fingerprint at head and 2 at base, 2 are existing and 1 is new. A fingerprint at base with no match at head counts as `fixed`.
+
+With `baseline.ref`, the node runs the same command in a temporary **detached git worktree** at that revision, in the same directory relative to the repository, after the optional `install` argv (run at the worktree root, with the same `env` and timeout). The worktree is created under the worktree root (`runtime.worktrees.root`, default the run workspace; `.flowgraph/check-base/` there) and removed when the node ends, including on a failure, a timeout and a cancel. Safety rules, as for the [`worktree`](#9c-worktree--isolated-git-worktrees) node:
+
+- The ref must resolve to a commit with `git rev-parse --verify`; values starting with `-`, containing white space, `..` or `@{` are refused, and the worktree is made from the resolved commit, not from the text.
+- The checkout directory must be inside the worktree root, also after resolving symlinks.
+- It is never registered as one of the thread's worktrees, so `cleanupOnEnd` has nothing to do for it.
+
+The checkout has no installed dependencies: use `install` (or a tool that does not need them). A base that cannot be checked (bad ref, failed install, the tool crashing there) makes the result `error`, not a pass. Without a `baseline`, every finding is new.
+
+### Gate
+
+`failOn` picks what blocks: `new` (needs a `baseline`), `any`, or `none` (always `passed`; the findings are still reported). `minSeverity` drops lower findings **from everything** the node returns, on both sides of a comparison: `total`, `new`, `fixed`, `bySeverity` and `findings`. The raw report artifact keeps all of them.
+
+### Running the tool
+
+`run` follows the `shell` node's argv mode: no shell, `command` is never a template, each `args` entry is rendered to one argument, and a sandbox profile is checked before anything starts. The child gets the default environment allowlist plus the `env` you set (templates and `{{ secret.X }}` work). `inheritEnv` is not available here; set the value explicitly. `cwd` must be inside the run workspace or inside a worktree created by this thread's `worktree` nodes, also after resolving symlinks. A `report.path` must resolve inside `cwd`. A report file that existed before the run and was not rewritten counts as missing; the node never deletes it. The node does not use crash replay: a `check` that is reached again runs again, which is what a fix loop needs.
+
+The child runs in its own process group. A timeout (`run.timeout`, per process) or a cancel kills the whole tree. A node-level `timeout` aborts the attempt like a cancel does and fails it with `Node timed out`; `run.timeout` returns `error` instead, so a graph can route on it.
+
+### Result shape
+
+```ts
+{
+  status: "passed" | "failed" | "error";
+  tool: string;
+  exitCode: number | null;              // null: killed, or never started
+  counts: { total: number; new: number; fixed: number; bySeverity: { error: number; warning: number; note: number } };
+  findings: Array<{                     // at most 200, new first, then by severity
+    ruleId: string;
+    severity: "error" | "warning" | "note";
+    path?: string;                      // relative to cwd where possible
+    line?: number;
+    message: string;                    // at most 1000 characters
+    fingerprint: string;
+    new: boolean;
+  }>;
+  truncated: boolean;                   // more findings than listed
+  report: Artifact | null;              // the raw report; null when the tool wrote nothing
+  baseRef?: string;
+  reason: string | null;                // why the status is error; null otherwise
+  durationMs: number;
+}
+```
+
+Report bytes never enter state. The raw report is a file under `<workspace>/.flowgraph/artifacts/<threadId|runId>/<nodeId>/` (one per run of the node, so a fix loop keeps every round's evidence) and `report` is its `Artifact` record (`mimeType` `application/sarif+json`, `application/xml`, `application/x-ndjson` or `text/plain`; `meta.tool`, `meta.format`). A `hitl` gate shows it with `with.artifacts: ["{{ state.lintResult.report }}"]` like any other artifact. Unlike `demo`, `check` writes no entry to the demo manifest.
+
+### Routing
+
+Route on `{{ state.<name>.status }}` with a [`router`](#3-router--intelligent--rule-based-routing), as above. `check` has no `routes` of its own: the answer is a value in state, not a human's choice as in `hitl`, and a router also lets you route on `counts.new` or a severity.
+
+---
+
 ## 9c. `worktree` — isolated git worktrees
 
 Creates, removes, or lists `git worktree`s so parallel branches (e.g. a `map` of agents) each get their own checkout.
@@ -1705,6 +1822,7 @@ Core built-in node types live in `@flowgraph/core`. Product node packages are se
 | `wait` | Delay / condition / signal / inbound webhook gate | interruptible | `@flowgraph/core` |
 | `memory` | Persistent thread/org memory | side-effecting | `@flowgraph/core` |
 | `demo` | Best-effort artifact capture (HTTP / screenshot / video / simulator / file) | side-effecting | `@flowgraph/node-demo` (preview; optional `playwright`) |
+| `check` | Quality gate: run a tool, normalize its report (SARIF / JUnit / json-lines / exit code), compare with a base revision, route on `passed` / `failed` / `error` | side-effecting | `@flowgraph/node-check` (preview) |
 | `service` | Start/stop long-running background processes | side-effecting | `@flowgraph/node-service` (preview) |
 | `port` | Allocate free TCP port(s) at run time | — | `@flowgraph/node-port` (preview) |
 | `workshop` | Facilitated agenda session (human answers per item) | interruptible | `@flowgraph/node-workshop` (preview) |

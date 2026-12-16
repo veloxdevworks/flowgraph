@@ -11,6 +11,7 @@ Last reviewed: Nested subgraph event forwarding (`scope.parentSpanId`) + Sprint 
 | YAML spec + Zod validation + JSON Schema | **Shipped** |
 | Compiler + runtime (`loadGraph` → `compileGraph` → `run`/`resume`) | **Shipped** |
 | Built-in node types (incl. `script`, `demo`, `service`, `port`) | **Shipped** |
+| `check` quality-gate node (`@flowgraph/node-check`: SARIF / JUnit / json-lines / exit-code reports, base-revision comparison) | **Preview**, tested against real Biome and Vitest reports and a temporary git repo; not yet used in a shipped flow |
 | Media nodes `image` / `video` / `model3d` / `audio`, `Artifact` contract, media provider interface + job journal | **Shipped** |
 | Media vendors (`@flowgraph/media`): xAI, OpenAI images, Tripo, Meshy, ElevenLabs | **Shipped, unit/e2e-tested with stubbed network; not yet run against live APIs** |
 | Skills loader, contracts, preflight | **Shipped** |
