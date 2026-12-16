@@ -24,6 +24,7 @@ import {
   resolveCheckpointRetention,
   threadDeletionRequested,
   failedDeletionRequested,
+  finishedTtlRequested,
   type ActiveThreadMark,
   type CheckpointRetentionInput,
   type CheckpointThreadStatus,
@@ -263,6 +264,12 @@ export class FlowgraphMemorySaver extends MemorySaver {
       if (row.status === "failed" && !row.deletable && row.failedTtlMs === null && failedDeletionRequested(this.retention)) {
         row.deletable = true;
         row.failedTtlMs = this.retention.failedTtlMs;
+      }
+      // Same for a finished row with neither a TTL nor a cap: it takes the current `finishedTtl` and cap.
+      if (row.status === "finished" && !row.deletable && row.finishedTtlMs === null && row.maxFinished === null && finishedTtlRequested(this.retention)) {
+        row.deletable = true;
+        row.finishedTtlMs = this.retention.finishedTtlMs;
+        row.maxFinished = this.retention.maxFinishedThreads;
       }
       if (row.deletable && row.status === "failed" && row.failedTtlMs !== null && now - row.updatedAt >= row.failedTtlMs) {
         const live = this.threads.get(threadId);

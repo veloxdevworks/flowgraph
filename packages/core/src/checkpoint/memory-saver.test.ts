@@ -472,4 +472,44 @@ describe("several interrupts then a sweep", () => {
     await saver.sweep(86_400_000);
     expect(saver.storage["old"]).toBeUndefined();
   });
+
+  describe("finished rows recorded without a TTL", () => {
+    // The saver records no row for a finished thread when deletion is off, so build the legacy row directly.
+    const legacy = async (retention: Parameters<typeof resolveCheckpointRetention>[0], status: "finished" | "paused" | "failed") => {
+      const saver = new FlowgraphMemorySaver(resolveCheckpointRetention(retention));
+      await saver.put(config("t"), checkpoint("1", { n: 1 }, { n: 1 }), meta(1));
+      (saver as unknown as { threads: Map<string, unknown> }).threads.set("t", {
+        status, updatedAt: 0, deletable: false, finishedTtlMs: null, failedTtlMs: null, maxFinished: null, activeMark: null, activeTtlMs: null,
+      });
+      return saver;
+    };
+
+    it("adopts the current finishedTtl and deletes the row after it", async () => {
+      const saver = await legacy({ finishedTtl: "1d" }, "finished");
+      await saver.sweep(86_400_000 - 1);
+      expect(saver.storage["t"]).toBeDefined();
+      await saver.sweep(86_400_000);
+      expect(saver.storage["t"]).toBeUndefined();
+    });
+
+    it("changes nothing without finishedTtl", async () => {
+      const saver = await legacy({ failedTtl: "1d" }, "finished");
+      await saver.sweep(400 * 86_400_000);
+      expect(saver.storage["t"]).toBeDefined();
+    });
+
+    it("leaves a paused row untouched", async () => {
+      const saver = await legacy({ finishedTtl: "1d" }, "paused");
+      await saver.sweep(400 * 86_400_000);
+      expect(saver.storage["t"]).toBeDefined();
+    });
+
+    it("keeps the failed adoption", async () => {
+      const saver = await legacy({ finishedTtl: "1d", failedTtl: "2d" }, "failed");
+      await saver.sweep(2 * 86_400_000 - 1);
+      expect(saver.storage["t"]).toBeDefined();
+      await saver.sweep(2 * 86_400_000);
+      expect(saver.storage["t"]).toBeUndefined();
+    });
+  });
 });

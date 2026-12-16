@@ -20,6 +20,7 @@ import {
   selectRetainedCheckpointIds,
   threadDeletionRequested,
   failedDeletionRequested,
+  finishedTtlRequested,
   defaultThreadRunOwner,
   type ThreadRunOwner,
   type ThreadRunInfo,
@@ -698,6 +699,16 @@ export class FlowgraphSqliteSaver extends SqliteSaver {
     this.lastSweepAt = now;
     this.reclaimAbandoned(now);
     let deleted = 0;
+    // A finished row recorded before `finishedTtl` was set carries no TTL and no cap. Apply the current ones.
+    // A row with either set was configured when it was written and is left alone.
+    if (finishedTtlRequested(this.retention)) {
+      this.sqlite
+        .prepare(
+          `UPDATE fg_checkpoint_threads SET deletable = 1, finished_ttl_ms = ?, max_finished = ?
+           WHERE status = 'finished' AND deletable = 0 AND finished_ttl_ms IS NULL AND max_finished IS NULL`,
+        )
+        .run(this.retention.finishedTtlMs, this.retention.maxFinishedThreads);
+    }
     const aged = asRows<ThreadRow>(
       this.sqlite
         .prepare(

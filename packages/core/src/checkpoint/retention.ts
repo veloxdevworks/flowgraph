@@ -139,6 +139,11 @@ export function threadDeletionRequested(policy: ResolvedCheckpointRetention): bo
   return policy.enabled && (policy.finishedTtlMs !== null || policy.maxFinishedThreads !== null);
 }
 
+/** True when this policy deletes finished threads by age (`finishedTtl` set). */
+export function finishedTtlRequested(policy: ResolvedCheckpointRetention): boolean {
+  return policy.enabled && policy.finishedTtlMs !== null;
+}
+
 /** True when this policy may delete a failed thread. */
 export function failedDeletionRequested(policy: ResolvedCheckpointRetention): boolean {
   return policy.enabled && policy.failedTtlMs !== null;

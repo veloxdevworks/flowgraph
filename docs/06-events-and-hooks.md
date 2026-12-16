@@ -28,7 +28,8 @@ interface flowgraphEvent<T = unknown> {
   id: string;                 // ULID
   type: EventType;            // see taxonomy below
   ts: string;                 // ISO timestamp
-  runId: string;
+  runId: string;              // stable per thread
+  invocationId?: string;      // inv-<uuid>: one start, resume or continue call
   threadId?: string;
   graph: string;              // metadata.name
   scope: {                    // where it happened
@@ -38,9 +39,11 @@ interface flowgraphEvent<T = unknown> {
     attempt?: number;
   };
   data: T;                    // type-specific payload (redacted)
-  seq: number;                // monotonic per run (ordering)
+  seq: number;                // monotonic per process (ordering); restarts when a process resumes a thread
 }
 ```
+
+`runId` stays the same for every call on a thread (a thread id of the form `thread-run-<uuid>` names its run id). `seq` restarts at 0 in each process, so use `(runId, invocationId, seq)` as the unique key of an event. Each `run()`, `resume()` and `continueRun()` call gets its own `invocationId`, reported on every event of the call (events from embedded subgraphs carry the parent's), in the `data` of its `run.start` event, and as `RunResult.invocationId`.
 
 ### Event taxonomy
 

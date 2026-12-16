@@ -19,7 +19,7 @@ import { MapWithSchema, declaredSecretNames } from "@flowgraph/spec";
 import { evalGuard, guardExpression, renderDeep } from "@flowgraph/expr";
 import { registry, type NodeFactory, type NodeRegistry } from "./registry.js";
 import { InputValidationError, resolveGraphInput } from "./inputs.js";
-import { createEventBus, withEventThread, type EventBus, type EventSink, type FlowgraphEvent } from "./events.js";
+import { createEventBus, currentInvocationId, newInvocationId, withEventThread, type EventBus, type EventSink, type FlowgraphEvent } from "./events.js";
 import { SecretRedaction, SECRET_REDACTION, compileRedactPatterns, observeSecret, redactSecrets, withSecretRedaction } from "./runtime/secret-redaction.js";
 import { expandedConfigEnvValues, unexpandedEnvDiagnostics } from "./runtime/config-env.js";
 import { DECLARED_SECRETS } from "./runtime/secret-scope.js";
@@ -356,6 +356,8 @@ export interface RunResult {
   status: "completed" | "interrupted" | "paused" | "error" | "aborted";
   state: Record<string, unknown>;
   runId: string;
+  /** This call's `inv-<uuid>`, the same as on its events. A resume or continue of the thread has its own. */
+  invocationId?: string | undefined;
   threadId?: string | undefined;
   interrupts?: InterruptInfo[] | undefined;
   error?: Error | undefined;
@@ -768,6 +770,8 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
       catch { return summarizeIssues(compileIssues); }
     };
     const finish = async (r: RunResult, bookkeeping = true, resumed?: boolean): Promise<RunResult> => {
+      const invocationId = currentInvocationId();
+      if (invocationId !== undefined) r.invocationId = invocationId;
       if (bookkeeping && enteredRun && r.status !== "completed" && checkpointer && authoredMapNames.size > 0) {
         try { r.state = stripReserved((await getCheckpointState(cfg)).values); } catch { /* preserve the execution error */ }
       }
@@ -968,12 +972,13 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
 
     const startEvent =
       mode === "resume" ? "interrupt.resumed" : mode === "continue" ? "run.continued" : "run.start";
-    if (mode !== "start") events.emit("run.start", {graphName:graphSpec.metadata.name,mode,checkpointId:(runOpts as ResumeOptions).checkpointId});
+    if (mode !== "start") events.emit("run.start", {graphName:graphSpec.metadata.name,mode,...(currentInvocationId() ? { invocationId: currentInvocationId() } : {}),checkpointId:(runOpts as ResumeOptions).checkpointId});
     const answeredGates = mode === "resume"
       ? resumedGates(pendingResumeInterrupts.filter((it) => it.id !== undefined && answeredResumeIds.includes(it.id)), payload instanceof Command ? payload.resume : undefined)
       : [];
     events.emit(startEvent, {
       graphName: graphSpec.metadata.name,
+      ...(currentInvocationId() ? { invocationId: currentInvocationId() } : {}),
       ...(mode === "resume" && runScope.resume?.current ? { resumedAt: runScope.resume.current.resumedAt, ...(actor ? { actor } : {}) } : {}),
       ...resumedGateFields(answeredGates),
     }, answeredGates.length === 1 && answeredGates[0]!.nodeId ? { nodeId: answeredGates[0]!.nodeId } : {});
@@ -1441,6 +1446,7 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
   ): Promise<RunResult> => {
     const runId = overrides.runId ?? runIdOfGeneratedThread(runOpts.threadId) ?? assembled.runId;
     const threadId = runOpts.threadId ?? `thread-${runId}`;
+    const invocationId = newInvocationId();
     return withEventThread(threadId, async () => {
       let claim = overrides.threadClaim;
       if (!claim) {
@@ -1461,7 +1467,7 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
         });
         return await withSecretRedaction((baseCtx as Record<symbol, unknown>)[SECRET_REDACTION] as SecretRedaction, () => withUsageLedger(accounting, () => invokeOwned(payload, runOpts, mode, overrides)));
       } finally { await claim.release(); }
-    }, { from: assembled.runId, to: runId });
+    }, { from: assembled.runId, to: runId }, invocationId);
   };
 
   /**
@@ -1474,7 +1480,8 @@ export async function compileGraph(spec: GraphSpec, opts: CompileOptions = {}): 
     const input = resolveGraphInput(graphSpec, runOpts.input);
     // An empty or whitespace-only thread id names no thread: treat it like an omitted one.
     const supplied = runOpts.threadId?.trim() ? runOpts.threadId : undefined;
-    const runId = supplied === undefined ? newRunId() : assembled.runId;
+    // A generated-pattern thread id (`thread-run-<uuid>`) carries its run id, as resume and continue read it.
+    const runId = supplied === undefined ? newRunId() : runIdOfGeneratedThread(supplied) ?? assembled.runId;
     return { options: { ...runOpts, input, threadId: supplied ?? `thread-${runId}` }, input, runId };
   };
 

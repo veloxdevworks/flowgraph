@@ -18,6 +18,7 @@ import {
   selectRetainedCheckpointIds,
   threadDeletionRequested,
   failedDeletionRequested,
+  finishedTtlRequested,
   defaultThreadRunOwner,
   type ThreadRunOwner,
   type ThreadRunInfo,
@@ -634,6 +635,15 @@ export class FlowgraphPostgresSaver extends PostgresSaver {
   async sweep(now = this.clock()): Promise<void> {
     this.lastSweepAt = now;
     await this.reclaimAbandoned(now);
+    // A finished row recorded before `finishedTtl` was set carries no TTL and no cap. Apply the current ones.
+    // A row with either set was configured when it was written and is left alone.
+    if (finishedTtlRequested(this.retention)) {
+      await this.db().query(
+        `UPDATE ${this.q}.fg_checkpoint_threads SET deletable = 1, finished_ttl_ms = $1, max_finished = $2
+         WHERE status = 'finished' AND deletable = 0 AND finished_ttl_ms IS NULL AND max_finished IS NULL`,
+        [this.retention.finishedTtlMs, this.retention.maxFinishedThreads],
+      );
+    }
     const aged = await this.db().query<ThreadRow>(
       `SELECT thread_id, status, updated_at, finished_ttl_ms, max_finished, deletable
        FROM ${this.q}.fg_checkpoint_threads
