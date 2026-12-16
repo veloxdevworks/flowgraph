@@ -28,6 +28,8 @@ export interface RunMeta {
   /** Cumulative usage of this thread, available to output mappings as run.usage. */
   readonly usage?: RunUsage | undefined;
   runId: string;
+  /** Same value as `runId`: the name the docs give templates (`{{ run.id }}`). */
+  id?: string | undefined;
   threadId?: string | undefined;
   startedAt: string;
   graph: string;
@@ -71,6 +73,11 @@ export interface RunConfig {
    * node can apply the parent's reducer when merging child state back.
    */
   channels?: NonNullable<GraphSpec["state"]>["channels"] | undefined;
+  /**
+   * `runtime.worktrees.cleanupOnEnd` in effect for this graph (a subgraph that declares no
+   * `runtime.worktrees` takes its parent's). The subgraph node uses it for the child's own worktrees.
+   */
+  worktreeCleanup?: boolean | undefined;
 }
 
 export interface BudgetState {
@@ -136,6 +143,13 @@ export interface NodeRunContext extends RunContext {
   attempt: number;
   /** Node `timeout`, or `runtime.timeoutDefault`, when either is set. */
   timeout?: string | undefined;
+  /**
+   * The run's own workspace: the top graph's, where run-scoped output such as artifacts is written
+   * and what artifact paths are relative to. Differs from `workspace` inside a subgraph or a node
+   * with its own `workspace`, whose root may be a worktree that is removed later. Absent when the
+   * node was not built by the engine; use `artifactRoot ?? workspace`.
+   */
+  artifactRoot?: string | undefined;
   render(template: string, extra?: Record<string, unknown>): unknown;
   emit(type: EventType, data: unknown): void;
   /**

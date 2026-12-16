@@ -785,6 +785,36 @@ edges:
 
 `flowgraph validate` warns when an `out` key is not a declared parent channel (`UNDECLARED_OUTPUT_CHANNEL`; compile declares it as `type: any`) and errors when an `out` value names a child channel that does not exist, or is not one of the child's declared `outputs` (`SUBGRAPH_OUTPUT_UNKNOWN`). It also errors when the parent passes a key the child does not declare (`SUBGRAPH_INPUT_UNKNOWN`) and when a required child input is neither passed nor defaulted (`SUBGRAPH_INPUT_MISSING`). An inline `spec` is validated like a top-level graph, and so is a `uses:` file when the graph is loaded ([02 §11](./02-graph-spec.md#11-validation--diagnostics)).
 
+### Using the parent's worktrees in a child
+
+A child starts from its own engine channels, so it does not see the worktrees its parent created: a `check` (or `demo` file capture) in the child whose `cwd` is the parent's worktree is refused ("must be inside the run workspace or a worktree this thread created"). That is deliberate, not an omission: reserved `__` channels are written only by the engine, and `__worktrees` is what `runtime.worktrees.cleanupOnEnd` force-removes and what `check` trusts as a working directory, so it never crosses the subgraph boundary in either direction. To opt in:
+
+```yaml
+- id: gates
+  type: subgraph
+  uses: ./gates.graph.yaml
+  with:
+    inheritWorktrees: true       # default false
+```
+
+- The child may **use** the worktrees this thread can use (its own plus any it inherited itself) as a `cwd` and as an attachable source. It cannot **remove** them: a `worktree` `remove` of an inherited path fails, and the end-of-run cleanup only ever sees the top graph's own list.
+- Worktrees the child creates are the child's own, kept apart from the inherited ones. They do not flow back to the parent (so the parent's end-of-run cleanup never sees them); the subgraph removes them itself when the invocation ends, see [Worktrees a subgraph creates](#worktrees-a-subgraph-creates).
+- It is one level per opt-in: a grandchild sees them only if the child's subgraph node also sets `inheritWorktrees: true`.
+- Not supported on a placed subgraph (`runsOn`, `SUBGRAPH_INHERIT_WORKTREES_PLACED`): the paths are on this host.
+
+### Worktrees a subgraph creates
+
+A `worktree` node inside a subgraph records its worktree on the **child's** own `__worktrees`, which never reaches the parent. So the subgraph removes those worktrees itself when each invocation ends, by the same rule a top-level run uses: `runtime.worktrees.cleanupOnEnd` (a graph-level setting, not a per-node one; default `false`), force-removing only what the child's own `worktree` nodes created.
+
+- **Which setting applies.** A child that declares `runtime.worktrees` decides for itself; a child that declares none takes the enclosing graph's setting, level by level. So a parent with `cleanupOnEnd: true` cleans up after its subgraphs with no change to them, and a child can opt in (`true`) or out (`false`) on its own.
+- **To keep a child's worktree** (it must outlive the subgraph, e.g. the parent reads or merges it afterwards): set `runtime.worktrees.cleanupOnEnd: false` in the **child** graph. Note that declaring `runtime.worktrees` at all (even only `root`) makes the child decide for itself, and the default for an omitted `cleanupOnEnd` there is `false`. A kept worktree is then outside every run-end cleanup, including the parent's: remove it with a `worktree` `remove` node, or leave it. Only the path travels back (through `output`/`stateMap.out`, if you map it); the removal is not tracked by the parent.
+- **When.** On success, and on failure, cancel or abort of the child. Not when the child pauses for a human (HITL): its worktrees stay for the resume and are released when that invocation ends. A retry of the subgraph node counts as a new invocation, so a failed attempt's worktrees are gone before the next attempt starts.
+- **Never inherited ones.** Worktrees the parent handed down with `inheritWorktrees: true` are not in the child's own list and are never removed here; the parent's own cleanup is unchanged.
+- **Best effort.** A removal that fails (already removed, repo gone) is ignored and never fails or masks the run. Needs `worktree` host execution, like top-level `cleanupOnEnd`. A placed subgraph (`runsOn`) runs on a worker with its own run end; nothing is cleaned here.
+- **Anything that outlives the invocation must be copied out first.** Once the subgraph ends the directory is gone, so results the parent needs (a patch, commit sha, files) must be returned as outputs, or the child's `cleanupOnEnd: false` used.
+
+Artifacts written by a `check` in a child go under the **run's** workspace (`<workspace>/.flowgraph/artifacts/...`, the top graph's), whatever the child's own workspace is, so the `report` record's `path` resolves against the same root in the parent. (`ctx.artifactRoot` carries that root for node authors.)
+
 ### Committee preset
 
 Use Committee to get independent perspectives on a question, compare options, or review a draft. Each member receives the prompt and context. A supervisor synthesizes the replies into a recommendation and records material disagreements. To request an adversarial review, supply the draft as context and ask members to identify weaknesses in the rubric.
@@ -1570,6 +1600,123 @@ Need to log in, click through a flow, or drive a custom mobile script? Do that i
 
 ---
 
+## 9b2. `check` — deterministic quality gate
+
+Runs a tool (a linter, a test runner, an analyzer), reads its report into one normalized findings shape, optionally compares it with the same tool run at a base revision so that only **new** findings count, and returns a `status` a graph can route on. No model is involved: the same report always gives the same verdict. It is the pass/fail step between agents that write code and the nodes that ship it.
+
+```yaml
+- id: lint
+  type: check
+  with:
+    tool: biome                         # label for reports and messages
+    run:                                # argv, no shell: same rules as `shell` without `shell: true`
+      command: pnpm
+      args: [exec, biome, lint, --reporter=sarif, .]
+      cwd: "{{ state.worktree.path }}"  # the run workspace, or a worktree this thread created
+      timeout: 10m                      # for each process the node starts (default 10m)
+      env: { CI: "1" }
+    report:
+      from: stdout                      # stdout (default) | file
+      # path: reports/biome.sarif       # with from: file; resolved inside cwd
+      format: sarif                     # sarif | junit | json-lines | exit-code
+    baseline:                           # optional
+      ref: "{{ state.baseRef }}"
+      install: [pnpm, install, --frozen-lockfile]
+    gate:
+      failOn: new                       # new | any | none (default: new with a baseline, else any)
+      minSeverity: warning              # error | warning | note (default warning)
+    output: { to: lintResult }
+
+- id: gate
+  type: router
+  with:
+    mode: rules
+    routes:
+      - { name: ok, when: "{{ state.lintResult.status == 'passed' }}", to: ship }
+      - { name: fix, when: "{{ state.lintResult.status == 'failed' }}", to: fix-it }
+      - { name: broken, default: true, to: tooling-broken }
+```
+
+Runnable: [`examples/check-gate`](../examples/check-gate/).
+
+### Status
+
+| `status` | Meaning |
+|---|---|
+| `passed` | The tool ran, its report was read, and the gate found nothing to block on |
+| `failed` | The gate found blocking findings (`failOn`). Raises a `CHECK_FAILED` run issue (warning) and the run continues, unless `with.strict: true` |
+| `error` | The check could not be made, so nothing was decided: the program was not found, it timed out, was killed, or wrote more than 64M characters; the report is missing, empty, stale or unreadable; the baseline could not be checked. Raises `CHECK_FAILED` (severity `error`; `TOOL_NOT_FOUND` for a missing program). `reason` says why |
+
+An `error` is never a `passed`: route it (a default route in a `router` catches it) rather than treating "not failed" as "good". `with.strict: true` throws for both `failed` and `error`. Cancelling the run is neither: the node rejects with the abort reason, raises no issue and keeps no files.
+
+A non-zero exit is **not** an error when a report was produced, since linters exit 1 on findings. The exit code is returned as `exitCode`, and the findings decide the status. The exceptions are the cases where the report cannot be trusted: an empty `sarif` / `junit` report, an empty `json-lines` report from a tool that exited non-zero, a program killed by a signal.
+
+### Report formats
+
+| `format` | Reads |
+|---|---|
+| `sarif` | SARIF 2.1.0: `runs[].results[]`. `ruleId` (or `rule.id`, or `rules[ruleIndex].id`), `level` (`error` → error, `warning` or missing → warning, `note` / `none` → note), `locations[0].physicalLocation` (`artifactLocation.uri`, `region.startLine`), `message.text`. Suppressed results are skipped |
+| `junit` | JUnit XML. Every `<testcase>` with a `<failure>` or `<error>` is an `error` finding: `ruleId` is the `classname`, `message` is `<test name>: <failure message>`, and the path is the `file` attribute, or the `classname` when it looks like a path (Vitest, Jest). `<skipped>` is a `note`. Read by a small built-in XML reader: no dependency, no entity expansion, no network |
+| `json-lines` | One JSON object per line with `ruleId`, `severity`, `path?`, `line?` and `message` (`severity` also accepts `info`, `warn`, `fatal`, …). An empty report is zero findings |
+| `exit-code` | Nothing is parsed. A non-zero exit is one `error` finding (`exit-code`: `<tool> exited with code N`); the combined output is kept as the report. This is the default when `report` is not set |
+
+Absolute paths inside `cwd` (Biome writes absolute `file` URIs) are made relative to it, so base and head compare equal.
+
+### Fingerprints and the baseline
+
+Each finding has a `fingerprint`: a hash of the rule id, the normalized path, and the message with numbers and white space collapsed. **The line is not part of it**, so code that moved is not new. Head and base findings are compared as a multiset by fingerprint: with 3 findings of one fingerprint at head and 2 at base, 2 are existing and 1 is new. A fingerprint at base with no match at head counts as `fixed`.
+
+With `baseline.ref`, the node runs the same command in a temporary **detached git worktree** at that revision, in the same directory relative to the repository, after the optional `install` argv (run at the worktree root, with the same `env` and timeout). The worktree is created under the worktree root: `<runtime.worktrees.root>/.check-base/` when the graph sets a root, otherwise `<workspace>/.flowgraph/check-base/` and removed when the node ends, including on a failure, a timeout and a cancel. Safety rules, as for the [`worktree`](#9c-worktree--isolated-git-worktrees) node:
+
+- The ref must resolve to a commit with `git rev-parse --verify`; values starting with `-`, containing white space, `..` or `@{` are refused, and the worktree is made from the resolved commit, not from the text.
+- The checkout directory must be inside the worktree root, also after resolving symlinks.
+- It is never registered as one of the thread's worktrees, so `cleanupOnEnd` has nothing to do for it.
+
+The checkout has no installed dependencies: use `install` (or a tool that does not need them). A base that cannot be checked (bad ref, failed install, the tool crashing there) makes the result `error`, not a pass. Without a `baseline`, every finding is new.
+
+### Gate
+
+`failOn` picks what blocks: `new` (needs a `baseline`), `any`, or `none` (always `passed`; the findings are still reported). `minSeverity` drops lower findings **from everything** the node returns, on both sides of a comparison: `total`, `new`, `fixed`, `bySeverity` and `findings`. The raw report artifact keeps all of them.
+
+### Running the tool
+
+`run` follows the `shell` node's argv mode: no shell, `command` is never a template, each `args` entry is rendered to one argument, and a sandbox profile is checked before anything starts. The child gets the default environment allowlist plus the `env` you set (templates and `{{ secret.X }}` work). `inheritEnv` is not available here; set the value explicitly. `cwd` must be inside the run workspace or inside a worktree created by this thread's `worktree` nodes (or handed down by a parent with [`inheritWorktrees`](#using-the-parents-worktrees-in-a-child)), also after resolving symlinks. A `report.path` must resolve inside `cwd`. A report file that existed before the run and was not rewritten counts as missing; the node never deletes it. The node does not use crash replay: a `check` that is reached again runs again, which is what a fix loop needs.
+
+The child runs in its own process group. A timeout (`run.timeout`, per process) or a cancel kills the whole tree. A node-level `timeout` aborts the attempt like a cancel does and fails it with `Node timed out`; `run.timeout` returns `error` instead, so a graph can route on it.
+
+### Result shape
+
+```ts
+{
+  status: "passed" | "failed" | "error";
+  tool: string;
+  exitCode: number | null;              // null: killed, or never started
+  counts: { total: number; new: number; fixed: number; bySeverity: { error: number; warning: number; note: number } };
+  findings: Array<{                     // at most 200, new first, then by severity
+    ruleId: string;
+    severity: "error" | "warning" | "note";
+    path?: string;                      // relative to cwd where possible
+    line?: number;
+    message: string;                    // at most 1000 characters
+    fingerprint: string;
+    new: boolean;
+  }>;
+  truncated: boolean;                   // more findings than listed
+  report: Artifact | null;              // the raw report; null when the tool wrote nothing
+  baseRef?: string;
+  reason: string | null;                // why the status is error; null otherwise
+  durationMs: number;
+}
+```
+
+Report bytes never enter state. The raw report is a file under `<workspace>/.flowgraph/artifacts/<threadId|runId>/<nodeId>/` (one per run of the node, so a fix loop keeps every round's evidence) and `report` is its `Artifact` record (written under the run's workspace, also inside a subgraph) (`mimeType` `application/sarif+json`, `application/xml`, `application/x-ndjson` or `text/plain`; `meta.tool`, `meta.format`). A `hitl` gate shows it with `with.artifacts: ["{{ state.lintResult.report }}"]` like any other artifact. Unlike `demo`, `check` writes no entry to the demo manifest.
+
+### Routing
+
+Route on `{{ state.<name>.status }}` with a [`router`](#3-router--intelligent--rule-based-routing), as above. `check` has no `routes` of its own: the answer is a value in state, not a human's choice as in `hitl`, and a router also lets you route on `counts.new` or a severity.
+
+---
+
 ## 9c. `worktree` — isolated git worktrees
 
 Creates, removes, or lists `git worktree`s so parallel branches (e.g. a `map` of agents) each get their own checkout.
@@ -1582,7 +1729,8 @@ Creates, removes, or lists `git worktree`s so parallel branches (e.g. a `map` of
     branch: "farm/{{ state.item.id }}"
     path: ".worktrees/{{ state.item.id }}"   # relative to runtime.workspace
     # repo: ../other-repo      # git repo root; default runtime.workspace
-    # reset: false             # add only: allow resetting an EXISTING branch to HEAD
+    # reset: false             # add only: allow resetting an EXISTING branch to the start point
+    # startPoint: main         # add only: branch/tag/sha to branch from (templates ok); default HEAD of repo
     output: { to: worktree }   # { path, branch, head, action }
 ```
 
@@ -1590,10 +1738,11 @@ Safety rules (enforced at run time; violations fail the node with a clear error)
 
 - **Branch names** must pass `git check-ref-format --branch` unchanged; names starting with `-`, containing whitespace, or using `@{…}` are rejected.
 - **Paths** must resolve strictly inside the worktree root (`runtime.worktrees.root`, absolute or workspace-relative; default `runtime.workspace`), also after resolving symlinks. Values starting with `-` are rejected, and paths are passed to git after `--`.
-- **Existing branches are never moved silently.** `add` uses `git worktree add -b`; if the branch already exists the node fails unless `reset: true` is set (then `-B`, which resets the branch to HEAD).
+- **Start point.** `startPoint` is resolved with `git rev-parse --verify <ref>^{commit}` (the same rules as `check`'s `baseline.ref`): values starting with `-`, containing white space, control characters, `..` or `@{` are refused, a ref that is not a commit fails, and the worktree is created from the resolved sha, not from the text. Without it the branch starts at the HEAD of `repo`. The `head` output is the start commit.
+- **Existing branches are never moved silently.** `add` uses `git worktree add -b`; if the branch already exists the node fails unless `reset: true` is set (then `-B`, which resets the branch to the start point, HEAD by default).
 - **`remove`** uses `--force` only for a worktree this thread's own `worktree` nodes created (tracked in the reserved `__worktrees` channel). Any other worktree is removed without `--force`, so git refuses if it has uncommitted changes.
 
-`runtime.worktrees.cleanupOnEnd: true` force-removes the thread's own worktrees when the graph completes (not on a HITL pause).
+`runtime.worktrees.cleanupOnEnd: true` force-removes the thread's own worktrees when the graph completes (not on a HITL pause). Worktrees created inside a `subgraph` are the child's own and are removed when that subgraph invocation ends, by the same setting ([Worktrees a subgraph creates](#worktrees-a-subgraph-creates)).
 
 ```yaml
 runtime:
@@ -1705,6 +1854,7 @@ Core built-in node types live in `@flowgraph/core`. Product node packages are se
 | `wait` | Delay / condition / signal / inbound webhook gate | interruptible | `@flowgraph/core` |
 | `memory` | Persistent thread/org memory | side-effecting | `@flowgraph/core` |
 | `demo` | Best-effort artifact capture (HTTP / screenshot / video / simulator / file) | side-effecting | `@flowgraph/node-demo` (preview; optional `playwright`) |
+| `check` | Quality gate: run a tool, normalize its report (SARIF / JUnit / json-lines / exit code), compare with a base revision, route on `passed` / `failed` / `error` | side-effecting | `@flowgraph/node-check` (preview) |
 | `service` | Start/stop long-running background processes | side-effecting | `@flowgraph/node-service` (preview) |
 | `port` | Allocate free TCP port(s) at run time | — | `@flowgraph/node-port` (preview) |
 | `workshop` | Facilitated agenda session (human answers per item) | interruptible | `@flowgraph/node-workshop` (preview) |

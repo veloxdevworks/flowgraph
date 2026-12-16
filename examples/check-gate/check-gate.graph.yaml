@@ -1,0 +1,74 @@
+# yaml-language-server: $schema=https://veloxdevworks.com/flowgraph/schema/v1.json
+apiVersion: flowgraph/v1
+kind: Graph
+metadata:
+  name: check-gate
+  description: >
+    A quality gate. A `check` node runs a linter over a directory, reads its report into
+    normalized findings, and a router sends the run to "ship" or "fix" on the status.
+
+state:
+  channels:
+    target: { type: string, default: fixtures/dirty, description: Directory to check, relative to this example }
+    lintResult: { type: object, description: The check result }
+    outcome: { type: string }
+
+nodes:
+  - id: lint
+    type: check
+    with:
+      tool: lint-todos
+      run:
+        command: node
+        args: ["../../lint-todos.mjs"]   # cwd is the target directory
+        cwd: "{{ state.target }}"
+        timeout: 1m
+      report:
+        from: stdout
+        format: json-lines
+      gate:
+        failOn: any          # no baseline here: any finding fails. With `baseline`, the default is `new`
+      output: { to: lintResult }
+
+  - id: gate
+    type: router
+    with:
+      mode: rules
+      routes:
+        - name: passed
+          when: "{{ state.lintResult.status == 'passed' }}"
+          to: ship
+        - name: failed
+          when: "{{ state.lintResult.status == 'failed' }}"
+          to: fix
+        - name: error
+          default: true
+          to: broken
+
+  - id: ship
+    type: shell
+    with:
+      command: echo
+      args: ["ship: no findings"]
+      output: { map: { outcome: "{{ result.stdout }}" } }
+
+  - id: fix
+    type: shell
+    with:
+      command: echo
+      args: ["fix: {{ state.lintResult.counts.total }} finding(s), first: {{ state.lintResult.findings[0].message }}"]
+      output: { map: { outcome: "{{ result.stdout }}" } }
+
+  - id: broken
+    type: shell
+    with:
+      command: echo
+      args: ["broken: {{ state.lintResult.reason }}"]
+      output: { map: { outcome: "{{ result.stdout }}" } }
+
+edges:
+  - { from: START, to: lint }
+  - { from: lint, to: gate }
+  - { from: ship, to: END }
+  - { from: fix, to: END }
+  - { from: broken, to: END }

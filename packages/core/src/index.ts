@@ -180,6 +180,10 @@ export {
   MAP_TASK_CHANNEL,
   SERVICES_CHANNEL,
   WORKTREES_CHANNEL,
+  INHERITED_WORKTREES_CHANNEL,
+  ownWorktreePaths,
+  inheritedWorktreePaths,
+  usableWorktreePaths,
   ISSUES_CHANNEL,
   ChannelWriteError,
   RESERVED_STATE_CHANNELS,
@@ -226,6 +230,7 @@ export type {
   NodeUiMeta,
   NodeTypeDescriptor,
   RunEndHookContext,
+  SubgraphEndHookContext,
   HydrateHookContext,
   CompileContextHookInput,
   RunLifecycleHooks,
@@ -585,3 +590,5 @@ export type {
   OrgSecretBackend,
   ExecFileLike,
 } from "./secret-layers.js";
+
+export { recordOwnWorktree, OWN_WORKTREE_SINK_KEY, type OwnWorktreeEntry } from "./runtime/own-worktree-sink.js";

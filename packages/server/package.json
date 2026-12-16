@@ -27,6 +27,7 @@
     "@flowgraph/checkpoint-postgres": "workspace:*",
     "@flowgraph/core": "workspace:*",
     "@flowgraph/media": "workspace:*",
+    "@flowgraph/node-check": "workspace:*",
     "@flowgraph/node-demo": "workspace:*",
     "@flowgraph/node-port": "workspace:*",
     "@flowgraph/node-service": "workspace:*",

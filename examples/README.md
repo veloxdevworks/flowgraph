@@ -10,6 +10,7 @@ Runnable vertical slices demonstrating flowgraph features. Each example includes
 | [triage-issue](./triage-issue/) | `function` + `router` + `skill` (north-star) | None | [README](./triage-issue/README.md) |
 | [release-notes](./release-notes/) | HITL interrupt + durable resume | `register.ts` | [README](./release-notes/README.md) |
 | [hitl](./hitl/) | `hitl` node + interactive/CI resume | Scripted provider in test | [README](./hitl/README.md) |
+| [check-gate](./check-gate/) | `check` quality gate: run a linter, normalize findings, route on `passed` / `failed` / `error` | None (a stand-in linter ships with it) | [README](./check-gate/README.md) |
 | [webhook-resume](./webhook-resume/) | Inbound HTTP interrupt/resume + restart verification | No provider; SQLite plugin | [README](./webhook-resume/README.md) |
 | [review-loop](./review-loop/) | Branching + revise loop until approved | `register.ts` | [README](./review-loop/README.md) |
 | [software-factory](./software-factory/) | SDLC: prototype vs production, HITL, quality gates, mock Jira/chat | `register.ts` | [README](./software-factory/README.md) |
@@ -46,6 +47,7 @@ cd examples/quickstart && pnpm start
 |------------|------------|
 | Run something with no TypeScript | [quickstart](./quickstart/) |
 | Register custom functions | [triage-issue](./triage-issue/) |
+| Gate a change on a linter or test run | [check-gate](./check-gate/) |
 | Pause for human approval | [release-notes](./release-notes/) or [hitl](./hitl/) |
 | Loop until human approves | [review-loop](./review-loop/) |
 | See a full SDLC (prototype vs production) | [software-factory](./software-factory/) |

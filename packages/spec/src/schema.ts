@@ -1018,6 +1018,15 @@ export const SubgraphWithSchema = BaseWithSchema.extend({
     .min(1)
     .optional()
     .describe("Child node to start at on a fresh call: one of the child graph's declared entries"),
+  /**
+   * Let the child use the worktrees this thread's `worktree` nodes created (as a `cwd`, for
+   * example in a `check`). Off by default: a child sees none of its parent's engine state. The
+   * child can use them but never remove them; worktrees the child creates are its own.
+   */
+  inheritWorktrees: z
+    .boolean()
+    .optional()
+    .describe("Child nodes may use this thread's worktrees as a working directory (never remove them). Default false"),
 }).superRefine((value, ctx) => {
   if (value.stateMap?.out !== undefined && value.output !== undefined) {
     ctx.addIssue({

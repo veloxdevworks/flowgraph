@@ -24,6 +24,7 @@
     "@flowgraph/core": "workspace:*",
     "@flowgraph/expr": "workspace:*",
     "@flowgraph/media": "workspace:*",
+    "@flowgraph/node-check": "workspace:*",
     "@flowgraph/node-demo": "workspace:*",
     "@flowgraph/node-port": "workspace:*",
     "@flowgraph/node-service": "workspace:*",

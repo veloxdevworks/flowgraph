@@ -267,7 +267,7 @@ priority: "{{ state.severity >= 8 ? 'high' : 'medium' }}"
 
 | Group | Functions |
 |---|---|
-| String | `lower upper trim split join replace contains startsWith endsWith slice format` |
+| String | `lower upper trim split join replace contains startsWith endsWith slice format` (`slice` also takes an array and returns an array) |
 | Array | `len map filter find first last sort unique flatten includes range` |
 | Object | `keys values entries get has pick omit merge` |
 | Number/Math | `abs min max round floor ceil sum avg` |
@@ -318,7 +318,7 @@ The full `${ENV}` rule (undeclared names, `:-default`, the `$${NAME}` escape, re
 | `config` | `config.vars.*` and resolved `config.defaults.*` |
 | `secret` | secret accessor — `secret.JIRA_TOKEN`, for names listed in top-level `secrets:` (values redacted in events/logs/checkpoints) |
 | `env` | non-secret environment values explicitly exposed to the graph |
-| `run` | run metadata: `run.id`, `run.threadId`, `run.startedAt`, `run.labels` |
+| `run` | run metadata: `run.id` (same as `run.runId`), `run.threadId`, `run.startedAt`, `run.labels` |
 | `issues` | accumulated `RunIssue[]` for this thread (also in reserved `__issues`) |
 
 `secret.*` resolves lazily and is special-cased: its values are **never** serialized into state, checkpoints, events, or logs (the redaction layer masks them). See [07 §Secrets](./07-runtime-and-execution.md#8-secrets--redaction).

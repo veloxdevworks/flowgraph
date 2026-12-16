@@ -65,7 +65,9 @@ export const stdlib: Stdlib = {
   contains: (s, sub) => toStr(s).includes(toStr(sub)),
   startsWith: (s, prefix) => toStr(s).startsWith(toStr(prefix)),
   endsWith: (s, suffix) => toStr(s).endsWith(toStr(suffix)),
-  slice: (s, start, end) => toStr(s).slice(toNum(start), end != null ? toNum(end) : undefined),
+  // An array gives an array; anything else is text, as before.
+  slice: (s, start, end) =>
+    (Array.isArray(s) ? s : toStr(s)).slice(toNum(start), end != null ? toNum(end) : undefined),
   format: (template, ...args) => {
     const text = toStr(template);
     const values = args.map(toStr);

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="4" failures="2" errors="0" time="0.012711352">
+    <testsuite name="a.test.ts" timestamp="2026-12-15T23:28:32.033Z" hostname="vm" tests="4" failures="2" errors="0" skipped="1" time="0.012711352">
+        <testcase classname="a.test.ts" name="math &gt; adds" time="0.002370637">
+        </testcase>
+        <testcase classname="a.test.ts" name="math &gt; multiplies badly" time="0.006532939">
+            <failure message="expected 6 to be 7 // Object.is equality" type="AssertionError">
+AssertionError: expected 6 to be 7 // Object.is equality
+
+- Expected
++ Received
+
+- 7
++ 6
+
+ ❯ a.test.ts:4:48
+            </failure>
+        </testcase>
+        <testcase classname="a.test.ts" name="math &gt; later" time="0">
+            <skipped/>
+        </testcase>
+        <testcase classname="a.test.ts" name="strings &gt; has &lt;angle&gt; &amp; &quot;quotes&quot;" time="0.001795321">
+            <failure message="expected &apos;a&lt;b&apos; to be &apos;a&gt;b&apos; // Object.is equality" type="AssertionError">
+AssertionError: expected &apos;a&lt;b&apos; to be &apos;a&gt;b&apos; // Object.is equality
+
+Expected: &quot;a&gt;b&quot;
+Received: &quot;a&lt;b&quot;
+
+ ❯ a.test.ts:8:56
+            </failure>
+        </testcase>
+    </testsuite>
+</testsuites>

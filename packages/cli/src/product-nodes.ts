@@ -1,4 +1,5 @@
 import { registerMediaNodes, registerMediaVendors } from "@flowgraph/media";
+import { registerCheckNode } from "@flowgraph/node-check";
 import { registerDemoNode } from "@flowgraph/node-demo";
 import { registerPortNode } from "@flowgraph/node-port";
 import { registerServiceNode } from "@flowgraph/node-service";
@@ -15,6 +16,7 @@ export function registerDefaultProductNodes(): void {
   registerServiceNode();
   registerWorktreeNode();
   registerDemoNode();
+  registerCheckNode();
   registerWorkshopNode();
   registerMediaNodes();
   registerMediaVendors();
