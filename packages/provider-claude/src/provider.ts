@@ -555,6 +555,10 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
         // The SDK loads ~/.claude and project settings (hooks, env, apiKeyHelper,
         // CLAUDE.md) unless told not to. Keep the run isolated, as on SDK 0.1.x.
         settingSources: [],
+        // Only the MCP servers flowgraph passes: without this the CLI also attaches the
+        // user's claude.ai connectors (when `claude` is logged in), asynchronously after
+        // init, putting their tool definitions (100K+ tokens) into every request.
+        strictMcpConfig: true,
         abortController,
       };
 
