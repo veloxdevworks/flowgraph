@@ -143,6 +143,11 @@ export interface CompileOptions {
   /** Graph file path — `imports` specifiers resolve relative to this file's directory. */
   graphPath?: string;
   sinks?: EventSink[];
+  /**
+   * Embedded children only: the `runtime.worktrees.cleanupOnEnd` in effect for the enclosing graph, used
+   * when this graph declares no `runtime.worktrees` of its own (see the subgraph node).
+   */
+  worktreeCleanupDefault?: boolean;
   /** Only host vars/defaults overrides propagate into in-process subgraphs; other fields stay graph-local. */
   runConfig?: RunConfig;
   checkpointer?: "memory" | "none" | BaseCheckpointSaver;
@@ -1880,6 +1885,8 @@ async function assembleCompiledLangGraph(
       // Parent channel reducers for subgraph merge-back. Set after
       // ensureDeclaredOutputChannels so auto-declared targets are included.
       channels: spec.state?.channels ?? {},
+      // Effective cleanupOnEnd for subgraphs: this graph's own when it declares `runtime.worktrees`.
+      worktreeCleanup: spec.runtime?.worktrees ? spec.runtime.worktrees.cleanupOnEnd === true : opts.worktreeCleanupDefault === true,
     },
     secrets: createEnvSecretProvider(),
     events,

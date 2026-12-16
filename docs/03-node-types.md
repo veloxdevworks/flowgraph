@@ -798,9 +798,20 @@ A child starts from its own engine channels, so it does not see the worktrees it
 ```
 
 - The child may **use** the worktrees this thread can use (its own plus any it inherited itself) as a `cwd` and as an attachable source. It cannot **remove** them: a `worktree` `remove` of an inherited path fails, and the end-of-run cleanup only ever sees the top graph's own list.
-- Worktrees the child creates are the child's own, kept apart from the inherited ones. They do not flow back to the parent, so the parent's `cleanupOnEnd` does not remove them; remove them in the child.
+- Worktrees the child creates are the child's own, kept apart from the inherited ones. They do not flow back to the parent (so the parent's end-of-run cleanup never sees them); the subgraph removes them itself when the invocation ends, see [Worktrees a subgraph creates](#worktrees-a-subgraph-creates).
 - It is one level per opt-in: a grandchild sees them only if the child's subgraph node also sets `inheritWorktrees: true`.
 - Not supported on a placed subgraph (`runsOn`, `SUBGRAPH_INHERIT_WORKTREES_PLACED`): the paths are on this host.
+
+### Worktrees a subgraph creates
+
+A `worktree` node inside a subgraph records its worktree on the **child's** own `__worktrees`, which never reaches the parent. So the subgraph removes those worktrees itself when each invocation ends, by the same rule a top-level run uses: `runtime.worktrees.cleanupOnEnd` (a graph-level setting, not a per-node one; default `false`), force-removing only what the child's own `worktree` nodes created.
+
+- **Which setting applies.** A child that declares `runtime.worktrees` decides for itself; a child that declares none takes the enclosing graph's setting, level by level. So a parent with `cleanupOnEnd: true` cleans up after its subgraphs with no change to them, and a child can opt in (`true`) or out (`false`) on its own.
+- **To keep a child's worktree** (it must outlive the subgraph, e.g. the parent reads or merges it afterwards): set `runtime.worktrees.cleanupOnEnd: false` in the **child** graph. Note that declaring `runtime.worktrees` at all (even only `root`) makes the child decide for itself, and the default for an omitted `cleanupOnEnd` there is `false`. A kept worktree is then outside every run-end cleanup, including the parent's: remove it with a `worktree` `remove` node, or leave it. Only the path travels back (through `output`/`stateMap.out`, if you map it); the removal is not tracked by the parent.
+- **When.** On success, and on failure, cancel or abort of the child. Not when the child pauses for a human (HITL): its worktrees stay for the resume and are released when that invocation ends. A retry of the subgraph node counts as a new invocation, so a failed attempt's worktrees are gone before the next attempt starts.
+- **Never inherited ones.** Worktrees the parent handed down with `inheritWorktrees: true` are not in the child's own list and are never removed here; the parent's own cleanup is unchanged.
+- **Best effort.** A removal that fails (already removed, repo gone) is ignored and never fails or masks the run. Needs `worktree` host execution, like top-level `cleanupOnEnd`. A placed subgraph (`runsOn`) runs on a worker with its own run end; nothing is cleaned here.
+- **Anything that outlives the invocation must be copied out first.** Once the subgraph ends the directory is gone, so results the parent needs (a patch, commit sha, files) must be returned as outputs, or the child's `cleanupOnEnd: false` used.
 
 Artifacts written by a `check` in a child go under the **run's** workspace (`<workspace>/.flowgraph/artifacts/...`, the top graph's), whatever the child's own workspace is, so the `report` record's `path` resolves against the same root in the parent. (`ctx.artifactRoot` carries that root for node authors.)
 
@@ -1731,7 +1742,7 @@ Safety rules (enforced at run time; violations fail the node with a clear error)
 - **Existing branches are never moved silently.** `add` uses `git worktree add -b`; if the branch already exists the node fails unless `reset: true` is set (then `-B`, which resets the branch to the start point, HEAD by default).
 - **`remove`** uses `--force` only for a worktree this thread's own `worktree` nodes created (tracked in the reserved `__worktrees` channel). Any other worktree is removed without `--force`, so git refuses if it has uncommitted changes.
 
-`runtime.worktrees.cleanupOnEnd: true` force-removes the thread's own worktrees when the graph completes (not on a HITL pause).
+`runtime.worktrees.cleanupOnEnd: true` force-removes the thread's own worktrees when the graph completes (not on a HITL pause). Worktrees created inside a `subgraph` are the child's own and are removed when that subgraph invocation ends, by the same setting ([Worktrees a subgraph creates](#worktrees-a-subgraph-creates)).
 
 ```yaml
 runtime:

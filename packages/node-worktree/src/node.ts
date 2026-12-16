@@ -10,6 +10,7 @@ import {
   defineNode,
   WORKTREES_CHANNEL,
   inheritedWorktreePaths,
+  recordOwnWorktree,
   type BuildContext,
   type CompiledNode,
   type NodeResult,
@@ -129,6 +130,7 @@ export const worktreeNode = defineNode<WorktreeWith>({
           return { path: wtPath, branch, head, action: "add" };
         });
 
+        recordOwnWorktree(ctx, { path: added.path, branch: added.branch, repo });
         ctx.emit("node.output", { worktree: added });
         return {
           update: {

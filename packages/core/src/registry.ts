@@ -144,6 +144,17 @@ export interface RunEndHookContext {
   policy?: NodePolicy | undefined;
 }
 
+export interface SubgraphEndHookContext {
+  /** The child graph, with `runtime.worktrees.cleanupOnEnd` resolved to the policy in effect for this invocation. */
+  spec: GraphSpec;
+  threadId: string;
+  /** Only what the child created itself (its own `__worktrees`); never anything inherited from a parent. */
+  state: Record<string, unknown>;
+  /** "completed", or "error" for a failure, cancel or abort. Not called when the child pauses for a human. */
+  outcome: "completed" | "error";
+  policy?: NodePolicy | undefined;
+}
+
 export interface HydrateHookContext {
   spec: GraphSpec;
   threadId: string;
@@ -159,6 +170,8 @@ export interface CompileContextHookInput {
 
 export interface RunLifecycleHooks {
   onRunEnd?: (ctx: RunEndHookContext) => Promise<void>;
+  /** An embedded subgraph invocation finished (not paused). Release what the child itself created. */
+  onSubgraphEnd?: (ctx: SubgraphEndHookContext) => Promise<void>;
   onHydrate?: (ctx: HydrateHookContext) => Promise<void>;
 }
 
@@ -327,6 +340,12 @@ export class NodeRegistry {
   async runEndHooks(ctx: RunEndHookContext): Promise<void> {
     for (const { onRunEnd } of this.collectRunLifecycles().values()) {
       if (onRunEnd) await onRunEnd(ctx);
+    }
+  }
+
+  async subgraphEndHooks(ctx: SubgraphEndHookContext): Promise<void> {
+    for (const { onSubgraphEnd } of this.collectRunLifecycles().values()) {
+      if (onSubgraphEnd) await onSubgraphEnd(ctx);
     }
   }
 

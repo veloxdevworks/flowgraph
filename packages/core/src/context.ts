@@ -73,6 +73,11 @@ export interface RunConfig {
    * node can apply the parent's reducer when merging child state back.
    */
   channels?: NonNullable<GraphSpec["state"]>["channels"] | undefined;
+  /**
+   * `runtime.worktrees.cleanupOnEnd` in effect for this graph (a subgraph that declares no
+   * `runtime.worktrees` takes its parent's). The subgraph node uses it for the child's own worktrees.
+   */
+  worktreeCleanup?: boolean | undefined;
 }
 
 export interface BudgetState {

@@ -11,6 +11,13 @@ export function registerWorktreeNode(): void {
         await cleanupWorktrees(entries);
       }
     },
+    /** A subgraph invocation ended: remove the worktrees the child created itself, by the same policy. */
+    async onSubgraphEnd({ spec, state, policy }) {
+      if (spec.runtime?.worktrees?.cleanupOnEnd && hostExecAllowed(policy, "worktree")) {
+        const entries = (state[WORKTREES_CHANNEL] as Array<{ path?: unknown; repo?: unknown }>) ?? [];
+        await cleanupWorktrees(entries);
+      }
+    },
   });
 }
 

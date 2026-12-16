@@ -63,8 +63,7 @@ See [09 — CLI](./09-cli.md) for the authoritative command reference.
 2. **OTel CLI wiring** — `@flowgraph/observability-otel` exists; attach sinks programmatically or wait for `--otel`.
 3. **Schema hosting** — `https://veloxdevworks.com/flowgraph/schema/v1.json` published when docs site deploys; local via `flowgraph schema --out`.
 4. **Map per-item event scope** — `map` inner events share the parent bus but do not set `parentSpanId` per iteration (no per-item canvas node). Subgraph nesting does set `parentSpanId`.
-5. **Worktrees created inside a subgraph** — they stay in the child's own `__worktrees` channel and never reach the parent, so the parent's `runtime.worktrees.cleanupOnEnd` does not remove them (remove them in the child). A parent's worktrees reach a child only with `subgraph` `inheritWorktrees: true`, and only for use, not removal.
-6. **README phase label** — Root README updated to reflect Phases 1–4 progress; some numbered docs still describe future targets inline.
+5. **README phase label** — Root README updated to reflect Phases 1–4 progress; some numbered docs still describe future targets inline.
 
 ## Examples
 

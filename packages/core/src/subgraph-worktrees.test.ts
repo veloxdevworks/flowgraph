@@ -169,7 +169,7 @@ describe("subgraph and the parent's worktrees", () => {
 });
 
 describe("run-end cleanup sees only the parent's own worktrees", () => {
-  it("never the inherited ones, and today not the child's own either (cleanup removes what is in __worktrees)", async () => {
+  it("never the inherited ones, and not the child's own either (the child releases those itself)", async () => {
     const ws = mkdir("ws");
     const parentWt = mkdir("wt-parent");
     const childWt = mkdir("wt-child");
@@ -183,6 +183,87 @@ describe("run-end cleanup sees only the parent's own worktrees", () => {
     await (await compileGraph(spec, { workspace: ws, extraFactories: [fakeWorktree, probe] })).run();
     expect(ownWorktreePaths(ended ?? {})).toEqual([parentWt]);
     expect(inheritedWorktreePaths(ended ?? {})).toEqual([]);
+  });
+});
+
+describe("a subgraph releases the worktrees it created itself", () => {
+  const ended: Array<{ paths: string[]; cleanup: boolean; outcome: string }> = [];
+  registry.registerRunLifecycle("test-subgraph-end", {
+    onSubgraphEnd: async ({ spec, state, outcome }) => {
+      ended.push({ paths: ownWorktreePaths(state), cleanup: spec.runtime?.worktrees?.cleanupOnEnd === true, outcome });
+    },
+  });
+  const boom = defineNode<unknown>({
+    type: "boom",
+    configSchema: z.object({}).passthrough() as never,
+    capabilities: {},
+    build: () => ({ contract: {}, capabilities: {}, run: async () => { throw Object.assign(new Error("boom"), { retryable: false }); } }),
+  });
+  const worktrees = (cleanupOnEnd?: boolean) => ({ runtime: { checkpoint: { enabled: false }, worktrees: cleanupOnEnd === undefined ? undefined : { cleanupOnEnd } } });
+  const runTop = async (spec: GraphSpec, ws: string) => {
+    ended.length = 0;
+    return (await compileGraph(spec, { workspace: ws, extraFactories: [fakeWorktree, probe, boom] })).run();
+  };
+
+  it("on success, with the parent's cleanupOnEnd carried down; only the child's own, never an inherited one", async () => {
+    const ws = mkdir("ws");
+    const parentWt = mkdir("wt-parent");
+    const childWt = mkdir("wt-child");
+    const child = graph("child", [{ id: "mk2", type: "worktree", with: { path: childWt } }]);
+    const res = await runTop(
+      graph("parent", [
+        { id: "mk", type: "worktree", with: { path: parentWt } },
+        { id: "sg", type: "subgraph", spec: child, with: { inheritWorktrees: true } },
+      ], worktrees(true)),
+      ws,
+    );
+    expect(res.status).toBe("completed");
+    expect(ended).toEqual([{ paths: [childWt], cleanup: true, outcome: "completed" }]);
+  });
+
+  it("on failure of the child", async () => {
+    const ws = mkdir("ws");
+    const childWt = mkdir("wt-child");
+    const child = graph("child", [{ id: "mk2", type: "worktree", with: { path: childWt } }, { id: "x", type: "boom" }]);
+    const res = await runTop(graph("parent", [{ id: "sg", type: "subgraph", spec: child }], worktrees(true)), ws);
+    expect(res.status).toBe("error");
+    expect(ended).toEqual([{ paths: [childWt], cleanup: true, outcome: "error" }]);
+  });
+
+  it("by the child's own runtime.worktrees when it declares one: cleanupOnEnd false keeps them", async () => {
+    const ws = mkdir("ws");
+    const childWt = mkdir("wt-child");
+    const keep = graph("child", [{ id: "mk2", type: "worktree", with: { path: childWt } }], worktrees(false));
+    await runTop(graph("parent", [{ id: "sg", type: "subgraph", spec: keep }], worktrees(true)), ws);
+    expect(ended).toEqual([]);
+    // and the reverse: the child asks for cleanup under a parent that does not
+    const clean = graph("child", [{ id: "mk2", type: "worktree", with: { path: childWt } }], worktrees(true));
+    await runTop(graph("parent", [{ id: "sg", type: "subgraph", spec: clean }]), ws);
+    expect(ended).toEqual([{ paths: [childWt], cleanup: true, outcome: "completed" }]);
+  });
+
+  it("not by default: no cleanupOnEnd anywhere keeps them (same as a top-level run)", async () => {
+    const ws = mkdir("ws");
+    const childWt = mkdir("wt-child");
+    const child = graph("child", [{ id: "mk2", type: "worktree", with: { path: childWt } }]);
+    await runTop(graph("parent", [{ id: "sg", type: "subgraph", spec: child }]), ws);
+    expect(ended).toEqual([]);
+  });
+
+  it("each level releases its own: a grandchild's by the policy that reaches it", async () => {
+    const ws = mkdir("ws");
+    const midWt = mkdir("wt-mid");
+    const grandWt = mkdir("wt-grand");
+    const grand = graph("grand", [{ id: "mk3", type: "worktree", with: { path: grandWt } }]);
+    const mid = graph("mid", [
+      { id: "mk2", type: "worktree", with: { path: midWt } },
+      { id: "inner", type: "subgraph", spec: grand },
+    ]);
+    await runTop(graph("parent", [{ id: "sg", type: "subgraph", spec: mid }], worktrees(true)), ws);
+    expect(ended).toEqual([
+      { paths: [grandWt], cleanup: true, outcome: "completed" },
+      { paths: [midWt], cleanup: true, outcome: "completed" },
+    ]);
   });
 });
 

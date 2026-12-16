@@ -34,7 +34,8 @@ import type { NodeRunContext } from "../context.js";
 import { assertSubgraphFileAllowed, isReservedChannel, nodePolicyOf, withoutReservedKeys } from "../node-policy.js";
 import { childRunConfig } from "../providers/replay-cache.js";
 import type { EventBus, FlowgraphEvent } from "../events.js";
-import { INHERITED_WORKTREES_CHANNEL, ONCE_CHANNEL, RUN_MEMORY_CHANNEL, usableWorktreePaths } from "../runtime/state-annotation.js";
+import { OWN_WORKTREE_SINK_KEY } from "../runtime/own-worktree-sink.js";
+import { INHERITED_WORKTREES_CHANNEL, ONCE_CHANNEL, RUN_MEMORY_CHANNEL, WORKTREES_CHANNEL, usableWorktreePaths } from "../runtime/state-annotation.js";
 import { diffRunMemory, isRunMemoryState, runMemoryOf } from "../memory/run-memory.js";
 import { ensureDeclaredOutputChannels, subgraphEntryProblem } from "../runtime/validate-graph.js";
 import { InputValidationError, resolveAndValidateInput } from "../inputs.js";
@@ -70,9 +71,16 @@ export interface ChildSpecInfo {
 }
 
 interface EmbeddedChild extends Omit<ChildSpecInfo, "spec" | "cwd"> {
+  /** The child graph, for the policy it declares (`runtime.worktrees`). */
+  spec: GraphSpec;
+  /**
+   * `track.worktrees` follows the child's own `__worktrees` as the run progresses, so a failed or
+   * aborted invocation (which returns no state) still says what the child created.
+   */
   invoke(
     input: Record<string, unknown>,
     lgConfig: import("@langchain/langgraph").LangGraphRunnableConfig,
+    track?: { worktrees: unknown[] },
   ): Promise<Record<string, unknown>>;
 }
 
@@ -168,16 +176,29 @@ export const subgraphNode = defineNode<Config>({
           : [];
         const runMemory = remote ? undefined : runMemoryOf(ctx);
         const runSeed = runMemory?.snapshot();
-        const childState = remote
-          ? await remote.execute({ ctx, spec: remoteSpec!, input: withoutReservedKeys(childInput) })
-          : await embedded!.invoke(
-              {
-                ...withoutReservedKeys(childInput),
-                ...(runSeed && Object.keys(runSeed).length > 0 ? { [RUN_MEMORY_CHANNEL]: [{ kind: "replace", state: runSeed }] } : {}),
-                ...(inherited.length > 0 ? { [INHERITED_WORKTREES_CHANNEL]: inherited } : {}),
-              },
-              childRunConfig(lgConfig, ctx.nodeId),
-            );
+        const track = { worktrees: [] as unknown[] };
+        const sink: unknown[] = [];
+        let childState: Record<string, unknown>;
+        try {
+          childState = remote
+            ? await remote.execute({ ctx, spec: remoteSpec!, input: withoutReservedKeys(childInput) })
+            : await embedded!.invoke(
+                {
+                  ...withoutReservedKeys(childInput),
+                  ...(runSeed && Object.keys(runSeed).length > 0 ? { [RUN_MEMORY_CHANNEL]: [{ kind: "replace", state: runSeed }] } : {}),
+                  ...(inherited.length > 0 ? { [INHERITED_WORKTREES_CHANNEL]: inherited } : {}),
+                },
+                withOwnWorktreeSink(childRunConfig(lgConfig, ctx.nodeId), sink),
+                track,
+              );
+        } catch (err) {
+          // A pause for a human keeps the child's worktrees: the child resumes in them. Anything else
+          // (failure, cancel, abort) ends this invocation.
+          if (embedded && !isInterruptLike(err)) await releaseChildWorktrees(ctx, embedded.spec, [...track.worktrees, ...sink], inherited, "error");
+          throw err;
+        }
+        const paused = Array.isArray(childState["__interrupt__"]) && (childState["__interrupt__"] as unknown[]).length > 0;
+        if (embedded && !paused) await releaseChildWorktrees(ctx, embedded.spec, [...track.worktrees, ...sink], inherited, "completed");
         if (runMemory && isRunMemoryState(childState[RUN_MEMORY_CHANNEL])) {
           runMemory.merge(diffRunMemory(runSeed, childState[RUN_MEMORY_CHANNEL]));
         }
@@ -241,6 +262,59 @@ export const subgraphNode = defineNode<Config>({
     };
   },
 });
+
+function withOwnWorktreeSink<C extends { configurable?: Record<string, unknown> }>(config: C, sink: unknown[]): C {
+  return { ...config, configurable: { ...(config.configurable ?? {}), [OWN_WORKTREE_SINK_KEY]: sink } };
+}
+
+function isInterruptLike(err: unknown): boolean {
+  if (err == null || typeof err !== "object") return false;
+  const name = (err as { name?: string }).name ?? "";
+  return name === "GraphInterrupt" || name === "NodeInterrupt" || "lg_interrupt" in err;
+}
+
+/**
+ * The end of one subgraph invocation: remove the worktrees the child created itself, by the
+ * policy a top-level run uses (`runtime.worktrees.cleanupOnEnd`, via the same lifecycle hook).
+ * The child's own `runtime.worktrees` decides when it declares one (so `cleanupOnEnd: false` keeps
+ * them); otherwise the enclosing graph's setting carries down. Inherited worktrees are never
+ * passed on, and a failing removal never fails or masks the run.
+ */
+async function releaseChildWorktrees(
+  ctx: NodeRunContext,
+  childSpec: GraphSpec,
+  own: unknown[],
+  inherited: ReadonlyArray<{ path: string }>,
+  outcome: "completed" | "error",
+): Promise<void> {
+  const skip = new Set(inherited.map((e) => path.resolve(e.path)));
+  const entries = own.filter((e) => {
+    const p = (e as { path?: unknown } | null)?.path;
+    if (typeof p !== "string" || skip.has(path.resolve(p))) return false;
+    const key = `${path.resolve(p)}\0${String((e as { repo?: unknown }).repo ?? "")}`;
+    if (skip.has(key)) return false; // already listed (the channel and the sink both report it)
+    skip.add(key);
+    return true;
+  });
+  if (entries.length === 0) return;
+  const cleanupOnEnd = childSpec.runtime?.worktrees ? childSpec.runtime.worktrees.cleanupOnEnd === true : ctx.config.worktreeCleanup === true;
+  if (!cleanupOnEnd) return;
+  const spec = {
+    ...childSpec,
+    runtime: { ...childSpec.runtime, worktrees: { ...childSpec.runtime?.worktrees, cleanupOnEnd: true } },
+  } as GraphSpec;
+  try {
+    await (subgraphHostOptions(ctx).registry ?? registry).subgraphEndHooks({
+      spec,
+      threadId: ctx.meta.threadId ?? "",
+      state: { [WORKTREES_CHANNEL]: entries },
+      outcome,
+      policy: nodePolicyOf(ctx),
+    });
+  } catch {
+    /* best effort: the worktrees stay, the run's own result stands */
+  }
+}
 
 /** Load the child graph and its channel definitions without compiling it. */
 export async function loadChildSpec(
@@ -345,6 +419,7 @@ async function loadChild(
     workspace: resolveGraphWorkspace(spec, ctx.workspace),
     sinks: [forwardSink],
     store: childStore(spec, ctx),
+    worktreeCleanupDefault: ctx.config.worktreeCleanup === true,
     ...(nodePolicyOf(ctx) ? { nodePolicy: nodePolicyOf(ctx)! } : {}),
     // The parent's own providers, so the child answers with the same ones.
     providers: graphProviderList(ctx),
@@ -353,11 +428,25 @@ async function loadChild(
   }, entry !== undefined ? { entry } : {});
 
   return {
-    async invoke(input, lgConfig) {
-      const result = ((await compiledLg.invoke(
-        input as Parameters<typeof compiledLg.invoke>[0],
-        lgConfig as Parameters<typeof compiledLg.invoke>[1],
-      )) ?? {}) as Record<string, unknown>;
+    spec,
+    async invoke(input, lgConfig, track) {
+      // Same result as `compiledLg.invoke` (the last "values" chunk, interrupts attached), but watching
+      // the child's own worktrees as it goes, because a throw returns no state.
+      const stream = await compiledLg.stream(
+        input as Parameters<typeof compiledLg.stream>[0],
+        { ...(lgConfig as Parameters<typeof compiledLg.stream>[1]), streamMode: "values" },
+      );
+      const interrupts: unknown[] = [];
+      let latest: Record<string, unknown> | undefined;
+      for await (const chunk of stream as AsyncIterable<Record<string, unknown>>) {
+        if (chunk && typeof chunk === "object" && Array.isArray(chunk["__interrupt__"])) {
+          interrupts.push(...(chunk["__interrupt__"] as unknown[]));
+          continue;
+        }
+        latest = chunk;
+        if (track && chunk && Array.isArray(chunk[WORKTREES_CHANNEL])) track.worktrees = chunk[WORKTREES_CHANNEL] as unknown[];
+      }
+      const result = { ...(latest ?? {}), ...(interrupts.length > 0 ? { __interrupt__: interrupts } : {}) };
       return result;
     },
     channels,

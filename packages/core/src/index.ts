@@ -230,6 +230,7 @@ export type {
   NodeUiMeta,
   NodeTypeDescriptor,
   RunEndHookContext,
+  SubgraphEndHookContext,
   HydrateHookContext,
   CompileContextHookInput,
   RunLifecycleHooks,
@@ -589,3 +590,5 @@ export type {
   OrgSecretBackend,
   ExecFileLike,
 } from "./secret-layers.js";
+
+export { recordOwnWorktree, OWN_WORKTREE_SINK_KEY, type OwnWorktreeEntry } from "./runtime/own-worktree-sink.js";
