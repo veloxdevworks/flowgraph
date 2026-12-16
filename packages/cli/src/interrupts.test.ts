@@ -48,6 +48,14 @@ describe("formatInterruptPrompt", () => {
     expect(prompt).toContain("2. beta");
   });
 
+  it.each(["question", "choice"] as const)("shows the agent justification below a %s", kind => {
+    const prompt = formatInterruptPrompt(info({
+      id: "1", kind, reason: "Which repo?", choices: ["engine", "desktop"],
+      payload: { data: { justification: "The repo determines the build command." } },
+    }));
+    expect(prompt).toContain("Which repo?\nWhy I’m asking\nThe repo determines the build command.");
+  });
+
   it("formats form and review prompts", () => {
     const form = formatInterruptPrompt(
       info({

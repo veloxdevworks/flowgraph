@@ -10,7 +10,7 @@ import { buildUsageCommand } from "./usage-command.js";
 import { buildThreadCommand } from "./thread-command.js";
 import { buildSkillsCommand } from "./skills-command.js";
 import { abortOnSignals } from "./run-signal.js";
-import { checkpointerOption, CLI_MEMORY_BACKENDS, promptResolver, serializePendingInterrupts } from "./interrupts.js";
+import { checkpointerOption, CLI_MEMORY_BACKENDS, formatInterruptReason, promptResolver, serializePendingInterrupts } from "./interrupts.js";
 import { mcpHubForRun, closeMcpHub, loginMcpServer, mcpOAuthStatus, logoutMcpServer } from "./mcp.js";
 import { buildProviders } from "./providers.js";
 import { registerLocalTools } from "./local-tools.js";
@@ -68,7 +68,7 @@ function reportInterrupts(interrupts: InterruptInfo[] | undefined, threadId: str
   }
   printWarning("Run interrupted (awaiting human input).");
   for (const it of interrupts ?? []) {
-    printInfo(`  • ${it.reason ?? it.id}`);
+    printInfo(`  • ${formatInterruptReason(it)}`);
   }
   if (threadId) {
     const example = (interrupts ?? []).length > 1
@@ -558,10 +558,10 @@ program
           }
         } else {
           printInfo(`Pending interrupts for thread "${opts.thread}":`);
-          for (const it of listed.interrupts) {
-            printInfo(`  • [${String(it["kind"])}] ${String(it["reason"] ?? it["id"])}`);
-            if (Array.isArray(it["choices"]) && it["choices"].length > 0) {
-              for (const [i, c] of (it["choices"] as string[]).entries()) {
+          for (const it of snap.interrupts) {
+            printInfo(`  • [${it.kind ?? "approval"}] ${formatInterruptReason(it)}`);
+            if (it.choices?.length) {
+              for (const [i, c] of it.choices.entries()) {
                 printInfo(`      ${i + 1}. ${c}`);
               }
             }

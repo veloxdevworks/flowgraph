@@ -7,7 +7,11 @@ import { createRequire } from "node:module";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import type { ProviderAdapter } from "../types.js";
-import { createLangChainProvider, type ChatModelLike, type LangChainProviderOptions } from "./provider.js";
+import {
+  createLangChainProvider,
+  type ChatModelLike,
+  type LangChainProviderOptions,
+} from "./provider.js";
 
 const DEFAULT_API_KEY_ENV: Record<LangChainVendor, string | undefined> = {
   openai: "OPENAI_API_KEY",
@@ -48,17 +52,21 @@ function isLangChainVendor(v: string): v is LangChainVendor {
   );
 }
 
-function readEnvKey(name: string): string | undefined {
-  const raw = process.env[name];
+function readEnvKey(name: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const raw = env[name];
   if (raw === undefined || raw === "") return undefined;
   return raw.trim();
 }
 
-function resolveApiKey(vendor: LangChainVendor, apiKeyEnv: string): string | undefined {
-  const primary = readEnvKey(apiKeyEnv);
+function resolveApiKey(
+  vendor: LangChainVendor,
+  apiKeyEnv: string,
+  env: NodeJS.ProcessEnv,
+): string | undefined {
+  const primary = readEnvKey(apiKeyEnv, env);
   if (primary) return primary;
   if (vendor === "xai" && apiKeyEnv === "XAI_API_KEY") {
-    return readEnvKey("GROK_API_KEY");
+    return readEnvKey("GROK_API_KEY", env);
   }
   return undefined;
 }
@@ -90,17 +98,29 @@ async function importVendorModule(
     return (await import(pkg)) as Record<string, new (opts: Record<string, unknown>) => unknown>;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    if (msg.includes("Cannot find module") || msg.includes("Cannot find package") || msg.includes("ERR_MODULE_NOT_FOUND")) {
-      throw new Error(`LangChain vendor "${vendor}" is not installed. ${installHint(vendor)}`, { cause: err });
+    if (
+      msg.includes("Cannot find module") ||
+      msg.includes("Cannot find package") ||
+      msg.includes("ERR_MODULE_NOT_FOUND")
+    ) {
+      throw new Error(`LangChain vendor "${vendor}" is not installed. ${installHint(vendor)}`, {
+        cause: err,
+      });
     }
     throw err;
   }
 }
 
-async function loadVendorModel(cfg: LangChainProviderConfigInput, cwd: string): Promise<ChatModelLike> {
+async function loadVendorModel(
+  cfg: LangChainProviderConfigInput,
+  cwd: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<ChatModelLike> {
   const vendor = cfg.vendor;
   if (!isLangChainVendor(vendor)) {
-    throw new Error(`Unknown LangChain vendor "${vendor}". Supported: ${Object.keys(VENDOR_PACKAGES).join(", ")}.`);
+    throw new Error(
+      `Unknown LangChain vendor "${vendor}". Supported: ${Object.keys(VENDOR_PACKAGES).join(", ")}.`,
+    );
   }
 
   const modelOpts: Record<string, unknown> = { ...(cfg.options ?? {}) };
@@ -110,7 +130,7 @@ async function loadVendorModel(cfg: LangChainProviderConfigInput, cwd: string): 
 
   const apiKeyEnv = cfg.apiKeyEnv ?? DEFAULT_API_KEY_ENV[vendor];
   if (apiKeyEnv) {
-    const key = resolveApiKey(vendor, apiKeyEnv);
+    const key = resolveApiKey(vendor, apiKeyEnv, env);
     if (!key) {
       const hints =
         vendor === "xai"
@@ -145,11 +165,11 @@ async function loadVendorModel(cfg: LangChainProviderConfigInput, cwd: string): 
   // AWS default credential chain (profile / ~/.aws / SSO) resolve them.
   if (vendor === "bedrock") {
     if (cfg.region) modelOpts["region"] = cfg.region;
-    const accessKeyId = readEnvKey("AWS_ACCESS_KEY_ID");
-    const secretAccessKey = readEnvKey("AWS_SECRET_ACCESS_KEY");
+    const accessKeyId = readEnvKey("AWS_ACCESS_KEY_ID", env);
+    const secretAccessKey = readEnvKey("AWS_SECRET_ACCESS_KEY", env);
     if (accessKeyId && secretAccessKey) {
       const credentials: Record<string, string> = { accessKeyId, secretAccessKey };
-      const sessionToken = readEnvKey("AWS_SESSION_TOKEN");
+      const sessionToken = readEnvKey("AWS_SESSION_TOKEN", env);
       if (sessionToken) credentials["sessionToken"] = sessionToken;
       modelOpts["credentials"] = credentials;
     }
@@ -180,12 +200,14 @@ async function loadVendorModel(cfg: LangChainProviderConfigInput, cwd: string): 
       }
       case "google": {
         const ChatGoogleGenerativeAI = mod["ChatGoogleGenerativeAI"];
-        if (!ChatGoogleGenerativeAI) throw new Error(`@langchain/google-genai: missing ChatGoogleGenerativeAI export`);
+        if (!ChatGoogleGenerativeAI)
+          throw new Error(`@langchain/google-genai: missing ChatGoogleGenerativeAI export`);
         return new ChatGoogleGenerativeAI(modelOpts) as unknown as ChatModelLike;
       }
       case "bedrock": {
         const ChatBedrockConverse = mod["ChatBedrockConverse"];
-        if (!ChatBedrockConverse) throw new Error(`@langchain/aws: missing ChatBedrockConverse export`);
+        if (!ChatBedrockConverse)
+          throw new Error(`@langchain/aws: missing ChatBedrockConverse export`);
         return new ChatBedrockConverse(modelOpts) as unknown as ChatModelLike;
       }
       default: {
@@ -197,10 +219,9 @@ async function loadVendorModel(cfg: LangChainProviderConfigInput, cwd: string): 
     if (err instanceof Error && err.message.includes("not installed")) throw err;
     const msg = err instanceof Error ? err.message : String(err);
     if (msg.includes("Cannot find package") || msg.includes("ERR_MODULE_NOT_FOUND")) {
-      throw new Error(
-        `LangChain vendor "${vendor}" is not installed. ${installHint(vendor)}`,
-        { cause: err },
-      );
+      throw new Error(`LangChain vendor "${vendor}" is not installed. ${installHint(vendor)}`, {
+        cause: err,
+      });
     }
     throw err;
   }
@@ -224,24 +245,60 @@ export async function createLangChainProviderFromConfig(
   }
 
   const cwd = options.cwd ?? process.cwd();
-  const model = await loadVendorModel(
-    {
-      vendor: cfg.vendor,
-      model: cfg.model,
-      options: cfg.options,
-      baseUrl: cfg.baseUrl,
-      apiKeyEnv: cfg.apiKeyEnv,
-      region: "region" in cfg ? cfg.region : undefined,
-    },
-    cwd,
-  );
+  // Capture this provider's authentication once. A later node-model override
+  // must not pick up another run's temporary process environment.
+  const env: NodeJS.ProcessEnv = {};
+  const apiKeyEnv = cfg.apiKeyEnv ?? DEFAULT_API_KEY_ENV[cfg.vendor as LangChainVendor];
+  const envKeys = [
+    apiKeyEnv,
+    cfg.vendor === "xai" ? "GROK_API_KEY" : undefined,
+    ...(cfg.vendor === "bedrock"
+      ? [
+          "AWS_ACCESS_KEY_ID",
+          "AWS_SECRET_ACCESS_KEY",
+          "AWS_SESSION_TOKEN",
+          "AWS_REGION",
+          "AWS_PROFILE",
+        ]
+      : []),
+  ];
+  for (const key of envKeys) if (key && process.env[key] !== undefined) env[key] = process.env[key];
+  const modelConfig: LangChainProviderConfigInput = {
+    vendor: cfg.vendor,
+    model: cfg.model,
+    options: cfg.options,
+    baseUrl: cfg.baseUrl,
+    apiKeyEnv: cfg.apiKeyEnv,
+    region: "region" in cfg ? cfg.region : undefined,
+  };
+  const model = await loadVendorModel(modelConfig, cwd, env);
 
   const providerOpts: LangChainProviderOptions = { name, ...options };
   if (cfg.model) {
     providerOpts.models = [cfg.model];
   }
 
-  return createLangChainProvider(model, providerOpts);
+  const base = createLangChainProvider(model, providerOpts);
+  const variants = new Map<string, Promise<ProviderAdapter>>();
+  return {
+    ...base,
+    async run(req, ctx) {
+      const requested = req.model?.trim();
+      if (!requested || requested === modelConfig.model) return base.run(req, ctx);
+      if (requested.length > 512 || /[\x00-\x1f\x7f]/.test(requested))
+        throw new Error(`Provider "${name}": invalid node model`);
+      let adapter = variants.get(requested);
+      if (!adapter) {
+        adapter = loadVendorModel({ ...modelConfig, model: requested }, cwd, env).then((selected) =>
+          createLangChainProvider(selected, { ...providerOpts, models: [requested] }),
+        );
+        variants.set(requested, adapter);
+        // Keep a bounded cache while allowing independent, concurrent node models.
+        if (variants.size > 32) variants.delete(variants.keys().next().value!);
+      }
+      return (await adapter).run(req, ctx);
+    },
+  };
 }
 
 /** Load the vendor ChatModel without wrapping it in a provider adapter. */

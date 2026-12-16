@@ -666,6 +666,45 @@ On resume, the parent `subgraph` node re-executes from the top (recomputing `sta
 
 `flowgraph validate` errors when an `out` key is not a parent channel (`UNDECLARED_OUTPUT_CHANNEL`) or an `out` value names a child channel that does not exist (`SUBGRAPH_OUTPUT_UNKNOWN`).
 
+### Committee preset
+
+Use Committee to get independent perspectives on a question, compare options, or review a draft. Each member receives the prompt and context. A supervisor synthesizes the replies into a recommendation and records material disagreements. To request an adversarial review, supply the draft as context and ask members to identify weaknesses in the rubric.
+
+The `@flowgraph/spec` package exports `createCommitteeGraph`. It returns an ordinary child graph you can embed as `spec` or save as a graph file and reference with `uses`. For example, this parent node accepts a question and a proposal from upstream nodes and writes the committee's result to the parent's `recommendation` channel. The provider and model references come from the host's configured catalog.
+
+```ts
+import { createCommitteeGraph, type CommitteeConfig } from "@flowgraph/spec";
+
+function reviewProposal(
+  candidates: CommitteeConfig["candidates"],
+  supervisor: CommitteeConfig["supervisor"],
+) {
+  return {
+    id: "review-proposal",
+    type: "subgraph",
+    spec: createCommitteeGraph({
+      prompt: "Evaluate the proposal.",
+      rubric: "Weigh time to deliver, ongoing cost, and reversibility.",
+      candidates,
+      supervisor,
+      selection: "auto",
+    }),
+    with: {
+      stateMap: {
+        in: { prompt: "question", context: "proposal" },
+        out: { recommendation: "result" },
+      },
+    },
+  };
+}
+```
+
+With `selection: "auto"`, pinned members take their seats first. The preset then takes candidates in list order, giving each unrepresented model family a seat before filling the remaining places. The optional `family` field defaults to the provider name. With `"supervisor"`, the supervisor chooses the unpinned seats at run time and records its rationale. With `"manual"`, every listed candidate participates. Each candidate can have a `role` to guide its assessment.
+
+Automatic and supervisor selection default to three members when available, or enough seats for all pinned members. Set `size` to choose a different panel size. By default, every selected reviewer must respond. Set `minimumResponses` to allow partial results with at least two responses.
+
+Reviewer nodes run in parallel. The child writes `result.answer`, `result.status` (`resolved` or `unresolved`), and `result.disagreements`. It also records the selected panel, each successful assessment, and any missing members. Open the child graph to inspect or customize the individual steps.
+
 ---
 
 ## 7. `map` — fan-out over a collection
@@ -832,7 +871,17 @@ Agents can ask clarifying questions mid-loop by opting into the built-in tool:
       - function: ask_human
 ```
 
-The tool raises a `question` or `choice` interrupt; the answer is returned to the agent as `{ answer: "..." }`.
+For an agent-initiated question, supply `question` and a short `justification`. Include `choices` for a multiple-choice question. Check the available context first. Explain what information is missing or conflicting and which decision depends on the answer.
+
+```json
+{
+  "question": "Which environment should the release plan cover?",
+  "justification": "The brief names staging and the checklist includes production. The target determines which verification steps I include.",
+  "choices": ["Staging only", "Staging and production"]
+}
+```
+
+The tool raises a `question` or `choice` interrupt and returns the human's response to the agent as `{ answer: "..." }`. The interrupt carries the justification in `payload.data.justification`. A run viewer can display it with the question or use it to identify a recurring gap in the graph's inputs.
 
 ### Service tools (agent nodes)
 

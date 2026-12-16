@@ -34,6 +34,9 @@ describe("LangChain provider factory", () => {
         kind: "langchain",
         vendor: "openai",
         model: "gpt-4o",
+        // Real developer credentials and installed optional SDKs must not make
+        // this missing-credential control succeed or contact a provider.
+        apiKeyEnv: "FLOWGRAPH_UNIT_TEST_UNCONFIGURED_OPENAI_KEY",
       }),
     ).rejects.toThrow(/not installed|Missing API key/);
   });

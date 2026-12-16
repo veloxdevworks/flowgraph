@@ -20,7 +20,7 @@ pnpm run run:local
 Flow:
 
 1. **`hitl` approve gate** — yes/no before the agent runs
-2. **`ask_human` tool** — agent may ask a clarifying question (free text)
+2. **`ask_human` tool** — the agent can ask a free-text question and explain what information it needs and how the answer affects the summary.
 3. **Summary node** — writes final result to `state.result`
 
 ## CI / GUI (no terminal prompts)
