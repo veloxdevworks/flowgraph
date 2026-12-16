@@ -264,6 +264,7 @@ flowgraph resume ./graph.yaml --thread release-42 --list --json
 | `--list` | Read-only: list pending interrupt ids and exit, including overdue waits; `--json` prints one JSON document. |
 | `--stream` / `--json` | Same as `run`. |
 | `--on-interrupt <policy>` | Policy if the run interrupts again. `approve` supplies `{decision:"approve"}` for review gates and `true` for approvals; question/choice/form gates require an explicit answer. |
+| `--actor <name>` | Who is answering. Recorded as given (not verified) with the time in the thread's gate history and on the `interrupt.resumed` event. |
 | `--from <checkpoint-id>` | Resume from a historical checkpoint; already-recorded decisions cannot be replaced. Fork before the gate instead. |
 | `--replay-workspace <dir>` | Separate output directory required when historical replay may repeat side effects. |
 | `--workspace <dir>` | Confirm the original execution workspace for a legacy thread that predates workspace recording. A recorded thread refuses a different explicit workspace. |
@@ -341,7 +342,13 @@ when it participates in a JSONL CLI run.
 ### Inspecting and reconciling usage
 
 `flowgraph usage inspect [graph] --thread <id>` prints the persisted ledger,
-including pending and unresolved receipt ids. After stopping/reconciling the old
+including pending and unresolved receipt ids. `completed` lists every finished
+call by receipt id with its node, start and finish time, and the provider's
+usage detail: `inputTokens`, `outputTokens`, `cacheReadInputTokens` and
+`cacheCreationInputTokens` (cache tokens are not part of `inputTokens` or
+`totalTokens`), `costUSD`, the `model` that served it, `durationMs` and
+`numTurns`. Providers that do not report a field leave it out, and records
+written by older builds have no `completed` section. After stopping/reconciling the old
 owner and provider outcome, resolve an exact receipt:
 
 ```bash
@@ -362,6 +369,12 @@ stale token. Neither claims nor usage receipts expire automatically.
 
 For a database configured by a server/host rather than the graph, both command
 groups accept `--backend sqlite|postgres --path <database>` and an optional graph:
+
+`flowgraph thread inspect` also prints `gateHistory`: every accepted `hitl` answer
+on the thread, oldest first, with `nodeId`, `interruptId`, `decision`, `feedback`,
+`actor` (from `resume --actor`), `resumedAt` and the gate's `round`. Unlike the
+gate's output channel, an earlier answer is not lost when the gate is answered
+again (for example `revise`, then `approve`).
 
 ```bash
 flowgraph usage inspect --backend sqlite --path /data/checkpoints.db --thread issue-123

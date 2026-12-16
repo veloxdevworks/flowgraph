@@ -11,6 +11,8 @@ import { renderDeep, stringifyRendered } from "@flowgraph/expr";
 import { defineNode, type CompiledNode, type BuildContext, type NodeResult } from "../registry.js";
 import type { InterruptKind, NodeRunContext } from "../context.js";
 import { applyOutput } from "./output.js";
+import { GATE_HISTORY_CHANNEL } from "../runtime/state-annotation.js";
+import { gateHistoryEntry } from "../runtime/gate-history.js";
 import { assertContractSchema, validateJsonSchema } from "../runtime/json-schema.js";
 import { collectGitDiff } from "../runtime/git-diff.js";
 import { assertHostExecAllowed, hostExecAllowed, nodePolicyOf } from "../node-policy.js";
@@ -186,10 +188,13 @@ export const hitlNode = defineNode<Config>({
 
         ctx.emit("node.output", { hitl: { mode: config.mode, result } });
 
-        const update = applyOutput(config.output, result, {
-          nodeId: String(nodeSpec["id"] ?? ctx.nodeId),
-          scope,
-        });
+        const update = {
+          ...applyOutput(config.output, result, {
+            nodeId: String(nodeSpec["id"] ?? ctx.nodeId),
+            scope,
+          }),
+          [GATE_HISTORY_CHANNEL]: [gateHistoryEntry(String(nodeSpec["id"] ?? ctx.nodeId), config.mode, result, ctx.resumeInfo)],
+        };
 
         // `routes`: the answer picks the next node, like a router would.
         const routes = normalizeHitlRoutes(config.routes);

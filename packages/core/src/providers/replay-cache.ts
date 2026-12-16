@@ -214,6 +214,8 @@ export interface RunScope {
   readonly signal?: AbortSignal | undefined;
   /** Graceful pause belongs to this invocation, not the compiled graph. */
   readonly pauseSignal?: AbortSignal | undefined;
+  /** Shared by every scope derived from this run; the engine sets `current` on each resume. */
+  readonly resume?: { current?: import("../context.js").ResumeProvenance | undefined } | undefined;
 }
 
 /** The run scope in a LangGraph config, if the node runs inside a compiled graph execution. */

@@ -185,10 +185,12 @@ export {
   inheritedWorktreePaths,
   usableWorktreePaths,
   ISSUES_CHANNEL,
+  GATE_HISTORY_CHANNEL,
   ChannelWriteError,
   RESERVED_STATE_CHANNELS,
 } from "./runtime/state-annotation.js";
 export { ReplayMismatchError, ReplayStore, replayNodeKey, runScopeOf, runSignalOf, isGraphInterrupt, type RunScope } from "./providers/replay-cache.js";
+export { inspectGateHistory, gateHistoryEntry, type GateDecision } from "./runtime/gate-history.js";
 export { parseDuration, sleep } from "./runtime/duration.js";
 export {
   GATE_TIMEOUT_ROUTE,
@@ -279,7 +281,7 @@ export { expandGraphEnv, MIN_REDACTED_CONFIG_VALUE, recordGraphEnvExpansion, typ
 export {
   createLogger,
 } from "./context.js";
-export type { RunContext, NodeRunContext, RunConfig, Logger, InterruptKind } from "./context.js";
+export type { RunContext, NodeRunContext, RunConfig, Logger, InterruptKind, ResumeProvenance } from "./context.js";
 
 export type { McpHub, McpToolInfo, McpToolAnnotations, McpServerLaunch, McpServerDefsForLaunch } from "./mcp/types.js";
 export { launchConfigFromDef, withLaunchConfigs } from "./mcp/types.js";

@@ -473,6 +473,7 @@ program
   .option("--list", "List pending interrupts for the thread and exit")
   .option("--resume <json>", "Resume value passed to the interrupt (JSON). When several interrupts are pending, a map keyed by interrupt id")
   .option("--from <checkpointId>", "Resume from a historical checkpoint id")
+  .option("--actor <name>", "Who is answering; recorded (unverified) with the time in the thread's gate history")
   .option("--replay-workspace <dir>", "Separate output workspace for historical side effects")
   .option("--require-same-graph", "Refuse to resume when the graph or a file it uses changed since the thread started")
   .option("--stream", "Stream events to stdout")
@@ -489,6 +490,7 @@ program
       list?: boolean;
       resume?: string;
       from?: string;
+      actor?: string;
       replayWorkspace?: string;
       requireSameGraph?: boolean;
       stream?: boolean;
@@ -625,7 +627,7 @@ program
     if (sourceCheck.status !== "same" && !opts.from) await recordGraphSource(executionWorkspace, opts.thread, path.resolve(cwd, graphPath), sourceHash);
 
     const policy = opts.onInterrupt ?? "fail";
-    const resumeOpts: ResumeOptions = { threadId: opts.thread, resume: resumeValue, onInterrupt: policy, ...(opts.replayWorkspace?{replayWorkspace:path.resolve(cwd,opts.replayWorkspace)}:{}) };
+    const resumeOpts: ResumeOptions = { threadId: opts.thread, resume: resumeValue, onInterrupt: policy, ...(opts.actor ? { actor: opts.actor } : {}), ...(opts.replayWorkspace?{replayWorkspace:path.resolve(cwd,opts.replayWorkspace)}:{}) };
     if (policy === "prompt") resumeOpts.resolveInterrupt = promptResolver;
     let result;
     try {
