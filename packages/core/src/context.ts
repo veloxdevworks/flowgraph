@@ -28,6 +28,8 @@ export interface RunMeta {
   /** Cumulative usage of this thread, available to output mappings as run.usage. */
   readonly usage?: RunUsage | undefined;
   runId: string;
+  /** Same value as `runId`: the name the docs give templates (`{{ run.id }}`). */
+  id?: string | undefined;
   threadId?: string | undefined;
   startedAt: string;
   graph: string;
