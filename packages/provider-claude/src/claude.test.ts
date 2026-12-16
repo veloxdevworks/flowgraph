@@ -136,6 +136,8 @@ describe("@flowgraph/provider-claude", () => {
     await compiled.run({ input: {} });
     expect(capturedOptions?.["tools"]).toEqual(["Read", "Grep", "Glob"]);
     expect(capturedOptions?.["allowedTools"]).toEqual(["Read", "Grep", "Glob", "mcp__flowgraph-tools__weather"]);
+    // Only flowgraph's own MCP servers: the user's claude.ai connectors must not attach.
+    expect(capturedOptions?.["strictMcpConfig"]).toBe(true);
     expect(capturedOptions?.["mcpServers"]).toHaveProperty("flowgraph-tools");
   });
 
