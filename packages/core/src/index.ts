@@ -309,8 +309,9 @@ export {
   graphSourceRecordPath,
   writeGraphSourceRecord,
   readGraphSourceRecord,
+  GRAPH_SOURCE_SEGMENT_CAP,
 } from "./runtime/graph-source.js";
-export type { GraphSourceFingerprint, GraphSourceRecord } from "./runtime/graph-source.js";
+export type { GraphSourceFingerprint, GraphSourceRecord, GraphSourceSegment } from "./runtime/graph-source.js";
 
 // Versioned flows — flow.yaml, drafts and frozen versions
 export * from "./flows/index.js";

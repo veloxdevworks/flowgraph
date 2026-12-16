@@ -50,6 +50,26 @@ describe("flowgraph resume and graph changes", () => {
     const updated = JSON.parse(await readFile(join(dir, ".flowgraph", "runs", "t1", "graph-source.json"), "utf8"));
     expect(updated.hash).not.toBe(record.hash);
   }, 60000);
+
+  it("records the hash of every segment and emits a graph.changed event under --json", async () => {
+    await writeFile(join(dir, "s.graph.yaml"), graph("First?"));
+    cli("run", "s.graph.yaml", "--thread", "t3");
+    const recordFile = join(dir, ".flowgraph", "runs", "t3", "graph-source.json");
+    const first = JSON.parse(await readFile(recordFile, "utf8"));
+    expect(first.segments).toHaveLength(1);
+
+    await writeFile(join(dir, "s.graph.yaml"), graph("Second?"));
+    const resumed = cli("resume", "s.graph.yaml", "--thread", "t3", "--resume", "false", "--json", "--actor", "carol");
+    expect(resumed.stderr).toContain("GRAPH_CHANGED_SINCE_START");
+    const events = resumed.stdout.trim().split("\n").map((l) => JSON.parse(l) as { type: string; data: Record<string, unknown> });
+    const changed = events.find((e) => e.type === "custom.graph.changed");
+    expect(changed?.data).toMatchObject({ threadId: "t3", startedHash: first.hash });
+    expect(events.find((e) => e.type === "interrupt.resumed" && e.data["actor"] === "carol")).toBeTruthy();
+
+    const after = JSON.parse(await readFile(recordFile, "utf8"));
+    expect(after.segments).toHaveLength(2);
+    expect(after.segments[1]).toMatchObject({ command: "resume", hash: after.hash, changedFrom: first.hash });
+  }, 60000);
 });
 
 describe("flow references", () => {

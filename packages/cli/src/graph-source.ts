@@ -5,6 +5,8 @@ import {
   resolveGraphRef,
   readGraphSourceRecord,
   writeGraphSourceRecord,
+  GRAPH_SOURCE_SEGMENT_CAP,
+  type GraphSourceSegment,
 } from "@flowgraph/core";
 import type { GraphSpec } from "@flowgraph/spec";
 
@@ -28,13 +30,21 @@ export async function recordGraphSource(
   threadId: string,
   graphPath: string,
   hash: string | undefined,
+  command: "run" | "resume" = "run",
 ): Promise<void> {
   if (!hash) return;
   try {
-    await writeGraphSourceRecord(runRecordRoot(workspace), threadId, {
+    const root = runRecordRoot(workspace);
+    const previous = command === "resume" ? await readGraphSourceRecord(root, threadId) : undefined;
+    const now = new Date().toISOString();
+    const last = previous?.segments?.at(-1)?.hash ?? previous?.hash;
+    const segment: GraphSourceSegment = { command, hash, at: now, ...(last !== undefined && last !== hash ? { changedFrom: last } : {}) };
+    const segments = [...(previous?.segments ?? (previous ? [{ command: "run" as const, hash: previous.hash, at: previous.recordedAt }] : [])), segment].slice(-GRAPH_SOURCE_SEGMENT_CAP);
+    await writeGraphSourceRecord(root, threadId, {
       hash,
       graphPath: path.resolve(graphPath),
-      recordedAt: new Date().toISOString(),
+      recordedAt: now,
+      segments,
     });
   } catch {
     // ignore: the record only powers a resume warning

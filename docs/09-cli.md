@@ -275,6 +275,10 @@ Requires a durable checkpoint backend (`runtime.checkpoint.backend: sqlite` or P
 
 **Graph changes.** `flowgraph run` records a fingerprint of the graph a thread starts on in `<workspace>/.flowgraph/runs/<thread>/graph-source.json`. The fingerprint covers the graph file and the local files it inlines for a remote bundle: subgraph files, `with.agent` definitions and script `with.file` sources (skills and plugin modules are not covered). When `resume` finds a different fingerprint it prints a `GRAPH_CHANGED_SINCE_START` warning and resumes on the current graph, then records the new fingerprint. `--require-same-graph` turns the warning into a refusal. Threads started before this record existed resume without a check. Hosts use the same `fingerprintGraphSource()` from `@flowgraph/core`.
 
+**How the fingerprint is computed.** It is not a hash of the file's bytes. The CLI loads the graph, inlines the local subgraph files, `with.agent` definitions and script sources the same way a remote run bundles them, and hashes that bundled spec: `sha256:` plus the SHA-256 of its canonical JSON (object keys sorted at every level, `undefined` members dropped). Comments, key order and formatting in the YAML therefore do not change it; any change to the parsed graph or an inlined file does. References it cannot inline (skills, plugin modules) are not covered.
+
+On a changed graph `resume` also emits a `custom.graph.changed` event (visible with `--json`) carrying `threadId`, `startedHash`, `currentHash`, `recordedAt` and `graphPath`, in addition to the stderr warning. `graph-source.json` keeps a `segments` list: one entry for the run that started the thread and one per resume (`command`, the `hash` that segment ran on, `at`, and `changedFrom` when it differs from the previous segment). Resuming from a historical checkpoint with `--from` records nothing.
+
 ## 10. `flowgraph mcp` — **shipped**
 
 ```
