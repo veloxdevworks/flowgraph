@@ -547,6 +547,11 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
         permissionMode,
         mcpServers,
         allowedTools: [...allowedBuiltin, ...invokableNames],
+        // `allowedTools` only pre-approves; without `tools` Claude still offers
+        // every builtin (Bash included) and the sandbox hook has to refuse it.
+        // `tools` sets the base set of builtins: exactly the node's, none when
+        // it lists none. flowgraph tools come from `mcpServers`, not from here.
+        tools: [...allowedBuiltin],
         // The SDK loads ~/.claude and project settings (hooks, env, apiKeyHelper,
         // CLAUDE.md) unless told not to. Keep the run isolated, as on SDK 0.1.x.
         settingSources: [],

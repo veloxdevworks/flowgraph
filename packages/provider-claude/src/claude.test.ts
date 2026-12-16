@@ -112,6 +112,50 @@ describe("@flowgraph/provider-claude", () => {
     expect(capturedOptions?.["permissionMode"]).toBe("dontAsk");
   });
 
+  it("offers only the node's declared builtins, and keeps flowgraph tools", async () => {
+    registerTool({ name: "weather", handler: () => ({ tempF: 72 }) });
+    let capturedOptions: Record<string, unknown> | undefined;
+    const provider = createClaudeProvider({
+      deps: {
+        query: (req) => {
+          capturedOptions = req.options;
+          return fakeQuery([{ type: "result", subtype: "success", result: "ok" }])(req);
+        },
+        createSdkMcpServer: ({ tools }) => ({ tools }),
+        tool: (name, _desc, schema, handler) => ({ name, schema, handler }),
+      },
+    });
+    const compiled = await compileGraph(
+      baseSpec({
+        prompt: "go",
+        tools: [{ builtin: ["Read", "Grep", "Glob"] }, { function: "weather" }],
+        output: { to: "answer" },
+      }),
+      { providers: [provider] },
+    );
+    await compiled.run({ input: {} });
+    expect(capturedOptions?.["tools"]).toEqual(["Read", "Grep", "Glob"]);
+    expect(capturedOptions?.["allowedTools"]).toEqual(["Read", "Grep", "Glob", "mcp__flowgraph-tools__weather"]);
+    expect(capturedOptions?.["mcpServers"]).toHaveProperty("flowgraph-tools");
+  });
+
+  it("offers no builtins when the node lists none", async () => {
+    let capturedOptions: Record<string, unknown> | undefined;
+    const provider = createClaudeProvider({
+      deps: {
+        query: (req) => {
+          capturedOptions = req.options;
+          return fakeQuery([{ type: "result", subtype: "success", result: "ok" }])(req);
+        },
+        createSdkMcpServer: () => ({}),
+        tool: () => ({}),
+      },
+    });
+    const compiled = await compileGraph(baseSpec({ prompt: "go", output: { to: "answer" } }), { providers: [provider] });
+    await compiled.run({ input: {} });
+    expect(capturedOptions?.["tools"]).toEqual([]);
+  });
+
   it("wraps function tools in an SDK MCP server and invokes them", async () => {
     registerTool({ name: "weather", handler: () => ({ tempF: 72 }) });
 

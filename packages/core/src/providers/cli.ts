@@ -320,6 +320,9 @@ function buildArgs(vendor: CliVendor, prompt: string, call: CliCallOptions = {})
       if (model) args.push("--model", model);
       if (effort) args.push("--effort", effort);
       if (call.allowedTools?.length) args.push("--allowedTools", call.allowedTools.join(","));
+      // `--allowedTools` only pre-approves. `--tools` limits the builtins offered
+      // to the node's own ("" offers none); MCP tools are not builtins.
+      if (call.allowedTools) args.push("--tools", call.allowedTools.filter((t) => !t.startsWith("mcp__")).join(","));
       if (call.mcpConfigPath) args.push("--mcp-config", call.mcpConfigPath, "--strict-mcp-config");
       return args;
     }
