@@ -30,6 +30,12 @@ export const WorktreeWithSchema = z.object({
    * (`git worktree add -B`). Default false: fail instead of moving the branch.
    */
   reset: z.boolean().optional(),
+  /**
+   * `action: add` only. Revision to branch from (templates ok): a branch, tag or sha. Resolved with
+   * `git rev-parse --verify <ref>^{commit}` and the worktree is created from the resolved sha.
+   * Default: the HEAD of `repo`. With `reset: true` an existing branch is reset to this commit.
+   */
+  startPoint: z.string().optional(),
   output: OutputMappingSchema.optional(),
 });
 
@@ -95,6 +101,8 @@ export const worktreeNode = defineNode<WorktreeWith>({
         }
         await validateBranchName(repo, branch, nodeId);
         const wtPath = await requirePath(config.path, scope, ctx.workspace, root, nodeId);
+        const startRef = config.startPoint === undefined ? undefined : String(renderDeep(config.startPoint, scope)).trim();
+        if (startRef !== undefined) validateStartPoint(startRef, nodeId);
 
         const added = await ctx.once(`worktree:add:${wtPath}`, async (): Promise<WorktreeResult> => {
           const exists = await branchExists(repo, branch);
@@ -104,7 +112,13 @@ export const worktreeNode = defineNode<WorktreeWith>({
                 `Pick a new branch name, or set with.reset: true to reset it to HEAD (git worktree add -B).`,
             );
           }
-          await git(repo, ["worktree", "add", exists ? "-B" : "-b", branch, "--", wtPath]);
+          const sha =
+            startRef === undefined
+              ? undefined
+              : (await git(repo, ["rev-parse", "--verify", "--end-of-options", `${startRef}^{commit}`]).catch((err: unknown) => {
+                  throw new Error(`worktree node "${nodeId}": start point "${startRef}" does not resolve to a commit (${(err as Error).message}).`);
+                })).trim();
+          await git(repo, ["worktree", "add", exists ? "-B" : "-b", branch, "--", wtPath, ...(sha ? [sha] : [])]);
           const head = (await git(wtPath, ["rev-parse", "HEAD"])).trim();
           return { path: wtPath, branch, head, action: "add" };
         });
@@ -143,6 +157,14 @@ export async function validateBranchName(repo: string, branch: string, nodeId: s
   }
   if (normalized !== branch) {
     throw new Error(`worktree node "${nodeId}": invalid branch name "${branch}" (normalizes to "${normalized}").`);
+  }
+}
+
+/** A revision is data from a graph: no option look-alikes, white space, control characters, `..` or `@{`. */
+export function validateStartPoint(ref: string, nodeId: string): void {
+  // eslint-disable-next-line no-control-regex
+  if (!ref || ref.startsWith("-") || /[\s\u0000-\u001f\u007f]/.test(ref) || ref.includes("@{") || ref.includes("..")) {
+    throw new Error(`worktree node "${nodeId}": invalid start point "${ref}".`);
   }
 }
 

@@ -1699,7 +1699,8 @@ Creates, removes, or lists `git worktree`s so parallel branches (e.g. a `map` of
     branch: "farm/{{ state.item.id }}"
     path: ".worktrees/{{ state.item.id }}"   # relative to runtime.workspace
     # repo: ../other-repo      # git repo root; default runtime.workspace
-    # reset: false             # add only: allow resetting an EXISTING branch to HEAD
+    # reset: false             # add only: allow resetting an EXISTING branch to the start point
+    # startPoint: main         # add only: branch/tag/sha to branch from (templates ok); default HEAD of repo
     output: { to: worktree }   # { path, branch, head, action }
 ```
 
@@ -1707,7 +1708,8 @@ Safety rules (enforced at run time; violations fail the node with a clear error)
 
 - **Branch names** must pass `git check-ref-format --branch` unchanged; names starting with `-`, containing whitespace, or using `@{…}` are rejected.
 - **Paths** must resolve strictly inside the worktree root (`runtime.worktrees.root`, absolute or workspace-relative; default `runtime.workspace`), also after resolving symlinks. Values starting with `-` are rejected, and paths are passed to git after `--`.
-- **Existing branches are never moved silently.** `add` uses `git worktree add -b`; if the branch already exists the node fails unless `reset: true` is set (then `-B`, which resets the branch to HEAD).
+- **Start point.** `startPoint` is resolved with `git rev-parse --verify <ref>^{commit}` (the same rules as `check`'s `baseline.ref`): values starting with `-`, containing white space, control characters, `..` or `@{` are refused, a ref that is not a commit fails, and the worktree is created from the resolved sha, not from the text. Without it the branch starts at the HEAD of `repo`. The `head` output is the start commit.
+- **Existing branches are never moved silently.** `add` uses `git worktree add -b`; if the branch already exists the node fails unless `reset: true` is set (then `-B`, which resets the branch to the start point, HEAD by default).
 - **`remove`** uses `--force` only for a worktree this thread's own `worktree` nodes created (tracked in the reserved `__worktrees` channel). Any other worktree is removed without `--force`, so git refuses if it has uncommitted changes.
 
 `runtime.worktrees.cleanupOnEnd: true` force-removes the thread's own worktrees when the graph completes (not on a HITL pause).
