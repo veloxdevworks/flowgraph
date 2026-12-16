@@ -1,4 +1,8 @@
 import { describe, it, expect } from "vitest";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { compileGraph } from "./compiler.js";
 import { mockProvider } from "./providers/index.js";
 import { registerTool } from "./providers/registry.js";
@@ -556,5 +560,50 @@ describe("ask_human tool", () => {
     expect(out.decision).toBe("request-changes");
     expect(out.feedback).toBe("add tests");
     expect(out.approved).toBe(false);
+  });
+
+  describe("review diff payload", () => {
+    const reviewData = async (withExtra: Record<string, unknown>, dir: string) => {
+      const spec = hitlGraph("approve", {});
+      spec.nodes[0]!.with = { mode: "review", message: "Review", output: { to: "gateResult" }, ...withExtra };
+      const compiled = await compileGraph(spec, { workspace: dir });
+      const r = await compiled.run({ threadId: `diff-${Math.random()}`, onInterrupt: "fail" });
+      expect(r.status).toBe("interrupted");
+      return (r.interrupts?.[0]?.payload as { data: Record<string, unknown> }).data;
+    };
+    const gitDir = () => {
+      const dir = mkdtempSync(join(tmpdir(), "fg-hitl-diff-"));
+      execFileSync("git", ["init", "-q"], { cwd: dir });
+      return dir;
+    };
+
+    it("omits the diff when none is configured and the workspace has no changes", async () => {
+      const dir = gitDir();
+      try {
+        const data = await reviewData({}, dir);
+        expect(data).not.toHaveProperty("diff");
+        expect(data).not.toHaveProperty("diffStat");
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
+
+    it("never serializes an undefined base", async () => {
+      const dir = gitDir();
+      try {
+        const data = await reviewData({ diff: { cwd: "." } }, dir);
+        const diff = data["diff"] as Record<string, unknown>;
+        expect(diff).toMatchObject({ patch: "" });
+        expect(diff).not.toHaveProperty("base");
+        expect(JSON.stringify(data)).not.toContain('"lc"');
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
+
+    it("keeps a configured base", async () => {
+      const dir = gitDir();
+      try {
+        execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"], { cwd: dir });
+        const data = await reviewData({ diff: { base: "HEAD" } }, dir);
+        expect(data["diff"]).toMatchObject({ base: "HEAD" });
+      } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
   });
 });

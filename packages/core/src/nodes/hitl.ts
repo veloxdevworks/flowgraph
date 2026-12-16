@@ -136,11 +136,18 @@ export const hitlNode = defineNode<Config>({
                 ...(base ? { base } : {}),
                 ...(paths ? { paths } : {}),
               });
-              data["diff"] = { cwd: diff.cwd, base: diff.base, patch: diff.patch };
-              data["diffStat"] = diff.stat;
+              // With no `diff:` block the workspace diff is a courtesy: show it only
+              // when it has something to say. Never put an undefined `base` in the
+              // payload (it serializes as a LangChain "undefined" marker).
+              if (config.diff || diff.patch || diff.stat) {
+                data["diff"] = { cwd: diff.cwd, ...(diff.base ? { base: diff.base } : {}), patch: diff.patch };
+                data["diffStat"] = diff.stat;
+              }
             } catch (err) {
-              data["diffStat"] = err instanceof Error ? err.message : String(err);
-              data["diff"] = { cwd, error: data["diffStat"] };
+              if (config.diff) {
+                data["diffStat"] = err instanceof Error ? err.message : String(err);
+                data["diff"] = { cwd, error: data["diffStat"] };
+              }
             }
           }
         }
