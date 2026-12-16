@@ -148,6 +148,8 @@ describe("Bash under a profile", () => {
     denied(() => call("WebFetch", { url: "https://example.com" }));
     denied(() => call("WebSearch", { query: "x" }));
     denied(() => call("SomeNewTool", {}));
+    // The Claude Agent SDK returns a schema'd result through this tool; it does no I/O.
+    call("StructuredOutput", { summary: "x", items: [] });
     call("mcp__flowgraph-tools__lookup", {});
     denied(() => call("mcp__github__get_file", {}));
     for (const tool of ["Task", "Agent", "Skill", "SlashCommand", "ReadMcpResource"]) denied(() => call(tool, {}));
