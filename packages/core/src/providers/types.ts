@@ -122,6 +122,10 @@ export interface TokenUsage {
   outputTokens?: number;
   totalTokens?: number;
   costUSD?: number;
+  /** Where `costUSD` came from, for example `sdk-estimate` (a vendor SDK's own estimate, not a bill). Absent when unstated. */
+  costSource?: string;
+  /** Version of the vendor SDK that reported the usage. */
+  sdkVersion?: string;
   /** Tokens served from the prompt cache; not part of `inputTokens`. */
   cacheReadInputTokens?: number;
   /** Tokens written to the prompt cache; not part of `inputTokens`. */

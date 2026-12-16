@@ -71,6 +71,21 @@ describe("@flowgraph/provider-claude", () => {
     });
   });
 
+  it("marks the cost as the SDK's estimate and names the SDK version", async () => {
+    const provider = createClaudeProvider({
+      deps: {
+        query: fakeQuery([{ type: "result", subtype: "success", result: "ok", total_cost_usd: 0.25, usage: { input_tokens: 1, output_tokens: 1 } }]),
+        createSdkMcpServer: () => ({}),
+        tool: () => ({}),
+      },
+    });
+    const compiled = await compileGraph(baseSpec({ prompt: "Hi", output: { to: "answer" } }), { providers: [provider] });
+    const events: Array<{ type: string; data: unknown }> = [];
+    compiled.events.subscribe((e) => { events.push(e); });
+    await compiled.run({ input: {} });
+    expect(events.find((e) => e.type === "agent.usage")?.data).toMatchObject({ costUSD: 0.25, costSource: "sdk-estimate", sdkVersion: expect.stringMatching(/^\d+\.\d+\.\d+/) });
+  });
+
   it("maps builtin tools to allowedTools", async () => {
     let capturedOptions: Record<string, unknown> | undefined;
     const provider = createClaudeProvider({

@@ -126,6 +126,8 @@ export function normalizeUsage(usage: TokenUsage): TokenUsage {
     out[key] = n;
   }
   if (typeof usage.model === "string" && usage.model) out.model = usage.model;
+  if (out.costUSD !== undefined && typeof usage.costSource === "string" && usage.costSource) out.costSource = usage.costSource;
+  if (typeof usage.sdkVersion === "string" && usage.sdkVersion) out.sdkVersion = usage.sdkVersion;
   if (out.totalTokens === undefined && (out.inputTokens !== undefined || out.outputTokens !== undefined)) out.totalTokens = (out.inputTokens ?? 0) + (out.outputTokens ?? 0);
   if (out.totalTokens !== undefined && !Number.isFinite(out.totalTokens)) throw error("USAGE_INVALID", "Token total overflowed");
   return out;

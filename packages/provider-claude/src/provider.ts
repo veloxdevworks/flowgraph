@@ -2,7 +2,9 @@
  * Claude Agent SDK provider adapter for flowgraph.
  */
 
-import { isAbsolute, relative } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, isAbsolute, join, relative } from "node:path";
 import { z } from "zod";
 import type {
   ProviderAdapter,
@@ -224,6 +226,25 @@ function resultModel(msg: Record<string, unknown>): string | undefined {
   return best;
 }
 
+let cachedSdkVersion: string | null | undefined;
+
+/** The installed `@anthropic-ai/claude-agent-sdk` version, read from its package.json; undefined when it cannot be found. */
+function sdkVersion(): string | undefined {
+  if (cachedSdkVersion === undefined) {
+    cachedSdkVersion = null;
+    try {
+      let dir = dirname(createRequire(import.meta.url).resolve("@anthropic-ai/claude-agent-sdk"));
+      for (let i = 0; i < 6 && cachedSdkVersion === null; i++, dir = dirname(dir)) {
+        const file = join(dir, "package.json");
+        if (!existsSync(file)) continue;
+        const pkg = JSON.parse(readFileSync(file, "utf8")) as { name?: string; version?: string };
+        if (pkg.name === "@anthropic-ai/claude-agent-sdk" && typeof pkg.version === "string") cachedSdkVersion = pkg.version;
+      }
+    } catch { /* provenance is best effort */ }
+  }
+  return cachedSdkVersion ?? undefined;
+}
+
 function extractResultMessage(msg: unknown): {
   text?: string;
   structured?: unknown;
@@ -251,7 +272,9 @@ function extractResultMessage(msg: unknown): {
       inputTokens: usageRaw?.["input_tokens"] ?? 0,
       outputTokens: usageRaw?.["output_tokens"] ?? 0,
       totalTokens: (usageRaw?.["input_tokens"] ?? 0) + (usageRaw?.["output_tokens"] ?? 0),
-      ...(typeof msg["total_cost_usd"] === "number" ? { costUSD: msg["total_cost_usd"] } : {}),
+      // `total_cost_usd` is the SDK's own estimate from its price table, not what Anthropic billed.
+      ...(typeof msg["total_cost_usd"] === "number" ? { costUSD: msg["total_cost_usd"], costSource: "sdk-estimate" } : {}),
+      ...(sdkVersion() ? { sdkVersion: sdkVersion()! } : {}),
       ...(cacheRead !== undefined ? { cacheReadInputTokens: cacheRead } : {}),
       ...(cacheCreation !== undefined ? { cacheCreationInputTokens: cacheCreation } : {}),
       ...(model ? { model } : {}),
