@@ -65,7 +65,7 @@ describe("sqlite abandoned active threads", () => {
   it("migrates the checkpoint schema to version 9 with activity, claims, version metadata and chunks", () => {
     const { db } = saverAt({ finishedTtl: "1h" });
     const v = db.prepare(`SELECT MAX(version) AS v FROM fg_schema_migrations WHERE component = 'checkpoint'`).get() as { v: number };
-    expect(v.v).toBe(9);
+    expect(v.v).toBe(10);
     const cols = (db.prepare(`PRAGMA table_info(fg_checkpoint_threads)`).all() as Array<{ name: string }>).map((c) => c.name);
     expect(cols).toContain("active_ttl_ms");
     const index = db

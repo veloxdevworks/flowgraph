@@ -79,7 +79,7 @@ describe.skipIf(!DB)("postgres abandoned active threads", () => {
     const v = await pool.query<{ v: number }>(
       `SELECT MAX(version) AS v FROM "${schema}".fg_schema_migrations WHERE component = 'checkpoint'`,
     );
-    expect(v.rows[0]?.v).toBe(7);
+    expect(v.rows[0]?.v).toBe(8);
     const col = await pool.query(
       `SELECT 1 FROM information_schema.columns WHERE table_schema = $1 AND table_name = 'fg_checkpoint_threads' AND column_name = 'active_ttl_ms'`,
       [schema],

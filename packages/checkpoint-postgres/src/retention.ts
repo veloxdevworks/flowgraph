@@ -64,7 +64,7 @@ export async function migratePostgresCheckpointRetention(pool: pg.Pool, schema: 
       `SELECT MAX(version) AS v FROM ${s}.fg_schema_migrations WHERE component = 'checkpoint'`,
     );
     const current = currentRow.rows[0]?.v ?? 0;
-    const latest = 7;
+    const latest = 8;
     if (current > latest) {
       throw new Error(
         `postgres schema ${schema}: checkpoint schema version ${current} is newer than this flowgraph supports (${latest}); upgrade flowgraph`,
@@ -156,6 +156,26 @@ export async function migratePostgresCheckpointRetention(pool: pg.Pool, schema: 
            ON ${s}.fg_checkpoint_threads (updated_at) WHERE status = 'failed'`,
       );
       await client.query(`INSERT INTO ${s}.fg_schema_migrations (component, version, applied_at) VALUES ('checkpoint', 7, $1)`, [Date.now()]);
+      applied += 1;
+    }
+    if (current < 8) {
+      // Backfills `failed` for threads that failed before version 7: paused rows whose newest root checkpoint
+      // still holds an `__error__` write (the test `inspectThreadLastRun` applies). Gate-paused, finished and
+      // active threads are untouched. `deletable` and `failed_ttl_ms` stay as they are: the sweep applies the
+      // current `failedTtl` to failed rows without one. The version bump keeps older builds from opening it.
+      await client.query(
+        `UPDATE ${s}.fg_checkpoint_threads t SET status = 'failed'
+         WHERE t.status = 'paused'
+           AND EXISTS (
+             SELECT 1 FROM ${s}.checkpoint_writes w
+             WHERE w.thread_id = t.thread_id AND w.checkpoint_ns = '' AND w.channel = '__error__'
+               AND w.checkpoint_id = (
+                 SELECT MAX(c.checkpoint_id) FROM ${s}.checkpoints c
+                 WHERE c.thread_id = t.thread_id AND c.checkpoint_ns = ''
+               )
+           )`,
+      );
+      await client.query(`INSERT INTO ${s}.fg_schema_migrations (component, version, applied_at) VALUES ('checkpoint', 8, $1)`, [Date.now()]);
       applied += 1;
     }
     const usageVersion = Number((await client.query<{ v: number | null }>(
@@ -623,6 +643,14 @@ export class FlowgraphPostgresSaver extends PostgresSaver {
       const ttl = Number(row.finished_ttl_ms);
       if (!Number.isFinite(ttl) || now - Number(row.updated_at) < ttl) continue;
       await this.deleteFinishedIfUnchanged(row.thread_id, Number(row.updated_at));
+    }
+    // A failed row recorded before `failedTtl` was set (or backfilled by migration 8) carries no TTL. Apply the current one.
+    if (failedDeletionRequested(this.retention)) {
+      await this.db().query(
+        `UPDATE ${this.q}.fg_checkpoint_threads SET deletable = 1, failed_ttl_ms = $1
+         WHERE status = 'failed' AND deletable = 0 AND failed_ttl_ms IS NULL`,
+        [this.retention.failedTtlMs],
+      );
     }
     const failedRows = await this.db().query<ThreadRow & { failed_ttl_ms: string | number | null }>(
       `SELECT thread_id, status, updated_at, finished_ttl_ms, max_finished, deletable, failed_ttl_ms
