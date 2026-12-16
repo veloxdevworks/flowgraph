@@ -190,6 +190,7 @@ export {
   RESERVED_STATE_CHANNELS,
 } from "./runtime/state-annotation.js";
 export { ReplayMismatchError, ReplayStore, replayNodeKey, runScopeOf, runSignalOf, isGraphInterrupt, type RunScope } from "./providers/replay-cache.js";
+export { inspectThreadLastRun, type ThreadLastRun } from "./runtime/thread-outcome.js";
 export { inspectGateHistory, gateHistoryEntry, type GateDecision } from "./runtime/gate-history.js";
 export { parseDuration, sleep } from "./runtime/duration.js";
 export {

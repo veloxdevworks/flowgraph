@@ -1,7 +1,7 @@
 import { Command } from "commander";
 import { hostname } from "node:os";
 import { dirname, resolve } from "node:path";
-import { inspectGateHistory, inspectThreadRun, releaseThreadRun, loadGraph, readThreadWorkspace, resolveGraphWorkspace, type GraphSpec } from "@flowgraph/core";
+import { inspectGateHistory, inspectThreadLastRun, inspectThreadRun, releaseThreadRun, loadGraph, readThreadWorkspace, resolveGraphWorkspace, type GraphSpec } from "@flowgraph/core";
 import { checkpointerOption } from "./interrupts.js";
 import { loadDotenvFromCwd } from "./env.js";
 
@@ -56,7 +56,7 @@ export function buildThreadCommand(): Command {
   const command = new Command("thread").description("Inspect and explicitly reconcile execution claims");
   command.command("inspect [graph]").description("Read the execution claim and same-host owner status without changing it").requiredOption("--thread <id>", "Thread id").option("--backend <backend>", "Host checkpoint backend: sqlite|postgres").option("--path <database>", "Host checkpoint path/connection string").action(async (graph: string | undefined, opts: { thread: string } & ThreadDatabaseOptions) => {
     const db = await openThreadDatabase(graph, opts);
-    try { console.log(JSON.stringify({ threadId: opts.thread, workspace: db.workspace, claim: await inspectClaim(db.saver, opts.thread), gateHistory: await inspectGateHistory(db.saver, opts.thread) })); }
+    try { console.log(JSON.stringify({ threadId: opts.thread, workspace: db.workspace, claim: await inspectClaim(db.saver, opts.thread), lastRun: await inspectThreadLastRun(db.saver, opts.thread) ?? null, gateHistory: await inspectGateHistory(db.saver, opts.thread) })); }
     finally { await db.close(); }
   });
   command.command("release [graph]").description("Release an inspected crash claim after stopping and reconciling its owner")

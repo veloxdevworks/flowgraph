@@ -374,7 +374,7 @@ stale token. Neither claims nor usage receipts expire automatically.
 For a database configured by a server/host rather than the graph, both command
 groups accept `--backend sqlite|postgres --path <database>` and an optional graph:
 
-`flowgraph thread inspect` also prints `gateHistory`: every accepted `hitl` answer
+`flowgraph thread inspect` prints `lastRun: {status: "failed", error}` when the thread's newest checkpoint carries a node error (otherwise `null`); the checkpoint store's own thread status stays `paused` for a failed run because it can be resumed. It also prints `gateHistory`: every accepted `hitl` answer
 on the thread, oldest first, with `nodeId`, `interruptId`, `decision`, `feedback`,
 `actor` (from `resume --actor`), `resumedAt` and the gate's `round`. Unlike the
 gate's output channel, an earlier answer is not lost when the gate is answered
