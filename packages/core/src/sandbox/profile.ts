@@ -495,8 +495,12 @@ function str(args: Record<string, unknown>, ...keys: string[]): string | undefin
   return undefined;
 }
 
-/** Provider-native tools that touch nothing a profile governs. */
-const NEUTRAL_TOOLS = new Set(["TodoWrite", "ExitPlanMode", "BashOutput", "KillShell", "KillBash"]);
+/**
+ * Provider-native tools that touch nothing a profile governs. `StructuredOutput` is how the Claude
+ * Agent SDK returns a node's `schema` result (outputFormat json_schema): it only carries the payload
+ * back, so refusing it would make every sandboxed agent with an output schema unable to finish.
+ */
+const NEUTRAL_TOOLS = new Set(["TodoWrite", "ExitPlanMode", "BashOutput", "KillShell", "KillBash", "StructuredOutput"]);
 
 /**
  * Provider-native tools that start work the profile never sees: subagents,
