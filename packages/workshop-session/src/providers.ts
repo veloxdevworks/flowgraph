@@ -13,7 +13,7 @@ export const OPENAI_VOICE: VoiceProvider = {
   id: "openai",
   realtimeUrl: (model) => `wss://api.openai.com/v1/realtime?model=${encodeURIComponent(model)}`,
   mintUrl: "https://api.openai.com/v1/realtime/client_secrets",
-  defaultModel: "gpt-4o-realtime-preview",
+  defaultModel: "gpt-realtime-2",
   defaultVoice: "alloy",
   voices: ["alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse"],
 };

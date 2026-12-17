@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { WorkshopSession } from "./session.js";
+import { WorkshopSession, sessionConfig } from "./session.js";
 import { FACILITATOR_TOOLS, READ_ARTIFACT_TOOL } from "./tools.js";
 import { WORKSHOP_SESSION_MAX_MS, type MintedVoiceToken, type WorkshopContract } from "./types.js";
 
@@ -106,5 +106,19 @@ describe("WorkshopSession.buildInstructions", () => {
     expect(text).toContain("SSO research");
     expect(text).toContain("Prior transcript");
     expect(text).toContain("update_draft");
+  });
+});
+
+describe("sessionConfig", () => {
+  const c = { voice: "alloy", instructions: "i", vad: true, tools: [] as never[] };
+  it("keeps xAI flat and nests OpenAI GA audio settings under session.type realtime", () => {
+    expect(sessionConfig("xai", c)).toMatchObject({ voice: "alloy", turn_detection: { type: "server_vad" } });
+    const ga = sessionConfig("openai", { ...c, vad: false }) as Record<string, unknown>;
+    expect(ga).toMatchObject({
+      type: "realtime",
+      audio: { input: { turn_detection: null }, output: { voice: "alloy" } },
+    });
+    expect(ga).not.toHaveProperty("voice");
+    expect(ga).not.toHaveProperty("turn_detection");
   });
 });

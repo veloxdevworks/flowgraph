@@ -334,8 +334,8 @@ export interface VoiceConfig {
    */
   allowUnauthenticated?: boolean;
   /**
-   * Realtime models callers may request. Default: each provider's default
-   * model only (see `DEFAULT_VOICE_MODELS`). Env: comma-separated
+   * Realtime models callers may request. Default: `DEFAULT_VOICE_MODELS` (each
+   * provider's default model plus OpenAI's newest GA realtime model). Env: comma-separated
    * `FLOWGRAPH_VOICE_ALLOWED_MODELS`.
    */
   allowedModels?: string[];
