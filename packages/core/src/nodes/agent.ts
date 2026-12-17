@@ -694,7 +694,7 @@ function lgConfigOf(ctx: unknown): { configurable?: Record<string, unknown> } | 
 
 function sumUsage(a: TokenUsage | undefined, b: TokenUsage): TokenUsage {
   const out = { ...a };
-  for (const key of ["inputTokens", "outputTokens", "totalTokens", "costUSD"] as const) if (b[key] !== undefined) out[key] = (out[key] ?? 0) + b[key]!;
+  for (const key of ["inputTokens", "outputTokens", "totalTokens", "costUSD", "cacheReadInputTokens", "cacheCreationInputTokens"] as const) if (b[key] !== undefined) out[key] = (out[key] ?? 0) + b[key]!;
   return out;
 }
 function maxUsage(a?: TokenUsage, b?: TokenUsage): TokenUsage | undefined {

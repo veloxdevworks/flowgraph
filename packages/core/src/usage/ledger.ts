@@ -12,6 +12,11 @@ export interface RunUsage {
   /** Reported/estimated cost; incomplete dimensions are counted separately. */
   costUSD: number;
   calls: number;
+  /** Prompt-cache tokens, outside `totalTokens` (which counts fresh input and output only); present once a call reported them. */
+  cacheReadInputTokens?: number;
+  cacheCreationInputTokens?: number;
+  /** Calls a claude.ai subscription served (the provider saw its rate-limit events): quota, not a bill, whatever `costUSD` says. */
+  subscriptionCalls?: number;
   unpricedCalls: number;
   unreportedTokenCalls: number;
   unknownCalls: number;
@@ -128,6 +133,9 @@ export function normalizeUsage(usage: TokenUsage): TokenUsage {
   if (typeof usage.model === "string" && usage.model) out.model = usage.model;
   if (out.costUSD !== undefined && typeof usage.costSource === "string" && usage.costSource) out.costSource = usage.costSource;
   if (typeof usage.sdkVersion === "string" && usage.sdkVersion) out.sdkVersion = usage.sdkVersion;
+  if (usage.billing === "subscription" || usage.billing === "api-key") out.billing = usage.billing;
+  if (typeof usage.apiKeySource === "string" && usage.apiKeySource) out.apiKeySource = usage.apiKeySource;
+  if (usage.rateLimit && typeof usage.rateLimit === "object") out.rateLimit = { ...usage.rateLimit };
   if (out.totalTokens === undefined && (out.inputTokens !== undefined || out.outputTokens !== undefined)) out.totalTokens = (out.inputTokens ?? 0) + (out.outputTokens ?? 0);
   if (out.totalTokens !== undefined && !Number.isFinite(out.totalTokens)) throw error("USAGE_INVALID", "Token total overflowed");
   return out;
@@ -289,6 +297,9 @@ export class UsageLedger {
     for (const key of ["inputTokens", "outputTokens", "totalTokens", "costUSD"] as const) {
       totals[key] = key === "costUSD" ? addUSD(totals[key], sign * (usage[key] ?? 0)) : totals[key] + sign * (usage[key] ?? 0);
     }
+    for (const key of ["cacheReadInputTokens", "cacheCreationInputTokens"] as const)
+      if (usage[key] !== undefined) totals[key] = (totals[key] ?? 0) + sign * usage[key]!;
+    if (usage.billing === "subscription") totals.subscriptionCalls = (totals.subscriptionCalls ?? 0) + sign;
   }
   private async complete(ctx: NodeRunContext, id: string, kind: string, reported?: TokenUsage, outcomeUnknown?: boolean, priced?: PricedCall): Promise<void> {
     const usage = reported ? normalizeUsage(reported) : {};

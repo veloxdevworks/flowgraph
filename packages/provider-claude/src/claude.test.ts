@@ -71,6 +71,28 @@ describe("@flowgraph/provider-claude", () => {
     });
   });
 
+  it("a call that sends rate_limit_event ran on a claude.ai subscription, whatever apiKeySource says; the run totals count it and the cache", async () => {
+    const run = async (messages: unknown[]) => {
+      const provider = createClaudeProvider({ deps: { query: fakeQuery(messages), createSdkMcpServer: () => ({}), tool: () => ({}) } });
+      const compiled = await compileGraph(baseSpec({ prompt: "Hi", output: { to: "answer" } }), { providers: [provider] });
+      const events: Array<{ type: string; data: unknown }> = [];
+      compiled.events.subscribe((e) => { events.push(e); });
+      const r = await compiled.run({ input: {} });
+      return { r, usage: events.find((e) => e.type === "agent.usage")?.data };
+    };
+    const result = { type: "result", subtype: "success", result: "ok", total_cost_usd: 0.5, usage: { input_tokens: 2, output_tokens: 7, cache_read_input_tokens: 1000, cache_creation_input_tokens: 50 } };
+    const sub = await run([
+      { type: "system", subtype: "init", apiKeySource: "ANTHROPIC_API_KEY" },
+      { type: "rate_limit_event", rate_limit_info: { status: "allowed", rateLimitType: "five_hour", utilization: 0.09, resetsAt: 1 } },
+      result,
+    ]);
+    expect(sub.usage).toMatchObject({ billing: "subscription", apiKeySource: "ANTHROPIC_API_KEY", rateLimit: { type: "five_hour", status: "allowed", utilization: 0.09 } });
+    expect(sub.r.usage).toMatchObject({ cacheReadInputTokens: 1000, cacheCreationInputTokens: 50, subscriptionCalls: 1 });
+    const key = await run([{ type: "system", subtype: "init", apiKeySource: "ANTHROPIC_API_KEY" }, result]);
+    expect(key.usage).toMatchObject({ billing: "api-key", apiKeySource: "ANTHROPIC_API_KEY" });
+    expect(key.r.usage?.subscriptionCalls ?? 0).toBe(0);
+  });
+
   it("marks the cost as the SDK's estimate and names the SDK version", async () => {
     const provider = createClaudeProvider({
       deps: {

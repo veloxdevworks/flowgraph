@@ -136,6 +136,15 @@ export interface TokenUsage {
   durationMs?: number;
   /** Provider-reported number of model turns in the call. */
   numTurns?: number;
+  /**
+   * What paid for the call, when the provider can tell: `subscription` (a claude.ai login served it: quota, not a bill, so `costUSD` is
+   * only a list-price equivalent) or `api-key`.
+   */
+  billing?: "subscription" | "api-key";
+  /** The credential source the vendor SDK named (Claude: the init message's `apiKeySource`). It can name a key that was not used. */
+  apiKeySource?: string;
+  /** The last subscription rate-limit state seen during the call. */
+  rateLimit?: { type?: string; status?: string; utilization?: number; resetsAt?: number };
 }
 
 export interface AgentStep {
