@@ -53,6 +53,22 @@ async function loadCursorFactory() {
   }
 }
 
+async function loadCodexFactory() {
+  try {
+    const mod = await import("@flowgraph/provider-codex");
+    return mod.createCodexProviderFromConfig;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.includes("Cannot find") || msg.includes("ERR_MODULE_NOT_FOUND")) {
+      throw new Error(
+        "Codex provider is not installed. Install it: pnpm add @flowgraph/provider-codex @openai/codex-sdk",
+        { cause: err },
+      );
+    }
+    throw err;
+  }
+}
+
 async function loadDeepAgentsFactory() {
   const specifier = "@flowgraph/provider-deepagents";
   try {
@@ -130,6 +146,11 @@ export async function buildProviders(
       case "cursor": {
         const createCursor = await loadCursorFactory();
         providers.push(await createCursor(name, cfg, { cwd, secrets: spec.secrets }));
+        break;
+      }
+      case "codex": {
+        const createCodex = await loadCodexFactory();
+        providers.push(await createCodex(name, cfg, { cwd, secrets: spec.secrets }));
         break;
       }
       case "deepagents": {
