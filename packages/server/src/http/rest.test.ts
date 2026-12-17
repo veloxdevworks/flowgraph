@@ -269,7 +269,7 @@ describe("POST /voice/client-secrets", () => {
     stubMint(new Response(JSON.stringify({ value: "ek_1" }), { status: 200 }));
     const res = await post(authed, { provider: "openai" });
     expect(res.statusCode).toBe(200);
-    expect(res.body).toEqual(expect.objectContaining({ model: "gpt-realtime-2" }));
+    expect(res.body).toEqual(expect.objectContaining({ model: "gpt-realtime-2.1" }));
   });
 
   it("honors a configured model allowlist", async () => {

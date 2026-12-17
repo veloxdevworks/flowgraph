@@ -80,7 +80,7 @@ full realtime voice stack.
 - `maxTurns` becomes enforceable (the controller tells the facilitator to wrap up).
 - The voice socket's `session.update` message was checked against OpenAI's GA realtime
   reference (2026-12): OpenAI now gets `session.type: "realtime"` with `audio.input` /
-  `audio.output.voice`, no beta header is sent, and the default model is `gpt-realtime-2`.
+  `audio.output.voice`, no beta header is sent, and the default model is `gpt-realtime-2.1`.
   The xAI payload has not been re-checked; the split lives in `sessionConfig`.
 
 ## Addendum: cascaded voice for models without a realtime API

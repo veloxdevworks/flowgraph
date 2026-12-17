@@ -105,7 +105,7 @@ await facilitator.start(); // resumes
 ## Realtime voice
 
 OpenAI sessions use the GA `session.update` shape (`type: "realtime"`, nested `audio.input` /
-`audio.output`); default model `gpt-realtime-2`. xAI keeps the flat shape.
+`audio.output`); default model `gpt-realtime-2.1`. xAI keeps the flat shape.
 
 ```ts
 const session = new WorkshopSession(token, contract, events, undefined, { controller });

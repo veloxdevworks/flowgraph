@@ -191,7 +191,7 @@ Mints a short-lived realtime voice token for a workshop client using the server'
 | Env | Default | Purpose |
 |---|---|---|
 | `FLOWGRAPH_VOICE_ALLOW_UNAUTHENTICATED` | off | Mint even when REST auth is off (`FLOWGRAPH_AUTH_DISABLED=1` or no token). **Anyone who can reach the port can then spend your vendor key.** Logs a loud warning at startup and on every mint. Local/dev only. |
-| `FLOWGRAPH_VOICE_ALLOWED_MODELS` | `grok-voice-latest,gpt-realtime-2,gpt-realtime-2.1` | Comma-separated models callers may request (config: `voice.allowedModels`). |
+| `FLOWGRAPH_VOICE_ALLOWED_MODELS` | `grok-voice-latest,gpt-realtime-2.1,gpt-realtime-2` | Comma-separated models callers may request (config: `voice.allowedModels`). |
 
 Errors are generic to callers; upstream vendor detail is only logged server-side (`voice.mint-failed`).
 

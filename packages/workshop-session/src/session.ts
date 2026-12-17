@@ -45,7 +45,7 @@ export function sessionConfig(
       type: "realtime",
       instructions: c.instructions,
       audio: {
-        input: { turn_detection: turnDetection, transcription: { model: "whisper-1" } },
+        input: { turn_detection: turnDetection, transcription: { model: "gpt-4o-mini-transcribe" } },
         output: { voice: c.voice },
       },
       tools: c.tools,

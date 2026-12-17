@@ -7,8 +7,8 @@ import { authModeOf } from "./identity.js";
 export const DEFAULT_VOICE_MODELS: readonly string[] = [
   voiceProvider("xai").defaultModel,
   voiceProvider("openai").defaultModel,
-  // Newest GA realtime model per OpenAI's current docs; the default above stays gpt-realtime-2.
-  "gpt-realtime-2.1",
+  // Previous GA realtime model; still served and still allowed.
+  "gpt-realtime-2",
 ];
 
 const KNOWN_PROVIDERS = new Set(["xai", "openai"]);
