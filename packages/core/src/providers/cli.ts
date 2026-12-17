@@ -110,6 +110,7 @@ export function cliVendorForProviderKind(
   }
   if (kind === "claude") return "claude";
   if (kind === "cursor") return "cursor";
+  if (kind === "codex") return "codex";
   if (kind === "langchain") {
     if (vendor === "openai") return "codex";
     if (vendor === "xai") return "grok";
@@ -122,6 +123,7 @@ export function cliVendorForProviderKind(
 export function apiKeyEnvForProviderKind(kind: string, vendor?: string): string | undefined {
   if (kind === "claude") return "ANTHROPIC_API_KEY";
   if (kind === "cursor") return "CURSOR_API_KEY";
+  if (kind === "codex") return "CODEX_API_KEY";
   if (kind === "langchain") {
     switch (vendor) {
       case "anthropic":

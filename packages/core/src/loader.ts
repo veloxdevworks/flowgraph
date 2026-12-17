@@ -233,7 +233,7 @@ export function validateSpec(spec: GraphSpec, opts: ValidateSpecOptions = {}): D
     const modelNode = String(node.type) === "agent" || (node.type === "router" && (node.with as { mode?: string } | undefined)?.mode === "model");
     // A name with no `providers:` entry is a built-in or host-registered provider; built-in names keep their kind.
     const kind = provider ? spec.providers?.[provider]?.kind ?? (TOKENS_ONLY_BUILT_INS.has(provider) ? provider : undefined) : undefined;
-    const tokensOnly = !provider || kind === "langchain" || kind === "cursor";
+    const tokensOnly = !provider || kind === "langchain" || kind === "cursor" || kind === "codex";
     if (!modelNode || !tokensOnly) return;
     const prices = spec.runtime?.budget?.prices ?? {};
     const nodeModel = typeof node.model === "string" ? node.model : undefined;
@@ -241,7 +241,7 @@ export function validateSpec(spec: GraphSpec, opts: ValidateSpecOptions = {}): D
     const model = nodeModel ?? providerModel ?? (provider === spec.config?.defaults?.provider ? spec.config?.defaults?.model : undefined);
     if ((model !== undefined && prices[model]) || (provider !== undefined && prices[provider])) return;
     diagnostics.push({ severity: "warning", code: "BUDGET_USD_UNPRICED", path: nodePath,
-      message: `${kind === "cursor" ? "Cursor" : "LangChain"} reports tokens without a USD price; maxUSD cannot cap these calls. Add ${model ? `"${model}"` : `"${provider ?? "<provider>"}"`} to runtime.budget.prices, or use maxTokens.` });
+      message: `${kind === "cursor" ? "Cursor" : kind === "codex" ? "Codex" : "LangChain"} reports tokens without a USD price; maxUSD cannot cap these calls. Add ${model ? `"${model}"` : `"${provider ?? "<provider>"}"`} to runtime.budget.prices, or use maxTokens.` });
   });
   diagnostics.push(...graphLintDiagnostics(spec, reg));
   diagnostics.push(...reg.runValidators(spec));

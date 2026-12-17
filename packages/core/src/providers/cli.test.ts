@@ -38,6 +38,7 @@ describe("cli provider helpers", () => {
   it("maps provider kinds to CLI vendors", () => {
     expect(cliVendorForProviderKind("claude")).toBe("claude");
     expect(cliVendorForProviderKind("cursor")).toBe("cursor");
+    expect(cliVendorForProviderKind("codex")).toBe("codex");
     expect(cliVendorForProviderKind("langchain", "openai")).toBe("codex");
     expect(cliVendorForProviderKind("langchain", "xai")).toBe("grok");
     expect(cliVendorForProviderKind("langchain", "anthropic")).toBe("claude");
@@ -49,6 +50,7 @@ describe("cli provider helpers", () => {
     expect(defaultBinaryFor("cursor")).toBe("cursor-agent");
     expect(apiKeyEnvForProviderKind("claude")).toBe("ANTHROPIC_API_KEY");
     expect(apiKeyEnvForProviderKind("cursor")).toBe("CURSOR_API_KEY");
+    expect(apiKeyEnvForProviderKind("codex")).toBe("CODEX_API_KEY");
     expect(apiKeyEnvForProviderKind("langchain", "openai")).toBe("OPENAI_API_KEY");
     expect(hasApiKey("OPENAI_API_KEY", { OPENAI_API_KEY: "sk-x" })).toBe(true);
     expect(hasApiKey("OPENAI_API_KEY", { OPENAI_API_KEY: "  " })).toBe(false);

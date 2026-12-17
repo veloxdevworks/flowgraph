@@ -122,6 +122,11 @@ describe("BUDGET_USD_UNPRICED lint", () => {
     expect(found[0]!.message).toContain('"grok-small"');
     expect(found[1]!.message).toContain("Cursor");
   });
+  it("warns for a Codex provider without a price", () => {
+    const found = unpriced(spec([agent("a", { provider: "cx" })], { budget: { maxUSD: 1 } }, { providers: { cx: { kind: "codex", model: "gpt-5-codex" } } }));
+    expect(found).toHaveLength(1);
+    expect(found[0]!.message).toContain("Codex");
+  });
   it("treats the built-in cursor name with no providers: entry as tokens-only", () => {
     const found = unpriced(spec([agent("a", { provider: "cursor" })], { budget: { maxUSD: 1 } }));
     expect(found).toHaveLength(1);

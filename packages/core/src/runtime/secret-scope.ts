@@ -76,6 +76,7 @@ export function secretScope(ctx: NodeRunContext): Record<string, string> {
 export const BUILTIN_PROVIDER_KEY_ENVS: ReadonlySet<string> = new Set([
   "ANTHROPIC_API_KEY",
   "CURSOR_API_KEY",
+  "CODEX_API_KEY",
   "OPENAI_API_KEY",
   "GOOGLE_API_KEY",
   "XAI_API_KEY",
