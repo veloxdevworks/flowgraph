@@ -28,6 +28,7 @@ export async function createCodexProviderFromConfig(
     ...(cfg.apiKeyEnv ? { apiKeyEnv: cfg.apiKeyEnv } : {}),
     ...(cfg.model ? { model: cfg.model } : {}),
     ...(cfg.cwd ? { cwd: cfg.cwd } : {}),
+    ...(cfg.codexPath ? { codexPathOverride: cfg.codexPath } : {}),
     ...(cfg.sandboxMode ? { sandboxMode: cfg.sandboxMode } : {}),
     ...(cfg.thinking?.effort ? { thinking: { effort: cfg.thinking.effort } } : {}),
     ...(cfg.outputRepairs !== undefined ? { outputRepairs: cfg.outputRepairs } : {}),

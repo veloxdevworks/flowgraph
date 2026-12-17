@@ -407,9 +407,14 @@ providers:
     apiKeyEnv: CODEX_API_KEY     # optional override; must be listed in secrets:
     thinking: { effort: high }   # optional default; `max` runs as `xhigh`
     outputRepairs: 1             # 0-2, default 2
+    codexPath: /opt/bin/codex    # optional; default: bundled binary, else `codex` on PATH
 ```
 
-Wraps `@openai/codex-sdk`, which starts the `codex` CLI per turn and reads its JSONL events (`Codex.startThread`, `Thread.runStreamed`). Install `@flowgraph/provider-codex` and `@openai/codex-sdk` (the SDK brings the platform `codex` binary). This is the SDK backend; `kind: cli` with `vendor: codex` still runs `codex exec` directly and is unchanged. `cliFallback` takes the `codex` CLI settings like the other SDK kinds.
+Wraps `@openai/codex-sdk`, which starts the `codex` CLI per turn and reads its JSONL events (`Codex.startThread`, `Thread.runStreamed`). Install `@flowgraph/provider-codex` and `@openai/codex-sdk`.
+
+**Binary.** The `codex` binary is found in this order: `codexPath` (SDK `codexPathOverride`), the binary bundled with `@openai/codex` when it is installed (npm users), then `codex` on PATH (the user's own CLI, found with the same detection as `kind: cli`). With none of them, a run fails before any turn with `PROVIDER_BINARY_MISSING` (not retryable) and `validate()` warns; install Codex (`npm i -g @openai/codex` or `brew install codex`) or set `codexPath`. Hosts that do not ship the ~400 MB native binary (such as Flowgraph Desktop) rely on the last two.
+
+ This is the SDK backend; `kind: cli` with `vendor: codex` still runs `codex exec` directly and is unchanged. `cliFallback` takes the `codex` CLI settings like the other SDK kinds.
 
 **Auth.** The key is `apiKeyEnv`, else `CODEX_API_KEY`, then `OPENAI_API_KEY`, and is handed to the SDK as `apiKey` (the CLI sees it as `CODEX_API_KEY`). With no key the adapter still runs, and the Codex CLI uses its own login (`codex login`); `validate()` warns about it. The Codex process gets an explicit environment (the same allowlist as `kind: cli` with `vendor: codex`), not the whole host environment.
 

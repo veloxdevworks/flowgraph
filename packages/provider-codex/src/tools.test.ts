@@ -26,7 +26,7 @@ describe("Codex adapter tools", () => {
   });
 
   it("validate() warns that builtin lists do not limit Codex, and rejects a sandbox profile", () => {
-    const provider = createCodexProvider({ apiKey: "k" });
+    const provider = createCodexProvider({ apiKey: "k", codexPathOverride: "/x/codex" });
     const diags = provider.validate!({ tools: [{ builtin: ["Read"] }] }, { id: "a", sandbox: true });
     expect(diags.map((d) => d.severity).sort()).toEqual(["error", "warning"]);
   });

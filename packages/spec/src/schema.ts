@@ -1682,6 +1682,8 @@ export const CodexProviderConfigSchema = z.object({
   cwd: z.string().optional(),
   /** Env var holding the API key (default CODEX_API_KEY, then OPENAI_API_KEY). Without a key the Codex CLI's own login is used. */
   apiKeyEnv: z.string().optional(),
+  /** Path to the `codex` binary (SDK `codexPathOverride`). Default: the bundled one if installed, else `codex` on PATH. */
+  codexPath: z.string().min(1).optional(),
   /** Codex sandbox for its shell and file edits (default `read-only`). */
   sandboxMode: CodexSandboxModeSchema.optional(),
   /** Default reasoning effort for this provider's nodes; `with.thinking.effort` overrides it (`max` runs as `xhigh`). */

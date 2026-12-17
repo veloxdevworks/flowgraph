@@ -442,3 +442,12 @@ describe("createCliProvider", () => {
     expect(await wrapped.listTools("fs")).toEqual([{ name: "t" }]);
   });
 });
+
+describe("detectLocalCliSync", () => {
+  it("uses the injected probe and reports the default name when absent", async () => {
+    const { detectLocalCliSync } = await import("./cli.js");
+    expect(detectLocalCliSync("codex", { detectFn: () => true })).toEqual({ ok: true, binary: "codex" });
+    expect(detectLocalCliSync("codex", { detectFn: () => false })).toEqual({ ok: false, binary: "codex" });
+    expect(detectLocalCliSync("cursor", { detectFn: (b) => b === "agent" })).toEqual({ ok: false, binary: "cursor-agent" });
+  });
+});

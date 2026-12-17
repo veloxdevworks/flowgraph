@@ -9,7 +9,7 @@
  * is `strict`, which refuses those nodes instead.
  */
 
-import { execFile as execFileCb } from "node:child_process";
+import { execFile as execFileCb, execFileSync } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -212,6 +212,32 @@ export async function detectLocalCli(
   }
   const ok = await detect(vendorOrBinary);
   return { ok, binary: vendorOrBinary };
+}
+
+/**
+ * Synchronous probe for hosts that cannot await (for example `validate()`).
+ * Only unambiguous binary names are accepted, so Cursor's bare `agent` alias
+ * (which needs a `--help` fingerprint) is skipped.
+ */
+export function detectLocalCliSync(
+  vendor: CliVendor,
+  opts: { detectFn?: (binary: string) => boolean } = {},
+): { ok: boolean; binary: string } {
+  const detect = opts.detectFn ?? checkBinOnPathSync;
+  for (const binary of binaryCandidatesFor(vendor)) {
+    if (vendor === "cursor" && binary === "agent") continue;
+    if (detect(binary)) return { ok: true, binary };
+  }
+  return { ok: false, binary: DEFAULT_BINARIES[vendor] };
+}
+
+function checkBinOnPathSync(name: string): boolean {
+  try {
+    execFileSync(process.platform === "win32" ? "where" : "which", [name], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 async function checkBinOnPath(name: string): Promise<boolean> {

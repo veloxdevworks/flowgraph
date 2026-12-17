@@ -75,3 +75,10 @@ describe("Codex provider options", () => {
     expect(CodexProviderConfigSchema.safeParse({ kind: "codex", outputRepairs: 3 }).success).toBe(false);
   });
 });
+
+describe("codexPath", () => {
+  it("accepts a path and refuses an empty one", () => {
+    expect(CodexProviderConfigSchema.safeParse({ kind: "codex", codexPath: "/usr/local/bin/codex" }).success).toBe(true);
+    expect(CodexProviderConfigSchema.safeParse({ kind: "codex", codexPath: "" }).success).toBe(false);
+  });
+});

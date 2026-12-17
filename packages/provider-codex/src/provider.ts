@@ -7,6 +7,7 @@
  * the model and flowgraph tool gating never sees Codex's tool calls.
  */
 
+import { PROVIDER_BINARY_MISSING, codexBinaryAvailableSync, codexBinaryMissing, CODEX_BINARY_MISSING_HELP, resolveCodexBinary, type CodexBinaryProbes } from "./binary.js";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -79,8 +80,13 @@ export interface CodexProviderOptions {
   /** Codex refuses a directory that is not a git repository unless this is set (default true). */
   skipGitRepoCheck?: boolean;
   baseUrl?: string;
-  /** Path to the `codex` binary; default is the one bundled with `@openai/codex`. */
+  /**
+   * Path to the `codex` binary. Default: the binary bundled with `@openai/codex` if it resolves,
+   * else `codex` on PATH. With neither, a run fails with `PROVIDER_BINARY_MISSING`.
+   */
   codexPathOverride?: string;
+  /** Replaces the bundled/PATH lookups; tests only. An injected `codexFactory` skips the lookup unless this is set. */
+  binaryProbes?: CodexBinaryProbes;
   /** Extra `--config` overrides for the CLI (SDK `config`). */
   config?: Record<string, unknown>;
   /** Environment for the Codex process. Default: the host variables a Codex CLI gets (`cliProviderEnv("codex")`). */
@@ -223,6 +229,8 @@ function toolResultOf(item: Record<string, unknown>): unknown {
 export function createCodexProvider(options: CodexProviderOptions = {}): ProviderAdapter {
   const name = options.name ?? "codex";
   const codexFactory = options.codexFactory ?? defaultCodexFactory;
+  // A test-injected factory never starts a binary, so there is nothing to look for.
+  const checkBinary = !options.codexFactory || options.binaryProbes !== undefined;
 
   const resolveKey = (): string | undefined => {
     if (options.apiKey?.trim()) return options.apiKey.trim();
@@ -282,6 +290,13 @@ export function createCodexProvider(options: CodexProviderOptions = {}): Provide
         });
       }
 
+      if (checkBinary && !codexBinaryAvailableSync(options.codexPathOverride, options.binaryProbes)) {
+        diags.push({
+          severity: "warning",
+          message: `No codex binary found: ${CODEX_BINARY_MISSING_HELP}. Codex nodes fail with ${PROVIDER_BINARY_MISSING} until then.`,
+        });
+      }
+
       if (!resolveKey()) {
         diags.push({
           severity: "warning",
@@ -317,10 +332,13 @@ export function createCodexProvider(options: CodexProviderOptions = {}): Provide
         ...(options.networkAccessEnabled !== undefined ? { networkAccessEnabled: options.networkAccessEnabled } : {}),
         ...(options.webSearchMode ? { webSearchMode: options.webSearchMode } : {}),
       };
+      const binary = checkBinary ? await resolveCodexBinary(options.codexPathOverride, options.binaryProbes) : undefined;
+      if (checkBinary && !binary) throw codexBinaryMissing(name);
+      const codexPath = binary?.path ?? options.codexPathOverride;
       const client = await codexFactory({
         ...(apiKey ? { apiKey } : {}),
         ...(options.baseUrl ? { baseUrl: options.baseUrl } : {}),
-        ...(options.codexPathOverride ? { codexPathOverride: options.codexPathOverride } : {}),
+        ...(codexPath ? { codexPathOverride: codexPath } : {}),
         ...(options.config ? { config: options.config } : {}),
         // Explicit env: without it the SDK hands the Codex process the whole host environment.
         env: (options.env ?? cliProviderEnv("codex", {}, { ...(options.apiKeyEnv ? { apiKeyEnv: options.apiKeyEnv } : {}) })) as Record<string, string>,

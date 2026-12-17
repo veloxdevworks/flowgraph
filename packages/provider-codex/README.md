@@ -26,3 +26,7 @@ The Codex SDK exposes no tool callback, no approval hook and no per-thread MCP c
 - There is no system-prompt option: `system` is prepended to the prompt.
 
 Use `provider: claude` or `langchain` where tools must go through flowgraph's gate. Full mapping: [docs/08-providers.md](../../docs/08-providers.md#4a-adapter-codex-flowgraphprovider-codex).
+
+## Binary
+
+`codexPathOverride` (spec: `codexPath`), else the binary bundled with `@openai/codex`, else `codex` on PATH. If none exists a run fails with `PROVIDER_BINARY_MISSING` before any turn: run `npm i -g @openai/codex` or `brew install codex`, or set the path.
