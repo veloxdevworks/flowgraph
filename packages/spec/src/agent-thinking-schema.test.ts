@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AgentWithSchema, ClaudeProviderConfigSchema, CursorProviderConfigSchema } from "./index.js";
+import { AgentWithSchema, ClaudeProviderConfigSchema, CodexProviderConfigSchema, CursorProviderConfigSchema } from "./index.js";
 
 describe("with.thinking", () => {
   it("accepts a token budget and model params", () => {
@@ -60,5 +60,25 @@ describe("Claude and Cursor provider options", () => {
 
   it("bound Cursor outputRepairs to 0–2", () => {
     expect(CursorProviderConfigSchema.safeParse({ kind: "cursor", outputRepairs: 3 }).success).toBe(false);
+  });
+});
+
+describe("Codex provider options", () => {
+  it("accepts sandboxMode, effort and outputRepairs", () => {
+    expect(CodexProviderConfigSchema.safeParse({ kind: "codex", sandboxMode: "workspace-write", thinking: { effort: "max" }, outputRepairs: 1 }).success).toBe(true);
+  });
+
+  it("refuses an unknown sandboxMode, other thinking fields, a smuggled option and outputRepairs above 2", () => {
+    expect(CodexProviderConfigSchema.safeParse({ kind: "codex", sandboxMode: "none" }).success).toBe(false);
+    expect(CodexProviderConfigSchema.safeParse({ kind: "codex", thinking: { budgetTokens: 10 } }).success).toBe(false);
+    expect(CodexProviderConfigSchema.safeParse({ kind: "codex", options: { apiKey: "x" } }).success).toBe(false);
+    expect(CodexProviderConfigSchema.safeParse({ kind: "codex", outputRepairs: 3 }).success).toBe(false);
+  });
+});
+
+describe("codexPath", () => {
+  it("accepts a path and refuses an empty one", () => {
+    expect(CodexProviderConfigSchema.safeParse({ kind: "codex", codexPath: "/usr/local/bin/codex" }).success).toBe(true);
+    expect(CodexProviderConfigSchema.safeParse({ kind: "codex", codexPath: "" }).success).toBe(false);
   });
 });

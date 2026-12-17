@@ -53,6 +53,10 @@ export function offlineProviderValidations(spec: GraphSpec): ProviderValidation[
     if (cfg?.kind === "cursor") {
       out.set(name, { name, capabilities: { path: "sdk", toolCalling: true, mcp: true, imageInput: true, thinking: ["modelParams"], nativeToolGating: false, nativeTools: "always" } });
     }
+    if (cfg?.kind === "codex") {
+      // Codex runs its own tools; flowgraph tools and MCP servers never reach it.
+      out.set(name, { name, capabilities: { path: "sdk", toolCalling: false, mcp: false, imageInput: true, thinking: ["effort"], nativeToolGating: false, nativeTools: "always" } });
+    }
     if (cfg?.kind === "cli") {
       out.set(name, { name, capabilities: cliProviderCapabilities(cfg.vendor as CliVendor, { strict: cfg.strict }) });
     }

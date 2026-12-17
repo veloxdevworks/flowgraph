@@ -57,6 +57,7 @@ export {
 export {
   createCliProvider,
   detectLocalCli,
+  detectLocalCliSync,
   defaultBinaryFor,
   cliVendorForProviderKind,
   apiKeyEnvForProviderKind,

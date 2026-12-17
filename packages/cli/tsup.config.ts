@@ -9,10 +9,12 @@ export default defineConfig([
     external: [
       "@flowgraph/provider-claude",
       "@flowgraph/provider-cursor",
+      "@flowgraph/provider-codex",
       "@flowgraph/provider-deepagents",
       "@flowgraph/tui",
       "@anthropic-ai/claude-agent-sdk",
       "@cursor/sdk",
+      "@openai/codex-sdk",
     ],
   },
   {
@@ -23,10 +25,12 @@ export default defineConfig([
     external: [
       "@flowgraph/provider-claude",
       "@flowgraph/provider-cursor",
+      "@flowgraph/provider-codex",
       "@flowgraph/provider-deepagents",
       "@flowgraph/tui",
       "@anthropic-ai/claude-agent-sdk",
       "@cursor/sdk",
+      "@openai/codex-sdk",
     ],
   },
 ]);

@@ -68,5 +68,9 @@ describe("with.thinking", () => {
     expect(diags(graph({ effort: "high" }, { p: { kind: "cursor" } }))).toEqual([
       expect.objectContaining({ severity: "error", path: "nodes.think.with.thinking.effort" }),
     ]);
+    expect(diags(graph({ effort: "max" }, { p: { kind: "codex" } }))).toEqual([]);
+    expect(diags(graph({ budgetTokens: 10 }, { p: { kind: "codex" } }))).toEqual([
+      expect.objectContaining({ severity: "error", path: "nodes.think.with.thinking.budgetTokens" }),
+    ]);
   });
 });

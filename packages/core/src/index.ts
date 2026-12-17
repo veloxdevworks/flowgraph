@@ -365,6 +365,7 @@ export {
   parseDryRunFixture,
   createCliProvider,
   detectLocalCli,
+  detectLocalCliSync,
   defaultBinaryFor,
   cliVendorForProviderKind,
   apiKeyEnvForProviderKind,

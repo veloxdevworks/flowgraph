@@ -34,6 +34,32 @@ function browserWebSocket(url: string, token: string, providerId: string): WebSo
   return new WebSocket(url, [`openai-insecure-api-key.${token}`, "realtime"]);
 }
 
+/** xAI keeps the flat shape; OpenAI GA nests audio settings and requires `session.type`. */
+export function sessionConfig(
+  provider: string,
+  c: { voice: string; instructions: string; vad: boolean; tools: readonly FacilitatorToolDef[] },
+): Record<string, unknown> {
+  const turnDetection = c.vad ? { type: "server_vad", silence_duration_ms: 600 } : null;
+  if (provider === "openai") {
+    return {
+      type: "realtime",
+      instructions: c.instructions,
+      audio: {
+        input: { turn_detection: turnDetection, transcription: { model: "gpt-4o-mini-transcribe" } },
+        output: { voice: c.voice },
+      },
+      tools: c.tools,
+    };
+  }
+  return {
+    voice: c.voice,
+    instructions: c.instructions,
+    turn_detection: turnDetection,
+    input_audio_transcription: { model: "whisper-1" },
+    tools: c.tools,
+  };
+}
+
 export class WorkshopSession {
   private ws: WebSocket | null = null;
   private closed = false;
@@ -87,13 +113,7 @@ export class WorkshopSession {
       this.events.onOpen?.();
       this.send({
         type: "session.update",
-        session: {
-          voice,
-          instructions,
-          turn_detection: vad ? { type: "server_vad", silence_duration_ms: 600 } : null,
-          input_audio_transcription: { model: "whisper-1" },
-          tools,
-        },
+        session: sessionConfig(this.token.provider, { voice, instructions, vad, tools }),
       });
     });
     this.startLimitTimer();

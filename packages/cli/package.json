@@ -55,6 +55,7 @@
     "@flowgraph/checkpoint-postgres": "workspace:*",
     "@flowgraph/provider-claude": "workspace:*",
     "@flowgraph/provider-cursor": "workspace:*",
+    "@flowgraph/provider-codex": "workspace:*",
     "@flowgraph/provider-deepagents": "workspace:*",
     "@types/node": "^26.0.1",
     "tsup": "^8.5.1",

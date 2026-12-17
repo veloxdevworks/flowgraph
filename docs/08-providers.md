@@ -1,6 +1,6 @@
 # 08 — Providers (Agent-Node Backends)
 
-An **agent** node delegates its agent loop to a **provider**. flowgraph defines a **pluggable provider interface** first, then ships adapters as optional packages so you install only the backends your graphs reference. v1 targets three: **Claude Agent SDK**, **Cursor SDK**, and a generic **LangChain ChatModel** adapter (LangChain is also built into `@flowgraph/core` for convenience).
+An **agent** node delegates its agent loop to a **provider**. flowgraph defines a **pluggable provider interface** first, then ships adapters as optional packages so you install only the backends your graphs reference. v1 targets **Claude Agent SDK**, **Cursor SDK**, **OpenAI Codex SDK**, and a generic **LangChain ChatModel** adapter (LangChain is also built into `@flowgraph/core` for convenience).
 
 ## 1. Why an abstraction
 
@@ -12,7 +12,7 @@ An **agent** node delegates its agent loop to a **provider**. flowgraph defines 
 
 ```ts
 interface ProviderAdapter {
-  name: string;                                   // "claude" | "cursor" | "langchain" | ...
+  name: string;                                   // "claude" | "cursor" | "codex" | "langchain" | ...
   capabilities: ProviderCapabilities;
 
   /** Run an agent loop until completion or interrupt. */
@@ -144,7 +144,7 @@ config:
 
 Install the vendor package you reference (`@langchain/anthropic`, `@langchain/openai`, `@langchain/aws`, etc.) and set the API key env var (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, …). Ollama needs no key; set `baseUrl` if not localhost.
 
-**Keys and `secrets:`.** A provider's `apiKeyEnv` must be listed in the graph's top-level `secrets:`; otherwise `flowgraph validate` and `compileGraph` report `SECRET_UNDECLARED` and the provider factory refuses to read it. A provider with a `baseUrl` and no `apiKeyEnv` sends the vendor's default key to that endpoint, so the default key (for example `ANTHROPIC_API_KEY` above) must be declared too. A provider with neither reads the vendor's default key without a declaration. Hosts building providers themselves pass the list as `secrets: spec.secrets` to `createLangChainProviderFromConfig`, `createClaudeProviderFromConfig` and `createCursorProviderFromConfig`.
+**Keys and `secrets:`.** A provider's `apiKeyEnv` must be listed in the graph's top-level `secrets:`; otherwise `flowgraph validate` and `compileGraph` report `SECRET_UNDECLARED` and the provider factory refuses to read it. A provider with a `baseUrl` and no `apiKeyEnv` sends the vendor's default key to that endpoint, so the default key (for example `ANTHROPIC_API_KEY` above) must be declared too. A provider with neither reads the vendor's default key without a declaration. Hosts building providers themselves pass the list as `secrets: spec.secrets` to `createLangChainProviderFromConfig`, `createClaudeProviderFromConfig`, `createCursorProviderFromConfig` and `createCodexProviderFromConfig`.
 
 **AWS Bedrock** (`vendor: bedrock`): use an [inference-profile model ID](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-support.html) (e.g. `us.anthropic.claude-sonnet-4-20250514-v1:0`), set `region` on the provider entry, and authenticate via the AWS default credential chain — `AWS_PROFILE` / `~/.aws` files, or `AWS_ACCESS_KEY_ID` + `AWS_SECRET_ACCESS_KEY` (+ optional `AWS_SESSION_TOKEN`). There is no single API-key env for Bedrock. Note: the LangChain adapter constructs the chat model from the provider entry's `model` at build time and ignores per-node `model:` / `req.model` for LangChain vendors.
 
@@ -200,7 +200,7 @@ providers:
     # inheritEnv: [AWS_REGION, AWS_PROFILE]   # extra host variables (see below)
 ```
 
-**Explicit backend:** `claude`, `cursor`, and `langchain` entries always use their declared SDK/API backend in the flowgraph CLI. An installed CLI does not change credential selection or billing. Choose `kind: cli` when local-agent execution is intended. A host may still fall back to a local CLI for those kinds (Flowgraph Desktop does when no API key is set); such an entry takes the same settings under `cliFallback: { strict, timeoutMs, binary, inheritEnv }`.
+**Explicit backend:** `claude`, `cursor`, `codex`, and `langchain` entries always use their declared SDK/API backend in the flowgraph CLI. An installed CLI does not change credential selection or billing. Choose `kind: cli` when local-agent execution is intended. A host may still fall back to a local CLI for those kinds (Flowgraph Desktop does when no API key is set); such an entry takes the same settings under `cliFallback: { strict, timeoutMs, binary, inheritEnv }`.
 
 **What reaches the CLI.** The CLI provider is single-shot (prompt → text) and the installed CLI runs its own agent loop. flowgraph passes what each CLI accepts:
 
@@ -253,7 +253,7 @@ The flowgraph CLI passes `inheritEnv` for `kind: cli`. A host that builds CLI pr
 
 ### Capabilities and lint
 
-Every adapter declares what it supports in `capabilities`: `path` (`sdk`, `api` or `cli`), `toolCalling`, `mcp`, `builtinTools`, `structuredOutput`, `imageInput`, `thinking` (the `with.thinking` fields it maps), `sandboxProfiles`, `nativeToolGating` (whether its native tools pass flowgraph's approval gate; `false` on Claude, Cursor and the CLI providers, unset where every tool goes through `invokeTool`), `nativeTools` (`"always"` when its own tools run whatever the node lists, as on Cursor and the CLI providers; `"listed"` or unset when only the builtins the node lists), and `bestEffort`. `flowgraph validate` and `compileGraph` check each agent node against its provider: a sandbox, thinking field or image the provider cannot honor is an error, or a warning on a best-effort provider; tools it cannot take are a warning; approval it cannot enforce is always an error (`APPROVAL_UNSUPPORTED`, above). Offline validation knows the built-in kinds without loading their packages (`claude`, `cursor` and `langchain` take images; `kind: cli` takes none).
+Every adapter declares what it supports in `capabilities`: `path` (`sdk`, `api` or `cli`), `toolCalling`, `mcp`, `builtinTools`, `structuredOutput`, `imageInput`, `thinking` (the `with.thinking` fields it maps), `sandboxProfiles`, `nativeToolGating` (whether its native tools pass flowgraph's approval gate; `false` on Claude, Cursor, Codex and the CLI providers, unset where every tool goes through `invokeTool`), `nativeTools` (`"always"` when its own tools run whatever the node lists, as on Cursor, Codex and the CLI providers; `"listed"` or unset when only the builtins the node lists), and `bestEffort`. `flowgraph validate` and `compileGraph` check each agent node against its provider: a sandbox, thinking field or image the provider cannot honor is an error, or a warning on a best-effort provider; tools it cannot take are a warning; approval it cannot enforce is always an error (`APPROVAL_UNSUPPORTED`, above). Offline validation knows the built-in kinds without loading their packages (`claude`, `cursor`, `codex` and `langchain` take images; `kind: cli` takes none).
 
 ## 3. Adapter: Claude (`@flowgraph/provider-claude`)
 
@@ -396,6 +396,54 @@ nodes:
       prompt: "Refactor {{ state.module }} to remove the deprecated API."
 ```
 
+## 4a. Adapter: Codex (`@flowgraph/provider-codex`)
+
+```yaml
+providers:
+  codex:
+    kind: codex
+    model: gpt-5-codex
+    sandboxMode: read-only       # read-only (default) | workspace-write | danger-full-access
+    apiKeyEnv: CODEX_API_KEY     # optional override; must be listed in secrets:
+    thinking: { effort: high }   # optional default; `max` runs as `xhigh`
+    outputRepairs: 1             # 0-2, default 2
+    codexPath: /opt/bin/codex    # optional; default: bundled binary, else `codex` on PATH
+```
+
+Wraps `@openai/codex-sdk`, which starts the `codex` CLI per turn and reads its JSONL events (`Codex.startThread`, `Thread.runStreamed`). Install `@flowgraph/provider-codex` and `@openai/codex-sdk`.
+
+**Binary.** The `codex` binary is found in this order: `codexPath` (SDK `codexPathOverride`), the binary bundled with `@openai/codex` when it is installed (npm users), then `codex` on PATH (the user's own CLI, found with the same detection as `kind: cli`). With none of them, a run fails before any turn with `PROVIDER_BINARY_MISSING` (not retryable) and `validate()` warns; install Codex (`npm i -g @openai/codex` or `brew install codex`) or set `codexPath`. Hosts that do not ship the ~400 MB native binary (such as Flowgraph Desktop) rely on the last two.
+
+ This is the SDK backend; `kind: cli` with `vendor: codex` still runs `codex exec` directly and is unchanged. `cliFallback` takes the `codex` CLI settings like the other SDK kinds.
+
+**Auth.** The key is `apiKeyEnv`, else `CODEX_API_KEY`, then `OPENAI_API_KEY`, and is handed to the SDK as `apiKey` (the CLI sees it as `CODEX_API_KEY`). With no key the adapter still runs, and the Codex CLI uses its own login (`codex login`); `validate()` warns about it. The Codex process gets an explicit environment (the same allowlist as `kind: cli` with `vendor: codex`), not the whole host environment.
+
+**Mapping.**
+
+| `AgentRequest` | Codex SDK |
+|---|---|
+| `prompt`, `system` | Turn input. The SDK has no system-prompt option, so `system` is put before the prompt in the same text |
+| `images` | Written to a temp directory for the call, passed as `{ type: "local_image", path }`, removed afterwards (first turn only) |
+| `schema` | `outputSchema` (native), then checked with the engine's validator; up to `outputRepairs` follow-up turns on the same thread. `with.schema` has to be acceptable to the OpenAI structured-output API (for example `additionalProperties: false`) |
+| `model` | `ThreadOptions.model` |
+| `thinking.effort` | `modelReasoningEffort` (`max` becomes `xhigh`; Codex has no higher level). `mode`, `budgetTokens` and `modelParams` are refused |
+| workspace / `cwd` | `workingDirectory`, with `skipGitRepoCheck: true` |
+| abort | The run's `AbortSignal` is passed to the SDK, which kills the Codex process |
+| usage | `turn.completed.usage`: `input_tokens` minus cached tokens, `output_tokens`, and cache read/write counts, per turn. Tokens only: add the model to `runtime.budget.prices` for `maxUSD` (`BUDGET_USD_UNPRICED`) |
+| events | Shell, file changes, MCP calls and web searches become `agent.tool.call` / `agent.tool.result` and steps; agent messages and reasoning become steps |
+
+`sandboxMode` defaults to `read-only` (it is always passed, so a user's `~/.codex/config.toml` cannot widen it), and the approval policy is `never`, as nobody can answer a prompt in a headless run.
+
+**Not supported.** The SDK has no tool callback, no approval hook and no per-thread MCP wiring, so:
+
+- Flowgraph tools (`function`, `skill`, `node`, `mcp` entries in `with.tools`) cannot be given to Codex. `validate()` reports an error and the node is refused at run time with `PROVIDER_TOOLS_UNSUPPORTED`, before any turn. `builtin` lists are only a warning: Codex keeps its own shell, file edits and search whatever the node lists, bounded by `sandboxMode`.
+- Codex's own tool calls never pass `agent:beforeToolCall` or `permission: ask` (`nativeToolGating: false`, `nativeTools: "always"`), so such a node is refused (`APPROVAL_UNSUPPORTED`), as on Cursor and the CLI providers. `permission: deny` is not enforced.
+- Sandbox profiles are refused (`SANDBOX_UNSUPPORTED`); only Codex's coarse `sandboxMode` applies.
+- `maxSteps` and `maxTokens` are not passed, and history is rendered into the prompt text (no chat turns).
+- MCP servers can only come from the user's own Codex config (`~/.codex/config.toml`), outside flowgraph's control.
+
+For tool-gated work, use `claude` or `langchain`.
+
 ## 5. Adapter: LangChain (built into `@flowgraph/core`)
 
 The "works with any model" baseline. Wraps a LangChain `ChatModel` (`@langchain/anthropic`, `@langchain/openai`, etc.) and implements the agent loop with bound tools (`bindTools`) + a tool-execution cycle, or delegates to LangGraph's prebuilt ReAct agent. `schema` uses `withStructuredOutput`. A node `model` override and `with.maxTokens` are applied to a new instance of the chat model's class, built from the fields the original was constructed with (`ChatOpenAI`, `ChatAnthropic` and the other LangChain chat models read both from constructor fields, not call options). Tool binding and `withStructuredOutput` start from that instance. For a model that cannot be rebuilt this way, pass `withModelOverrides` to `createLangChainProvider`; otherwise the overrides go as call options, which chat model clients may ignore, and compile warns for each node that sets them. No provider-native `builtin` tools (`validate()` warns if requested); skills/nodes/MCP work as `StructuredTool`s.
@@ -422,7 +470,7 @@ nodes:
 ## 6. Selection, defaults, and validation
 
 - Provider and model come only from the node's top-level `provider` / `model` fields plus `config.defaults`. Model choice is the node `model`, then the provider's own model, then `config.defaults.model` only when the node uses `config.defaults.provider`. `config.defaults.model` without `config.defaults.provider` is ignored, and validate warns about it. A default model does not replace another provider's model. Retry and timeout are not part of `config.defaults`: use `runtime.retry` / `runtime.timeoutDefault`, or set `retry` / `timeout` on the node.
-- On `flowgraph run`, the CLI reads `providers:` from the graph YAML, constructs LangChain adapters from the built-in core provider, or lazy-loads `@flowgraph/provider-claude` / `@flowgraph/provider-cursor` by `kind`, and passes them to `compileGraph({ providers })`. Missing vendor packages or API keys fail fast with install/env hints.
+- On `flowgraph run`, the CLI reads `providers:` from the graph YAML, constructs LangChain adapters from the built-in core provider, or lazy-loads `@flowgraph/provider-claude` / `@flowgraph/provider-cursor` / `@flowgraph/provider-codex` by `kind`, and passes them to `compileGraph({ providers })`. Missing vendor packages or API keys fail fast with install/env hints.
 - `validate()` runs at compile time and during `flowgraph validate`: unknown model (when the provider lists known ids), builtin tools unsupported by the provider, or other options the provider cannot honor ⇒ diagnostics before any model call. Compile errors stop compilation; compile warnings are logged, listed on `compiled.diagnostics`, and included in every run result's `issues`. Offline, `flowgraph validate` checks LangChain entries in `providers:` (known model from `model`, builtin tools) and calls `validate()` on providers registered in the process, without loading vendor packages or calling the network. A node `model` override and `with.maxTokens` are forwarded by the LangChain adapter; providers that cannot honor an option must report it from `validate()` instead of ignoring it.
 
 ## 7. Registering a custom provider (`kind: plugin`)
@@ -493,6 +541,7 @@ The compiler validates `options` against the plugin's `optionsSchema` / `validat
 | LangChain / Bedrock | `@flowgraph/core` (built-in) + `@langchain/aws` | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` / `AWS_SESSION_TOKEN`, or `AWS_PROFILE` | `vendor: bedrock`, `region`, inference-profile `model` ID |
 | Claude Agent SDK | `@flowgraph/provider-claude` | `ANTHROPIC_API_KEY` | `apiKeyEnv`, `permissionMode`, `cwd`, `thinking` (`mode`, `budgetTokens`, `effort`) in `providers.claude` |
 | Cursor SDK | `@flowgraph/provider-cursor` | `CURSOR_API_KEY` | `apiKeyEnv`, `runtime: local\|cloud`, `thinking`, `outputRepairs` |
+| Codex SDK | `@flowgraph/provider-codex` | `CODEX_API_KEY` (then `OPENAI_API_KEY`; or the Codex CLI login) | `apiKeyEnv`, `sandboxMode`, `thinking.effort`, `outputRepairs` |
 
 MCP OAuth tokens (`.flowgraph/mcp-oauth/`) and LLM API keys are independent. For MCP setup, OAuth flows, and CI patterns, see [15 — MCP operations](./15-mcp-operations.md).
 
@@ -500,7 +549,7 @@ MCP OAuth tokens (`.flowgraph/mcp-oauth/`) and LLM API keys are independent. For
 
 Adapters may report `costUSD`; media providers may also supply pre-call estimates. The runtime ships no vendor prices; for providers that report tokens only, the graph can list its own rates in `runtime.budget.prices` (see [Prices for providers that report tokens only](07-runtime-and-execution.md#prices-for-providers-that-report-tokens-only)).
 
-**LangChain vendors (including Bedrock):** the adapter records tokens after every real model call, including native structured finalization, before executing tools. It does not populate `costUSD`; list the model's rates in `runtime.budget.prices` (see [Prices for providers that report tokens only](07-runtime-and-execution.md#prices-for-providers-that-report-tokens-only)) so `maxUSD` can cap it. Offline validation emits `BUDGET_USD_UNPRICED` when a LangChain or Cursor node (including a configured alias) uses `budget.maxUSD` and neither its model nor its provider has a price; runtime accounting also warns about unpriced calls. An unpriced call never becomes a known zero-dollar call.
+**LangChain vendors (including Bedrock):** the adapter records tokens after every real model call, including native structured finalization, before executing tools. It does not populate `costUSD`; list the model's rates in `runtime.budget.prices` (see [Prices for providers that report tokens only](07-runtime-and-execution.md#prices-for-providers-that-report-tokens-only)) so `maxUSD` can cap it. Offline validation emits `BUDGET_USD_UNPRICED` when a LangChain, Cursor or Codex node (including a configured alias) uses `budget.maxUSD` and neither its model nor its provider has a price; runtime accounting also warns about unpriced calls. An unpriced call never becomes a known zero-dollar call.
 
 ## 10. Agent completion and retries
 

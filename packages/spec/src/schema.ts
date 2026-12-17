@@ -1636,7 +1636,7 @@ export const ClaudePermissionModeSchema = z.enum([
 ]);
 
 /**
- * The only keys `providers.<claude|cursor>.options` may carry. Everything the
+ * The only keys `providers.<claude|cursor|codex>.options` may carry. Everything the
  * adapters read is a typed field; the bag is not forwarded to the SDK, so keys
  * such as `apiKey` or `permissionMode` cannot be smuggled in through it.
  */
@@ -1668,6 +1668,26 @@ export const CursorProviderConfigSchema = z.object({
   apiKeyEnv: z.string().optional(),
   /** Default reasoning control for this provider's nodes; `with.thinking` overrides it. */
   thinking: AgentThinkingFieldsSchema.pick({ modelParams: true }).strict().optional(),
+  /** Follow-up turns spent repairing output that fails `with.schema` (0–2, default 2). */
+  outputRepairs: z.number().int().min(0).max(2).optional(),
+  options: AgentProviderOptionsSchema.optional(),
+  cliFallback: CliFallbackSchema.optional(),
+});
+
+export const CodexSandboxModeSchema = z.enum(["read-only", "workspace-write", "danger-full-access"]);
+
+export const CodexProviderConfigSchema = z.object({
+  kind: z.literal("codex"),
+  model: z.string().optional(),
+  cwd: z.string().optional(),
+  /** Env var holding the API key (default CODEX_API_KEY, then OPENAI_API_KEY). Without a key the Codex CLI's own login is used. */
+  apiKeyEnv: z.string().optional(),
+  /** Path to the `codex` binary (SDK `codexPathOverride`). Default: the bundled one if installed, else `codex` on PATH. */
+  codexPath: z.string().min(1).optional(),
+  /** Codex sandbox for its shell and file edits (default `read-only`). */
+  sandboxMode: CodexSandboxModeSchema.optional(),
+  /** Default reasoning effort for this provider's nodes; `with.thinking.effort` overrides it (`max` runs as `xhigh`). */
+  thinking: AgentThinkingFieldsSchema.pick({ effort: true }).strict().optional(),
   /** Follow-up turns spent repairing output that fails `with.schema` (0–2, default 2). */
   outputRepairs: z.number().int().min(0).max(2).optional(),
   options: AgentProviderOptionsSchema.optional(),
@@ -1717,6 +1737,7 @@ export const CoreProviderConfigSchema = z.discriminatedUnion("kind", [
   LangChainProviderConfigSchema,
   ClaudeProviderConfigSchema,
   CursorProviderConfigSchema,
+  CodexProviderConfigSchema,
   CliProviderConfigSchema,
   DeepAgentsProviderConfigSchema,
   PluginProviderConfigSchema,
@@ -2252,6 +2273,7 @@ export type ProviderConfig = z.infer<typeof CoreProviderConfigSchema>;
 export type LangChainProviderConfig = z.infer<typeof LangChainProviderConfigSchema>;
 export type ClaudeProviderConfig = z.infer<typeof ClaudeProviderConfigSchema>;
 export type CursorProviderConfig = z.infer<typeof CursorProviderConfigSchema>;
+export type CodexProviderConfig = z.infer<typeof CodexProviderConfigSchema>;
 export type CliProviderConfig = z.infer<typeof CliProviderConfigSchema>;
 export type DeepAgentsProviderConfig = z.infer<typeof DeepAgentsProviderConfigSchema>;
 export type PluginProviderConfig = z.infer<typeof PluginProviderConfigSchema>;
