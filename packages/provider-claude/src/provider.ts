@@ -657,11 +657,26 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
 
       // Flowgraph tool calls report their own events from invokeTool.
       const flowgraphToolUses = new Set<string>();
+      // What paid for the call. The init message's apiKeySource can name ANTHROPIC_API_KEY while the CLI sends its stored claude.ai login
+      // (an env key it was never told to approve): only a subscription sends rate_limit_event, so that is the evidence.
+      let apiKeySource: string | undefined;
+      let rateLimit: TokenUsage["rateLimit"];
       try {
         for await (const message of deps.query({ prompt: await claudePrompt(req, ctx), options: queryOptions })) {
           if (interrupt) break;
           if (!isRecord(message)) continue;
           const type = message["type"];
+          if (type === "system" && message["subtype"] === "init" && typeof message["apiKeySource"] === "string") {
+            apiKeySource = message["apiKeySource"];
+          } else if (type === "rate_limit_event" && isRecord(message["rate_limit_info"])) {
+            const info = message["rate_limit_info"];
+            rateLimit = {
+              ...(typeof info["rateLimitType"] === "string" ? { type: info["rateLimitType"] } : {}),
+              ...(typeof info["status"] === "string" ? { status: info["status"] } : {}),
+              ...(typeof info["utilization"] === "number" ? { utilization: info["utilization"] } : {}),
+              ...(typeof info["resetsAt"] === "number" ? { resetsAt: info["resetsAt"] } : {}),
+            };
+          }
           if (type === "assistant") {
             ctx.emit("step", message);
             const content = isRecord(message["message"]) ? (message["message"] as { content?: unknown }).content : undefined;
@@ -724,7 +739,13 @@ export function createClaudeProvider(options: ClaudeProviderOptions = {}): Provi
         output = { text: finalText ?? "" };
       }
 
-      if (usage) ctx.emit("usage", usage);
+      if (usage) {
+        if (apiKeySource !== undefined) usage.apiKeySource = apiKeySource;
+        if (rateLimit) usage.rateLimit = rateLimit;
+        if (rateLimit) usage.billing = "subscription";
+        else if (apiKeySource !== undefined && apiKeySource !== "none") usage.billing = "api-key";
+        ctx.emit("usage", usage);
+      }
 
       const agentResult: AgentResult = {
         output,
