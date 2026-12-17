@@ -86,6 +86,7 @@ Peer-depend on `core` plus one provider SDK.
 |---|---|
 | `@flowgraph/provider-claude` | Claude Agent SDK adapter |
 | `@flowgraph/provider-cursor` | Cursor SDK adapter |
+| `@flowgraph/provider-codex` | OpenAI Codex SDK adapter |
 
 ### Runtime plugins
 

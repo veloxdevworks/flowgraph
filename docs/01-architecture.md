@@ -117,6 +117,7 @@ flowgraph/                      (repo root)
     │  # Adapters — peer-dep on core + one provider SDK
     ├── provider-claude/       @flowgraph/provider-claude    — Claude Agent SDK adapter
     ├── provider-cursor/       @flowgraph/provider-cursor    — Cursor SDK adapter
+    ├── provider-codex/        @flowgraph/provider-codex     — OpenAI Codex SDK adapter
     │  # Runtime plugins — peer-dep on core + one optional capability
     ├── checkpoint-sqlite/     @flowgraph/checkpoint-sqlite  — durable file/sqlite checkpointer
     ├── checkpoint-postgres/   @flowgraph/checkpoint-postgres— durable pg checkpointer
@@ -144,7 +145,7 @@ testing ── (dev) ── all
 
 - `@flowgraph/spec` has **no runtime dependencies** (only Zod). It is importable by editor tooling and the future GUI to validate specs without pulling the engine.
 - `@flowgraph/core` depends on LangGraph.js, `@flowgraph/spec`, `@flowgraph/expr`, `@flowgraph/skills`. It contains the engine integration and all *deterministic* built-in nodes.
-- **Adapters and runtime plugins are separate packages** that `peerDependencies` on `@flowgraph/core` and on their heavy SDK or native driver (`@anthropic-ai/claude-agent-sdk`, `@cursor/sdk`, `better-sqlite3`/`pg`, `@opentelemetry/*`). A user installs only the packages they reference. The CLI lazy-loads them by name with a helpful "install `@flowgraph/provider-claude`" error if missing.
+- **Adapters and runtime plugins are separate packages** that `peerDependencies` on `@flowgraph/core` and on their heavy SDK or native driver (`@anthropic-ai/claude-agent-sdk`, `@cursor/sdk`, `@openai/codex-sdk`, `better-sqlite3`/`pg`, `@opentelemetry/*`). A user installs only the packages they reference. The CLI lazy-loads them by name with a helpful "install `@flowgraph/provider-claude`" error if missing.
 - If a new capability does **not** need an optional heavy/native dependency, it probably belongs inside `core`, not a new package. See [CONTRIBUTING.md](../CONTRIBUTING.md#adding-a-package).
 
 ## 6. Public API surface (programmatic)

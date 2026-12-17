@@ -130,6 +130,7 @@ MCP OAuth tokens are **independent** of LLM API keys. Agent nodes reuse the same
 | LangChain / Anthropic | `@flowgraph/core` + `@langchain/anthropic` | `ANTHROPIC_API_KEY` | `vendor: anthropic` in `providers` |
 | Claude Agent SDK | `@flowgraph/provider-claude` | `ANTHROPIC_API_KEY` | Optional `apiKeyEnv` override in YAML |
 | Cursor SDK | `@flowgraph/provider-cursor` | `CURSOR_API_KEY` | `runtime: local` or `cloud` |
+| Codex SDK | `@flowgraph/provider-codex` | `CODEX_API_KEY` | `sandboxMode` (no MCP: Codex has no per-node MCP wiring) |
 
 ### MCP auth (non-OAuth)
 

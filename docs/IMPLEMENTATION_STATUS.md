@@ -19,7 +19,7 @@ Last reviewed: Nested subgraph event forwarding (`scope.parentSpanId`) + Sprint 
 | Events + console/jsonl sinks | **Shipped** (nested subgraph events forward with `parentSpanId`) |
 | Hooks (YAML subset + guardrails) | **Shipped** (partial defaults) |
 | HITL + in-memory checkpointing | **Shipped** |
-| Providers: LangChain (in core), Claude, Cursor | **Shipped** |
+| Providers: LangChain (in core), Claude, Cursor, Codex | **Shipped** |
 | MCP hub (stdio, HTTP, OAuth) | **Shipped** (`@flowgraph/mcp` optional peer of CLI) |
 | Local FS tools + governance | **Shipped** (`@flowgraph/tools-fs` optional peer of CLI) |
 | SQLite checkpointing (CLI) | **Shipped** (`@flowgraph/checkpoint-sqlite` optional peer of CLI) |
