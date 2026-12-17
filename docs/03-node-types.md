@@ -1270,6 +1270,8 @@ The node is **interrupt-and-map only** — no side effects. Research belongs in 
 
 `voice` is a hint for the client. When a client asks `@flowgraph/server` for a voice token (`POST /voice/client-secrets`), the server only mints for models in its allowlist (`FLOWGRAPH_VOICE_ALLOWED_MODELS`, default each provider's default model) and refuses while REST auth is off unless `FLOWGRAPH_VOICE_ALLOW_UNAUTHENTICATED=1` is set. See the [server README](../packages/server/README.md#voice-tokens-post-voiceclient-secrets).
 
+`voice.provider: claude` (or `cascaded`) asks for voice without a realtime API: the host runs `VoiceFacilitator` from `@flowgraph/workshop-session` (speech-to-text, a text model such as Claude, text-to-speech) and mints no token. `isCascadedVoice(contract.voice)` detects it; `voice.model` and `voice.voice` are then read by the host when it builds its transcriber and synthesizer. The engine does not validate the provider value.
+
 Prefer cheap `hitl` `approve` / `review` when a single decision is enough. Use `workshop` when the human and facilitator need to think together against an agenda.
 
 ---

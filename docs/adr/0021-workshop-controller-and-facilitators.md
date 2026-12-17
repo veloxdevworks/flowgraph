@@ -78,8 +78,27 @@ full realtime voice stack.
 - A scripted fake human plus a fake `FacilitatorModel` can run a workshop end to end
   in CI.
 - `maxTurns` becomes enforceable (the controller tells the facilitator to wrap up).
-- The voice socket's `session.update` message has not been checked against the current
-  OpenAI / xAI realtime APIs; that is follow-up work, isolated in `WorkshopSession`.
+- The voice socket's `session.update` message was checked against OpenAI's GA realtime
+  reference (2026-12): OpenAI now gets `session.type: "realtime"` with `audio.input` /
+  `audio.output.voice`, no beta header is sent, and the default model is `gpt-realtime-2`.
+  The xAI payload has not been re-checked; the split lives in `sessionConfig`.
+
+## Addendum: cascaded voice for models without a realtime API
+
+Claude has no realtime speech API. `VoiceFacilitator` composes a `Transcriber`, a
+`TextFacilitator` (any `FacilitatorModel`, e.g. `anthropicModel`) and a new `Synthesizer`
+(`openAICompatibleSynthesizer`, `elevenLabsSynthesizer`): audio in, transcript, one text turn,
+reply spoken. It delegates every session rule to the controller through `TextFacilitator`,
+so finish refusal, limits, `toResume` and snapshot/restore are unchanged. It adds a
+"spoken aloud" style suffix to the system prompt and does not stream: latency is the sum of
+three calls, and the human cannot barge in. If synthesis fails the turn still returns, with
+`synthesisError`, because the model turn has already changed the session.
+
+The `voice.provider` hint is a free string in the spec, so `claude` (or `cascaded`) needs no spec
+change; `isCascadedVoice(contract.voice)` tells a host to build a `VoiceFacilitator` instead of
+minting a realtime token. The three vendor keys stay on the host that runs the facilitator. The
+server gets no transcribe or synthesize endpoints: a remote browser client would need a
+binary upload route and per-turn billing guards, which is a separate decision.
 
 ## References
 

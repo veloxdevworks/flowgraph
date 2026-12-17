@@ -46,6 +46,38 @@ const transcriber = openAICompatibleTranscriber({ apiKey, model: "<stt model>" }
 const text = await transcriber.transcribe(wavBytes, { mimeType: "audio/wav", prompt: transcriptionPrompt(contract) });
 ```
 
+## Voice with a text model (cascaded)
+
+Claude has no realtime speech API, so `VoiceFacilitator` chains speech-to-text, one `TextFacilitator`
+turn, and text-to-speech. It delegates to `TextFacilitator`, so finish refusal, limits, `toResume` and
+snapshot/restore behave exactly as in text mode. Keys stay on the host.
+
+```ts
+import {
+  WorkshopController, VoiceFacilitator, anthropicModel, isCascadedVoice,
+  openAICompatibleTranscriber, openAICompatibleSynthesizer, elevenLabsSynthesizer,
+} from "@flowgraph/workshop-session";
+
+if (isCascadedVoice(contract.voice)) { // voice.provider: claude | cascaded
+  const synthesizer = openAICompatibleSynthesizer({ apiKey, model: "<tts model>", voice: "<voice>" });
+  // or: elevenLabsSynthesizer({ apiKey, voiceId: "<voice id>", model: "<optional model>" })
+  const f = new VoiceFacilitator(new WorkshopController(contract), anthropicModel({ apiKey: anthropicKey, model: "<model id>" }), {
+    transcriber: openAICompatibleTranscriber({ apiKey, model: "<stt model>" }),
+    synthesizer,
+  });
+  let turn = await f.start();                 // { transcript, reply, audio?, ended }
+  play(turn.audio);                           // { audio: Uint8Array, mimeType }
+  while (!f.controller.ended) {
+    turn = await f.sendAudio(await recordUtterance(), "audio/wav");
+    if (turn.noSpeech) continue;              // nothing recognized; the model was not called
+    play(turn.audio);                         // synthesisError set and audio absent: show turn.reply instead
+  }
+}
+```
+
+There is no streaming or barge-in; each turn is three sequential calls. `/v1/audio/speech` limits input
+length per request, so keep replies short (the facilitator is told to).
+
 ## Form editing
 
 ```ts
@@ -71,6 +103,9 @@ await facilitator.start(); // resumes
 ```
 
 ## Realtime voice
+
+OpenAI sessions use the GA `session.update` shape (`type: "realtime"`, nested `audio.input` /
+`audio.output`); default model `gpt-realtime-2`. xAI keeps the flat shape.
 
 ```ts
 const session = new WorkshopSession(token, contract, events, undefined, { controller });
