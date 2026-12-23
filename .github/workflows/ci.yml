@@ -6,14 +6,28 @@ on:
   # Include stacked batch PRs as well as PRs targeting main.
   pull_request:
 
+permissions:
+  contents: read
+
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # One in-flight run per branch or pull request. A newer commit cancels the
+  # previous run for that same ref. Tag refs use github.ref, and
+  # cancel-in-progress stays false for them so a release-tag run is not canceled.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
   ci:
     name: Build, Typecheck, Test
-    runs-on: ubuntu-latest
+    # Public repo: fork PRs must not run untrusted code on self-hosted atlas.
+    # Same-repo PRs, pushes to main, and Dependabot (same repository) still run.
+    # Do not fall back to a GitHub-hosted runner for forks.
+    if: >-
+      github.event_name != 'pull_request'
+      || github.event.pull_request.head.repo.full_name == github.repository
+    # Postgres service containers need Docker on the runner.
+    runs-on: [self-hosted, atlas, docker]
+    timeout-minutes: 30
     strategy:
       matrix:
         # pnpm@11 (packageManager) requires Node >= 22.13
@@ -29,21 +43,26 @@ jobs:
           POSTGRES_PASSWORD: postgres
           POSTGRES_DB: flowgraph_test
         ports:
-          - 5432:5432
+          # Random host port: atlas runners share a machine, so a fixed
+          # 5432 mapping would collide across concurrent jobs.
+          - 5432/tcp
         options: >-
           --health-cmd "pg_isready -U postgres"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
 
-    env:
-      FLOWGRAPH_TEST_POSTGRES_URL: postgres://postgres:postgres@localhost:5432/flowgraph_test
-
     steps:
       - uses: actions/checkout@v4
 
+      - name: Point PostgreSQL tests at this job's service port
+        run: |
+          echo "FLOWGRAPH_TEST_POSTGRES_URL=postgres://postgres:postgres@127.0.0.1:${{ job.services.postgres.ports['5432'] }}/flowgraph_test" >> "$GITHUB_ENV"
+
       - name: Install pnpm
         uses: pnpm/action-setup@v4
+        with:
+          dest: ${{ runner.temp }}/setup-pnpm # atlas runners share a home directory
 
       - name: Setup Node ${{ matrix.node-version }}
         uses: actions/setup-node@v4
