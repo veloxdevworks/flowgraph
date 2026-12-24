@@ -14,7 +14,8 @@ export const AgentFrontMatterSchema = z.object({
    * Memory defaults for every agent node that uses this definition (recall,
    * remember, tools). A node's own `with.memory` fields override these.
    */
-  memory: AgentMemorySchema.optional(),
+  // A node's own notes belong to the node, not to every node using the agent.
+  memory: AgentMemorySchema.omit({ node: true }).optional(),
   /** What the agent expects as input, in a sentence or two (shown in the library and the try-it panel). */
   input: z.string().optional(),
   /** Default provider (a `providers:` name). A node's `provider` overrides it. */

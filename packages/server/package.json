@@ -49,6 +49,7 @@
     }
   },
   "devDependencies": {
+    "@flowgraph/testing": "workspace:*",
     "@flowgraph/checkpoint-sqlite": "workspace:*",
     "@types/node": "^26.0.1",
     "tsup": "^8.5.1",

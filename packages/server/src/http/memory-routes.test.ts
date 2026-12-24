@@ -4,12 +4,16 @@ import * as path from "node:path";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  assertNodeNotesSupported,
   createHttpMemoryClient,
   createScopedMemory,
   defaultMemoryPolicy,
+  MEMORY_DEFAULT_LIMITS,
+  nodeTuple,
   tupleForScope,
   type MemoryWriteNotice,
 } from "@flowgraph/core";
+import { describeNodeNotesConformance, withoutNodeNotes } from "@flowgraph/testing/node-notes-conformance";
 import { createHttpServer } from "./app.js";
 import { RunService } from "../run-service.js";
 import type { ServerConfig } from "../types.js";
@@ -99,5 +103,26 @@ describe("/v1/memory routes", () => {
   it("answers 404 when the server keeps no durable memory", async () => {
     const client = await boot(undefined);
     await expect(client.backend.get(tupleForScope(binding, "org"), "k")).rejects.toMatchObject({ code: "MEMORY_NOT_CONFIGURED" });
+  });
+});
+
+describeNodeNotesConformance("over HTTP", async () => ({ backend: (await boot({ backend: "sqlite", identity })).backend }));
+
+describe("node notes on a server", () => {
+  const node = { org: "acme", project: "acme/web", graph: "g", key: "hair" };
+
+  it("undoes a note on the server", async () => {
+    const client = await boot({ backend: "sqlite", identity });
+    const r = await client.backend.write({ kind: "put", tuple: nodeTuple(node), key: "usage@any", value: "v1", capturePrevious: true, limits: MEMORY_DEFAULT_LIMITS });
+    expect(await client.undo(r.undoId!)).toMatchObject({ outcome: "deleted", scope: "node" });
+  });
+
+  it("refuses a server from before node notes, and does not mistake a failure for one", async () => {
+    const answer = (status: number) => createHttpMemoryClient({ baseUrl: "http://old.test", fetch: async () => new Response(JSON.stringify({ error: "x" }), { status }) }).backend;
+    await expect(assertNodeNotesSupported(answer(404))).rejects.toMatchObject({ code: "MEMORY_NODE_UNSUPPORTED" });
+    await expect(assertNodeNotesSupported(answer(500))).rejects.toMatchObject({ code: "MEMORY_BACKEND_UNAVAILABLE" });
+    const client = await boot({ backend: "sqlite", identity });
+    await expect(assertNodeNotesSupported(withoutNodeNotes(client.backend))).rejects.toMatchObject({ code: "MEMORY_NODE_UNSUPPORTED" });
+    await expect(assertNodeNotesSupported(client.backend)).resolves.toBeUndefined();
   });
 });

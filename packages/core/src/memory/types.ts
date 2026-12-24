@@ -32,6 +32,14 @@ export const MEMORY_PINNED_ATTR = "pinned";
 /** Reads refresh an item's last-read time at most this often (ms). */
 export const MEMORY_READ_TOUCH_MS = 3_600_000;
 export const AGENT_SCOPE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+/**
+ * `project` prefix of node-note rows (see node-notes.ts): (org, project
+ * "@node:<project>", graph "<flow>#<node key>"). No run can be bound to such a
+ * project, so nothing but the checked read path reaches them.
+ */
+export const NODE_NOTES_PROJECT_PREFIX = "@node:";
+/** What a stored row belongs to: a memory scope, or `node` for an agent node's own notes. */
+export type StoredMemoryScope = MemoryScopeName | "node";
 /** Scopes stored in the memory backend (every scope but `run`). */
 export type DurableMemoryScopeName = Exclude<MemoryScopeName, "run">;
 
@@ -100,7 +108,8 @@ export type MemoryErrorCode =
   | "MEMORY_IDEMPOTENCY_CONFLICT"
   | "MEMORY_UNDO_NOT_FOUND"
   | "MEMORY_UNDO_CONFLICT"
-  | "MEMORY_PROPOSAL_NOT_FOUND";
+  | "MEMORY_PROPOSAL_NOT_FOUND"
+  | "MEMORY_NODE_UNSUPPORTED";
 
 export class MemoryError extends Error {
   readonly code: MemoryErrorCode;
@@ -336,6 +345,12 @@ export interface MemoryBackend {
    * `capturePrevious` come back with {@link MemoryWriteResult.undoId}.
    */
   readonly recordsUndo?: boolean | undefined;
+  /**
+   * Whether this backend keeps node notes apart from flow memory. Absent means
+   * no: `with.memory.node` is refused rather than stored where reads would
+   * skip the hash check.
+   */
+  supportsNodeNotes?(): Promise<boolean>;
   get(tuple: MemoryTuple, key: string, now?: number): Promise<MemoryRow | null>;
   list(tuple: MemoryTuple, opts?: MemoryListOptions): Promise<MemoryRow[]>;
   write(op: MemoryWriteOp): Promise<MemoryWriteResult>;

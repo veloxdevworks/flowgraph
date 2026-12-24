@@ -22,6 +22,7 @@ import {
   type MemoryTuple,
   type MemoryWriteKind,
   type MemoryWriteOp,
+  type StoredMemoryScope,
 } from "./types.js";
 
 export interface MemoryWriteOptions {
@@ -191,7 +192,8 @@ export interface MemoryOpSource {
 /** What a committed write reports to {@link MemoryOpSource.onWrite}. */
 export interface MemoryWriteNotice {
   op: MemoryWriteKind;
-  scope: MemoryScopeName;
+  /** `node` for a node's own notes (with.memory.node). */
+  scope: StoredMemoryScope;
   key: string;
   /** Version after the write; 0 after a delete of a missing key. */
   version: number;

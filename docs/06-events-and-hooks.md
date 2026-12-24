@@ -61,6 +61,7 @@ agent.step                         // each agent loop iteration
 agent.tool.call    agent.tool.result
 agent.token        // streaming token/chunk (when streaming enabled)
 agent.usage        // token/cost accounting
+memory.notes                         // an agent node's own notes, checked before the run: { key, current, shown, outdated: [{ name, reasons }] }
 memory.recall      memory.write      // memory read into a prompt / a committed long-term write (no value; `undoId` when the host keeps an undo journal)
 memory.proposal                      // an agent write to org scope queued for review (no value)
 skill.preflight          skill.start     skill.end          skill.error

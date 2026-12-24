@@ -55,7 +55,24 @@ export function memoryLintDiagnostics(spec: GraphSpec): Diagnostic[] {
     }
   }
 
+  const noteKeys = new Map<string, string>();
   walkNodes(spec, (node, path) => {
+    if ((node as { type?: unknown }).type === "agent") {
+      const own = ((node as { with?: { memory?: { node?: { key?: unknown } } } }).with?.memory?.node ?? {}).key;
+      if (typeof own === "string") {
+        const id = String((node as { id?: unknown }).id ?? "?");
+        const other = noteKeys.get(own);
+        if (other === undefined) noteKeys.set(own, id);
+        else {
+          out.push({
+            severity: "error",
+            code: "MEMORY_NODE_KEY_DUPLICATE",
+            message: `agent nodes "${other}" and "${id}" both keep notes under with.memory.node.key "${own}"; give each its own key`,
+            path: `${path}.with.memory.node.key`,
+          });
+        }
+      }
+    }
     if ((node as { type?: unknown }).type === "agent") {
       out.push(...agentMemoryDiagnostics(spec, node as Record<string, unknown>, path));
       return;
@@ -144,7 +161,7 @@ function agentMemoryDiagnostics(spec: GraphSpec, node: Record<string, unknown>, 
       search === true ||
       (!!search && typeof search === "object" && !(Array.isArray((search as Record<string, unknown>)["scopes"]) &&
         ((search as Record<string, unknown>)["scopes"] as unknown[]).every((s) => s === "run")));
-    if (longTermRecall || longTermWrites || longTermSearch) {
+    if (longTermRecall || longTermWrites || longTermSearch || am["node"] !== undefined) {
       out.push({
         severity: "error",
         code: "MEMORY_NOT_CONFIGURED",

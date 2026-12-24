@@ -6,6 +6,8 @@ export {
   isMemoryScopeName,
   normalizeSubjectKey,
   tupleKey,
+  nodeTuple,
+  nodeOfTuple,
   SUBJECT_TYPE_RE,
   type MemoryBinding,
 } from "./scope.js";
@@ -88,6 +90,16 @@ export {
   type RecallResult,
   type RecallBlockStats,
 } from "./recall.js";
+export {
+  assertNodeNotesSupported,
+  checkNote,
+  listNodeNotes,
+  NODE_NOTE_DEP,
+  NODE_NOTES_PER_NODE,
+  type NodeNote,
+  type ToolHashes,
+} from "./node-notes.js";
+export { hashToolFiles, type ToolHash } from "./tool-hash.js";
 export {
   createInMemoryGraphNameRegistry,
   checkGraphNameArgs,

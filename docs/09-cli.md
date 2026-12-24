@@ -222,6 +222,14 @@ flowgraph memory migrate-user triage.graph.yaml [--dry-run] [--overwrite]
 
 Moves your user-scope memory items for that graph (user scope is deprecated) into its graph scope, in the graph's checkpoint database, under the same identity `flowgraph run` uses. Each item is written to graph scope before it is removed from user scope. A key graph scope already holds is left where it is unless `--overwrite`. Prints `{ graph, user, moved, skipped, dryRun }`.
 
+## 6b. `flowgraph memory notes` — **shipped**
+
+```bash
+flowgraph memory notes analyze.graph.yaml [--key hair-analysis] [--workspace <dir>] [--flow <name>] [--json]
+```
+
+Lists what each agent node with `with.memory.node` remembers between runs, checked against the tool files in the workspace: `current`, `outdated` with the reason, or `unchecked` for notes about MCP tools, which are only known during a run. `--flow` names the top-level flow when the graph runs as its subgraph.
+
 ## 7. Exit codes
 
 | Code | Meaning | When |

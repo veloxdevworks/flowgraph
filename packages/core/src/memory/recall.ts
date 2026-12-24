@@ -58,6 +58,8 @@ export interface AgentMemoryConfig {
         forget?: boolean | undefined;
       }
     | undefined;
+  /** The node's own notes (see node-notes.ts). */
+  node?: { key: string; tools?: Record<string, string[]> | undefined } | undefined;
   tools?:
     | {
         search?:

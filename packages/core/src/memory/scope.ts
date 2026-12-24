@@ -2,7 +2,16 @@
  * Scope tuple construction and validation.
  */
 import { createHash } from "node:crypto";
-import { MemoryError, type MemoryScopeName, type MemoryTuple, MEMORY_SCOPES, AGENT_SCOPE_PROJECT, AGENT_SCOPE_NAME_RE } from "./types.js";
+import {
+  MemoryError,
+  type MemoryScopeName,
+  type MemoryTuple,
+  type StoredMemoryScope,
+  MEMORY_SCOPES,
+  AGENT_SCOPE_PROJECT,
+  AGENT_SCOPE_NAME_RE,
+  NODE_NOTES_PROJECT_PREFIX,
+} from "./types.js";
 
 export interface MemoryBinding {
   org: string;
@@ -30,6 +39,9 @@ export function tupleForScope(binding: MemoryBinding, scope: MemoryScopeName): M
   const base = { ...EMPTY_TUPLE, org: binding.org };
   if (binding.project === AGENT_SCOPE_PROJECT) {
     throw new MemoryError("MEMORY_SCOPE_INVALID", `project "${AGENT_SCOPE_PROJECT}" is reserved for agent memory`);
+  }
+  if (binding.project.startsWith(NODE_NOTES_PROJECT_PREFIX)) {
+    throw new MemoryError("MEMORY_SCOPE_INVALID", `project "${binding.project}" is reserved for node notes`);
   }
   switch (scope) {
     case "org":
@@ -85,9 +97,34 @@ export function availableScopes(binding: MemoryBinding, order: readonly MemorySc
   );
 }
 
-/** Validate that a tuple has one of the five legal shapes; return its scope name. */
-export function scopeOfTuple(t: MemoryTuple): MemoryScopeName {
+/** Node key of a `<flow>#<key>` graph column, or undefined when it isn't one. */
+const NODE_GRAPH_RE = /^(.+)#([A-Za-z0-9][A-Za-z0-9._-]{0,63})$/s;
+
+/** Where one agent node's notes are stored (see node-notes.ts). */
+export function nodeTuple(node: { org: string; project: string; graph: string; key: string }): MemoryTuple {
+  const t = { ...EMPTY_TUPLE, org: node.org, project: `${NODE_NOTES_PROJECT_PREFIX}${node.project}`, graph: `${node.graph}#${node.key}` };
+  // Refuses a binding whose own project is reserved, as every scope does.
+  tupleForScope({ org: node.org, project: node.project, graph: node.graph, user: "" }, "graph");
+  scopeOfTuple(t);
+  return t;
+}
+
+/** The node a node-notes row belongs to; undefined for any other row. */
+export function nodeOfTuple(t: Pick<MemoryTuple, "org" | "project" | "graph">): { org: string; project: string; graph: string; key: string } | undefined {
+  if (!t.project.startsWith(NODE_NOTES_PROJECT_PREFIX)) return undefined;
+  const m = NODE_GRAPH_RE.exec(t.graph);
+  return m ? { org: t.org, project: t.project.slice(NODE_NOTES_PROJECT_PREFIX.length), graph: m[1]!, key: m[2]! } : undefined;
+}
+
+/** Validate that a tuple has one of the legal shapes; return its scope name. */
+export function scopeOfTuple(t: MemoryTuple): StoredMemoryScope {
   if (!t.org) throw new MemoryError("MEMORY_SCOPE_INVALID", "org must be non-empty");
+  if (t.project.startsWith(NODE_NOTES_PROJECT_PREFIX)) {
+    if (!nodeOfTuple(t)?.project || t.usr !== "" || t.subjectType !== "" || t.subjectKey !== "") {
+      throw new MemoryError("MEMORY_SCOPE_INVALID", "node notes need a project, a flow and a node key, and no user or subject");
+    }
+    return "node";
+  }
   if ((t.subjectType === "") !== (t.subjectKey === "")) {
     throw new MemoryError("MEMORY_SCOPE_INVALID", "subject type and key must both be set or both be empty");
   }

@@ -690,6 +690,10 @@ export class EngineMemoryBackend implements MemoryBackend {
     protected readonly transaction: <T>(fn: () => T) => T,
   ) {}
 
+  async supportsNodeNotes(): Promise<boolean> {
+    return true;
+  }
+
   async get(tuple: MemoryTuple, key: string, now = Date.now()): Promise<MemoryRow | null> {
     scopeOfTuple(tuple);
     assertStorableText("memory scope", tuple);
@@ -775,6 +779,10 @@ export class AsyncEngineMemoryBackend implements MemoryBackend {
     protected readonly reader: AsyncMemoryTable,
     protected readonly transaction: <T>(fn: (table: AsyncMemoryWriteTable) => Promise<T>) => Promise<T>,
   ) {}
+
+  async supportsNodeNotes(): Promise<boolean> {
+    return true;
+  }
 
   async get(tuple: MemoryTuple, key: string, now = Date.now()): Promise<MemoryRow | null> {
     scopeOfTuple(tuple);

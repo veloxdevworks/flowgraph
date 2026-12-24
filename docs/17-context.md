@@ -123,7 +123,7 @@ Agents list the run's earlier issues in their system text. Under a context budge
 
 ## 6. Memory recall
 
-`with.memory.recall` has its own `maxTokens` (default 1000). Under a context budget, recall is limited to half of `maxTokens − reserveTokens`, so recalled memory and conversation history share one budget. Lint `CONTEXT_MEMORY_OVER_BUDGET` warns when `memory.maxTokens` asks for more. Recalled memory is part of the system text and is never dropped.
+`with.memory.recall` has its own `maxTokens` (default 1000). Under a context budget, recall is limited to half of `maxTokens − reserveTokens`, so recalled memory and conversation history share one budget. Lint `CONTEXT_MEMORY_OVER_BUDGET` warns when `memory.maxTokens` asks for more. Recalled memory is part of the system text and is never dropped. A node's own notes (`with.memory.node`) are system text too, with their own cap of about 500 tokens plus three short lines for outdated ones.
 
 ## 7. Token estimates
 

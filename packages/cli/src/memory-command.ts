@@ -3,10 +3,17 @@ import { dirname, resolve } from "node:path";
 import {
   createScopedMemory,
   defaultMemoryPolicy,
+  hashToolFiles,
+  listNodeNotes,
   loadGraph,
   memoryPolicyFromConfig,
   tupleForScope,
+  resolveGraphWorkspace,
   undoConsolidation,
+  walkNodes,
+  type GraphSpec,
+  type NodeNote,
+  type ToolHashes,
   type MemoryScopeName,
   type UndoConsolidationResult,
   type MemoryBackend,
@@ -85,6 +92,55 @@ export async function unconsolidateMemory(
   return { key: summaryKey, scope, ...r };
 }
 
+export interface NodeNotesListing {
+  node: string;
+  key: string;
+  notes: NodeNote[];
+}
+
+/**
+ * Notes of every agent node with `with.memory.node`, checked against the files
+ * under `workspace`. MCP tools are only known during a run, so notes about
+ * them come back `unchecked`.
+ */
+export async function listFlowNotes(
+  backend: MemoryBackend,
+  identity: MemoryIdentity,
+  spec: GraphSpec,
+  workspace: string,
+  opts: { flow?: string; key?: string } = {},
+): Promise<NodeNotesListing[]> {
+  const nodes: Array<{ id: string; key: string; tools: Record<string, string[]> }> = [];
+  walkNodes(spec, (n) => {
+    const node = n as { id?: unknown; type?: unknown; with?: { memory?: { node?: { key: string; tools?: Record<string, string[]> } } } };
+    const cfg = node.type === "agent" ? node.with?.memory?.node : undefined;
+    if (cfg && (opts.key === undefined || cfg.key === opts.key)) nodes.push({ id: String(node.id ?? "?"), key: cfg.key, tools: cfg.tools ?? {} });
+  });
+  return Promise.all(
+    nodes.map(async ({ id, key, tools }) => {
+      const at = { org: identity.org, project: identity.project, graph: opts.flow ?? spec.metadata.name, key };
+      const declared: ToolHashes = {};
+      for (const [tool, files] of Object.entries(tools)) declared[tool] = await hashToolFiles(workspace, files);
+      return { node: id, key, notes: await listNodeNotes(backend, at, declared, { outsideRun: true }) };
+    }),
+  );
+}
+
+export function formatNodeNotes(listing: readonly NodeNotesListing[]): string {
+  if (listing.length === 0) return "No agent node keeps notes (with.memory.node).";
+  return listing
+    .map(({ node, key, notes }) => {
+      const lines = notes.map((n) => {
+        const status = n.status === "outdated" ? `outdated: ${n.reasons.join("; ")}` : n.status;
+        const about = n.about.length > 0 ? n.about.join(", ") : "no tool";
+        const by = n.writtenBy ? ` by ${n.writtenBy}` : "";
+        return `  ${n.name} [${status}] about ${about}, ${new Date(n.updatedAt).toISOString().slice(0, 10)}${by}\n    ${n.note.replace(/\n/g, "\n    ")}`;
+      });
+      return `${node} (key ${key}): ${notes.length === 0 ? "no notes yet" : `${notes.length} note${notes.length === 1 ? "" : "s"}`}${lines.length > 0 ? `\n${lines.join("\n")}` : ""}`;
+    })
+    .join("\n\n");
+}
+
 /** The graph's durable memory backend and identity, as `flowgraph run` would open them. */
 async function openGraphMemory(graph: string) {
   loadDotenvFromCwd(process.cwd());
@@ -117,6 +173,25 @@ export function buildMemoryCommand(): Command {
       try {
         const result = await migrateUserMemory(host.backend, host.identity, host.spec.metadata.name, policy.limits, opts);
         console.log(JSON.stringify(result));
+      } finally {
+        await host.close();
+      }
+    });
+  command
+    .command("notes <graph>")
+    .description("List what this graph's agent nodes remember between runs (with.memory.node), and which notes are outdated")
+    .option("--key <key>", "Only the node with this with.memory.node.key")
+    .option("--flow <name>", "The top-level flow, when <graph> is used as its subgraph (default: this graph)")
+    .option("--workspace <dir>", "Folder to check the tools' files in (default: runtime.workspace, else the current folder)")
+    .option("--json", "Print JSON")
+    .action(async (graph: string, opts: { key?: string; flow?: string; workspace?: string; json?: boolean }) => {
+      const host = await openGraphMemory(graph);
+      try {
+        const workspace = opts.workspace !== undefined
+          ? resolve(opts.workspace)
+          : host.spec.runtime?.workspace ? resolveGraphWorkspace(host.spec, dirname(resolve(graph))) : process.cwd();
+        const listing = await listFlowNotes(host.backend, host.identity, host.spec, workspace, opts);
+        console.log(opts.json ? JSON.stringify(listing) : formatNodeNotes(listing));
       } finally {
         await host.close();
       }

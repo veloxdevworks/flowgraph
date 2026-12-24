@@ -9,7 +9,7 @@
  * Both are optional host hooks (`MemoryHostOptions.review`). Without them
  * writes behave exactly as before.
  */
-import { MemoryError, MEMORY_DEFAULT_LIMITS, type MemoryBackend, type MemoryLimits, type MemoryScopeName, type MemoryTuple } from "./types.js";
+import { MemoryError, MEMORY_DEFAULT_LIMITS, type MemoryBackend, type MemoryLimits, type MemoryTuple, type StoredMemoryScope } from "./types.js";
 import { scopeOfTuple, tupleKey } from "./scope.js";
 
 /** How long undo entries and resolved proposals are kept (7 days). */
@@ -26,7 +26,7 @@ export interface MemoryPrevious {
 export interface MemoryUndoEntry {
   id: string;
   tuple: MemoryTuple;
-  scope: MemoryScopeName;
+  scope: StoredMemoryScope;
   key: string;
   /** Version the write produced (0 after a delete). Undo only applies while the item is still at it. */
   version: number;
@@ -50,7 +50,7 @@ export type MemoryProposalStatus = "pending" | "approved" | "rejected";
 export interface MemoryProposal {
   id: string;
   tuple: MemoryTuple;
-  scope: MemoryScopeName;
+  scope: StoredMemoryScope;
   key: string;
   kind: "put" | "delete";
   value?: unknown;
@@ -164,7 +164,7 @@ export function createInMemoryReviewStore(): { journal: MemoryUndoJournal; propo
 }
 
 export interface UndoMemoryResult {
-  scope: MemoryScopeName;
+  scope: StoredMemoryScope;
   key: string;
   /** "restored": the earlier value is back. "deleted": the write created the key, so it was removed. */
   outcome: "restored" | "deleted";

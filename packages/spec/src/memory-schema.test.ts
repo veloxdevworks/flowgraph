@@ -50,4 +50,16 @@ describe("agent with.memory schema", () => {
     expect(agent({ agentWrites: { scopes: ["team"] } }).success).toBe(false);
     expect(agent({ budget: 3 }).success).toBe(false);
   });
+
+  it("accepts node notes and limits their names, files and tools", () => {
+    expect(agent({ node: { key: "hair-analysis", tools: { overlay: ["scripts/overlay.py", "scripts/lib/**"] } } }).success).toBe(true);
+    expect(agent({ node: { key: "k" } }).success).toBe(true);
+    expect(agent({ node: { tools: {} } }).success).toBe(false);
+    expect(agent({ node: { key: "has space" } }).success).toBe(false);
+    expect(agent({ node: { key: "k", tools: { "a:b": ["x"] } } }).success).toBe(false);
+    expect(agent({ node: { key: "k", tools: { a: [] } } }).success).toBe(false);
+    // `node` is not a scope recall or remember can name.
+    expect(agent({ recall: [{ id: "a", scopes: ["node"] }] }).success).toBe(false);
+    expect(agent({ agentWrites: { scopes: ["node"] } }).success).toBe(false);
+  });
 });

@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { defaultMemoryPolicy, type MemoryTuple } from "@flowgraph/core";
+import { defaultMemoryPolicy, nodeTuple, type MemoryTuple } from "@flowgraph/core";
 import { openSqliteBackend, browseMemoryItems, type SqliteBackend } from "./index.js";
 
 const dirs: string[] = [];
@@ -81,5 +81,20 @@ describe("browseMemoryItems agent scope", () => {
     expect(browseMemoryItems(b.db, { scopes: ["graph"] }).items.map((i) => i.key)).toEqual(["k/graph"]);
     expect(browseMemoryItems(b.db, { agent: "triager" }).items.map((i) => i.key)).toEqual(["k/agent"]);
     expect(browseMemoryItems(b.db, { agent: "other" }).total).toBe(0);
+  });
+});
+
+describe("browseMemoryItems node notes", () => {
+  it("shows node notes as their own scope, not as flow memory", async () => {
+    const b = await fresh();
+    const now = Date.now();
+    await seed(b, now);
+    const tuple = nodeTuple({ org: "acme", project: "web", graph: "triage", key: "hair" });
+    await b.memory.write({ kind: "put", tuple, key: "usage@any", value: "note", limits: defaultMemoryPolicy().limits, now: now + 50 });
+    const keys = (scope: "node" | "graph") => browseMemoryItems(b.db, { org: "acme", scopes: [scope], now: now + 100 }).items.map((i) => [i.scope, i.key]);
+    expect(keys("node")).toEqual([["node", "usage@any"]]);
+    expect(keys("graph")).toEqual([["graph", "k/graph"]]);
+    expect(browseMemoryItems(b.db, { org: "acme", graph: "triage", now: now + 100 }).items.map((i) => i.scope)).toEqual(["node", "user", "graph"]);
+    expect(browseMemoryItems(b.db, { org: "acme", graph: "tri", now: now + 100 }).total).toBe(0);
   });
 });
