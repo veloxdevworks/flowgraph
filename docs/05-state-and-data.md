@@ -442,7 +442,7 @@ Guards on every write: values must be JSON and within `itemBytes`; items that lo
 
 ### Agent recall (`with.memory` on agents)
 
-An agent node can pull memory into its prompt. Recall happens fresh on every attempt (including resume) and **never enters graph state or checkpoints**; the model sees it, the thread does not.
+An agent node can pull memory into its prompt. Recall happens once per execution of the node: a retry, or a resume after a pause, reuses what the first attempt recalled, because memory may have changed since (the agent may have saved a note itself) and the request must match the steps already completed. Recalled text **never enters graph state**. It is kept, redacted, with the node's replay entries in the checkpointer (next to its model replies and tool results) and is removed with the thread. A later execution of the node, such as the next pass of a loop, reads memory again.
 
 ```yaml
 - id: diagnose
