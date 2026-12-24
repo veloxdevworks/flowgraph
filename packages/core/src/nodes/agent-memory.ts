@@ -5,6 +5,7 @@
 import { renderDeep } from "@flowgraph/expr";
 import type { NodeRunContext } from "../context.js";
 import type { NormalizedTools, ToolExecutor } from "../providers/tools.js";
+import { toolArgsHash } from "../providers/replay-cache.js";
 import { ISSUE_CODE } from "../runtime/run-issues.js";
 import {
   recallMemory,
@@ -135,8 +136,34 @@ function notConfigured(nodeId: string, what: string): MemoryError {
   );
 }
 
+/** Replay slot holding what the node's first attempt recalled. */
+export const RECALL_REPLAY_SLOT = "agent:recall";
+
+/** Where {@link recallForAgent} keeps its result for later attempts of the same execution. */
+export interface RecallReplay {
+  get(): unknown;
+  set(value: unknown): void;
+}
+
+/** Identity of the text recall puts in front of the model. */
+const recallDigest = (r: Pick<RecallResult, "vars" | "appendix">): string => toolArgsHash([r.vars, r.appendix]);
+
 /**
- * Run recall for an agent node. Returns undefined when the node declares no
+ * The saved recall, when it is still exactly what the first attempt used.
+ * Replay entries are redacted when stored; a copy that redaction changed would
+ * alter the request, so it is ignored and memory is read again.
+ */
+function savedRecall(value: unknown): RecallResult | undefined {
+  if (!isPlainObject(value) || !isPlainObject(value["result"])) return undefined;
+  const result = value["result"] as unknown as RecallResult;
+  if (!isPlainObject(result.vars) || typeof result.appendix !== "string" || !isPlainObject(result.stats)) return undefined;
+  return recallDigest(result) === value["digest"] ? result : undefined;
+}
+
+/**
+ * Run recall for an agent node. With `replay`, a retry or resume of the same
+ * execution gets what its first attempt recalled instead of reading memory
+ * again: the request must not change under completed steps. Returns undefined when the node declares no
  * recall blocks (the prompt is then byte-identical to a node without memory).
  */
 export async function recallForAgent(
@@ -144,10 +171,16 @@ export async function recallForAgent(
   config: AgentMemoryConfig | undefined,
   scope: Record<string, unknown>,
   templates: Array<string | undefined>,
+  replay?: RecallReplay,
 ): Promise<RecallResult | undefined> {
   if (!config?.recall || config.recall.length === 0) return undefined;
   const memory = memoryOf(ctx);
   if (!memory) throw notConfigured(ctx.nodeId, "with.memory.recall");
+  const saved = savedRecall(replay?.get());
+  if (saved) {
+    ctx.emit("memory.recall", { nodeId: ctx.nodeId, ...saved.stats });
+    return saved;
+  }
   const result = await recallMemory(memory, config, scope, referencedRecallIds(templates));
   for (const b of result.stats.blocks) {
     if (!b.error) continue;
@@ -161,6 +194,7 @@ export async function recallForAgent(
     });
   }
   ctx.emit("memory.recall", { nodeId: ctx.nodeId, ...result.stats });
+  replay?.set({ digest: recallDigest(result), result });
   return result;
 }
 

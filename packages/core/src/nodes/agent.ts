@@ -32,7 +32,7 @@ import { ISSUE_CODE, type RunIssue } from "../runtime/run-issues.js";
 import type { ToolExecutor, NormalizedTools } from "../providers/tools.js";
 import type { AgentMemoryConfig } from "../memory/recall.js";
 import { MEMORY_RECALL_DEFAULT_TOKENS } from "../memory/types.js";
-import { appendRecallSection, bindAgentMemory, memorySearchTool, mergeAgentMemory, recallForAgent, rememberTool } from "./agent-memory.js";
+import { appendRecallSection, bindAgentMemory, memorySearchTool, mergeAgentMemory, RECALL_REPLAY_SLOT, recallForAgent, rememberTool } from "./agent-memory.js";
 import { resolveContextPolicy, recallBudget } from "../context/policy.js";
 import type { ContextConfigInput, ContextPolicy } from "../context/types.js";
 import { capIssueLines } from "../context/issues.js";
@@ -136,7 +136,18 @@ export const agentNode = defineNode<Config>({
         if (contextPolicy && memoryConfig?.recall?.length) {
           memoryConfig = { ...memoryConfig, maxTokens: recallBudget(contextPolicy, memoryConfig.maxTokens ?? MEMORY_RECALL_DEFAULT_TOKENS) };
         }
-        const recall = await recallForAgent(ctx, memoryConfig, scope, [config.prompt, config.system, agentBody]);
+        // Replay entries belong to this execution of the graph (see RunScope);
+        // outside one (a node run directly), nothing is replayed across calls.
+        const runScope = runScopeOf(lgConfigOf(ctx));
+        const replayStore = runScope?.replay ?? new ReplayStore();
+        const cacheKey = replayNodeKey(runScope?.path ?? [], ctx.nodeId);
+        await bindNodeReplay(ctx,cacheKey);
+        // A retry or resume continues the same request, so it reuses what the first
+        // attempt recalled: this agent (or another run) may have written memory since.
+        const recall = await recallForAgent(ctx, memoryConfig, scope, [config.prompt, config.system, agentBody], {
+          get: () => replayStore.get(cacheKey, RECALL_REPLAY_SLOT),
+          set: (value) => replayStore.set(cacheKey, RECALL_REPLAY_SLOT, value),
+        });
         const tplScope = recall ? { ...scope, memory: recall.vars } : scope;
 
         const prompt = stringifyRendered(renderDeep(config.prompt, tplScope));
@@ -232,12 +243,6 @@ export const agentNode = defineNode<Config>({
           isFlowgraphTool: (name) => executors.has(name) && specs.some((t) => t.name === name && t.kind !== "builtin"),
         };
 
-        // Replay entries belong to this execution of the graph (see RunScope);
-        // outside one (a node run directly), nothing is replayed across calls.
-        const runScope = runScopeOf(lgConfigOf(ctx));
-        const replayStore = runScope?.replay ?? new ReplayStore();
-        const cacheKey = replayNodeKey(runScope?.path ?? [], ctx.nodeId);
-        await bindNodeReplay(ctx,cacheKey);
         let requestIdentity = toolArgsHash({ provider: providerName, request: req });
         const savedIdentity = replayStore.get(cacheKey, "agent:request");
         if (savedIdentity !== undefined && savedIdentity !== requestIdentity) {
