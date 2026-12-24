@@ -153,6 +153,11 @@ export async function handleMemoryRest(
 
   try {
     const route = `${method} ${pathname}`;
+    if (route === "GET /v1/memory/capabilities") {
+      const { backend } = await service.memoryHost(principal);
+      sendJson(res, 200, { nodeNotes: (await backend.supportsNodeNotes?.()) ?? false });
+      return true;
+    }
     if (route === "POST /v1/memory/get") {
       const { backend, identity } = await service.memoryHost(principal);
       const b = await body();

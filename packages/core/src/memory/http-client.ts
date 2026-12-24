@@ -92,15 +92,29 @@ export function createHttpMemoryClient(opts: HttpMemoryClientOptions): HttpMemor
       if (e.code && message.startsWith(`${e.code}: `)) message = message.slice(e.code.length + 2);
       if (e.code?.startsWith("MEMORY_")) throw new MemoryError(e.code as MemoryErrorCode, message, e.details);
       if (res.status === 401 || res.status === 403) throw new MemoryError("MEMORY_SCOPE_FORBIDDEN", message);
-      throw new MemoryError("MEMORY_BACKEND_UNAVAILABLE", message);
+      throw new MemoryError("MEMORY_BACKEND_UNAVAILABLE", message, { status: res.status });
     }
     return json as T;
   };
 
+  /** Asked once per client; a failed request is asked again. */
+  let nodeNotes: Promise<boolean> | undefined;
   const backend: MemoryBackend = {
     kind: "http",
     durable: true,
     recordsUndo: true,
+    async supportsNodeNotes() {
+      nodeNotes ??= call<{ nodeNotes?: unknown }>("GET", "/v1/memory/capabilities").then(
+        (c) => c.nodeNotes === true,
+        (err: unknown) => {
+          nodeNotes = undefined;
+          // A server from before this route has no node notes; any other failure is not an answer.
+          if (err instanceof MemoryError && err.details?.["status"] === 404) return false;
+          throw err;
+        },
+      );
+      return nodeNotes;
+    },
     async get(tuple: MemoryTuple, key: string) {
       return (await call<{ row: MemoryRow | null }>("POST", "/v1/memory/get", { tuple, key })).row;
     },

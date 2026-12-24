@@ -6,6 +6,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { compileGraph, registerFunction, MEMORY_DEFAULT_LIMITS, createScopedMemory, defaultMemoryPolicy, memoryPositionalOpId, type GraphSpec, type NodeRunContext, type MemoryIdentity } from "@flowgraph/core";
 import { describeGraphNameRegistryConformance, describeMemoryBackendConformance } from "@flowgraph/testing/memory-conformance";
+import { describeNodeNotesConformance } from "@flowgraph/testing/node-notes-conformance";
 import { openSqliteBackend, createSqliteMemoryBackend, type SqliteBackend } from "./index.js";
 import { createSqliteGraphNameRegistry, openDatabase } from "./memory.js";
 
@@ -47,7 +48,7 @@ describeGraphNameRegistryConformance("sqlite", async () => {
   };
 });
 
-describeMemoryBackendConformance("sqlite", async () => {
+for (const describeConformance of [describeMemoryBackendConformance, describeNodeNotesConformance]) describeConformance("sqlite", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fg-memc-"));
   const file = path.join(dir, "m.db");
   let db = openDatabase(file);

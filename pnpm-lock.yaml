@@ -969,6 +969,9 @@ importers:
       '@flowgraph/checkpoint-sqlite':
         specifier: workspace:*
         version: link:../checkpoint-sqlite
+      '@flowgraph/testing':
+        specifier: workspace:*
+        version: link:../testing
       '@types/node':
         specifier: ^26.0.1
         version: 26.1.0

@@ -33,6 +33,7 @@ import type { ToolExecutor, NormalizedTools } from "../providers/tools.js";
 import type { AgentMemoryConfig } from "../memory/recall.js";
 import { MEMORY_RECALL_DEFAULT_TOKENS } from "../memory/types.js";
 import { appendRecallSection, bindAgentMemory, memorySearchTool, mergeAgentMemory, RECALL_REPLAY_SLOT, recallForAgent, rememberTool } from "./agent-memory.js";
+import { agentNotes } from "./agent-notes.js";
 import { resolveContextPolicy, recallBudget } from "../context/policy.js";
 import type { ContextConfigInput, ContextPolicy } from "../context/types.js";
 import { capIssueLines } from "../context/issues.js";
@@ -184,6 +185,15 @@ export const agentNode = defineNode<Config>({
           const expanded = await expandMcpTools(mcpRefs, requireMcpHub(ctx), sandboxesOf(ctx));
           ({ specs, executors } = mergeTools({ specs, executors }, expanded));
         }
+
+        // This node's own notes, checked against the tools as they are now. A retry or
+        // resume keeps the notes (and hashes) its first attempt started with.
+        const notes = await agentNotes(ctx, memoryConfig, specs, (slot) => ({
+          get: () => replayStore.get(cacheKey, slot),
+          set: (value) => replayStore.set(cacheKey, slot, value),
+        }));
+        if (notes?.text) system = system ? `${system}\n\n${notes.text}` : notes.text;
+        if (notes?.tool) ({ specs, executors } = mergeTools({ specs, executors }, notes.tool));
 
         const req: AgentRequest = {
           prompt,
@@ -490,18 +500,18 @@ export const agentNode = defineNode<Config>({
           }
           validateAgentOutput(result.output, schema, `agent node "${ctx.nodeId}" schema`);
 
-          replayStore.clear(cacheKey);
-
           const historyUpdate = contextSession?.historyUpdate(result);
-          return {
-            update: {
-              ...applyOutput(config.output, result.output, {
-                nodeId: String(nodeSpec["id"] ?? ctx.nodeId),
-                scope,
-              }),
-              ...(historyUpdate ?? {}),
-            },
+          const update = {
+            ...applyOutput(config.output, result.output, {
+              nodeId: String(nodeSpec["id"] ?? ctx.nodeId),
+              scope,
+            }),
+            ...(historyUpdate ?? {}),
           };
+          // The node succeeded: only now do the notes it saved become memory.
+          await notes?.commit();
+          replayStore.clear(cacheKey);
+          return { update };
         } catch (err) {
           // Completed steps remain available for retries and crash recovery.
           throw err;

@@ -1,6 +1,9 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it, expect } from "vitest";
-import { consolidateMemory, createInMemoryMemoryBackend, createScopedMemory, defaultMemoryPolicy, tupleForScope } from "@flowgraph/core";
-import { migrateUserMemory, unconsolidateMemory } from "./memory-command.js";
+import { consolidateMemory, createInMemoryMemoryBackend, createScopedMemory, defaultMemoryPolicy, hashToolFiles, nodeTuple, tupleForScope, type GraphSpec } from "@flowgraph/core";
+import { formatNodeNotes, listFlowNotes, migrateUserMemory, unconsolidateMemory } from "./memory-command.js";
 
 describe("flowgraph memory migrate-user", () => {
   const identity = { org: "acme", project: "acme/web", user: "dev@acme.test" };
@@ -53,5 +56,40 @@ describe("flowgraph memory unconsolidate", () => {
     const t = tupleForScope({ ...identity, graph: "triage", user: "" }, "graph");
     expect((await be.get(t, "lesson/a"))?.expiresAt).toBeNull();
     expect(await be.get(t, "summary")).toBeNull();
+  });
+});
+
+describe("flowgraph memory notes", () => {
+  it("lists each node's notes, checked against the files in the workspace", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "fg-notes-cli-"));
+    try {
+      await writeFile(join(dir, "overlay.py"), "v1");
+      const be = createInMemoryMemoryBackend();
+      const identity = { org: "acme", project: "acme/web" };
+      const limits = defaultMemoryPolicy().limits;
+      const h = await hashToolFiles(dir, ["overlay.py"]);
+      if (!("hash" in h)) throw new Error(h.problem);
+      const tuple = nodeTuple({ ...identity, graph: "hair", key: "k" });
+      await be.write({ kind: "put", tuple, key: "usage@1", value: "Pass --grid 32", attrs: { "dep:overlay": h.hash }, limits, writtenBy: "dev@acme.test", now: Date.UTC(2026, 0, 2) });
+      await be.write({ kind: "put", tuple, key: "units@2", value: "Degrees", attrs: { "dep:lab:measure": "x" }, limits, now: Date.UTC(2026, 0, 3) });
+      const spec = {
+        metadata: { name: "hair" },
+        nodes: [
+          { id: "analyze", type: "agent", with: { prompt: "", memory: { node: { key: "k", tools: { overlay: ["overlay.py"] } } } } },
+          { id: "other", type: "agent", with: { prompt: "" } },
+        ],
+      } as unknown as GraphSpec;
+      const list = async () => formatNodeNotes(await listFlowNotes(be, identity, spec, dir));
+      expect(await list()).toBe(
+        "analyze (key k): 2 notes\n" +
+          "  usage [current] about overlay, 2026-01-02 by dev@acme.test\n    Pass --grid 32\n" +
+          "  units [unchecked] about lab:measure, 2026-01-03\n    Degrees",
+      );
+      await writeFile(join(dir, "overlay.py"), "v2");
+      expect(await list()).toContain("usage [outdated: overlay changed] about overlay");
+      expect(await listFlowNotes(be, identity, spec, dir, { key: "nope" })).toEqual([]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -41,6 +41,7 @@ export {
   MemoryWithSchema,
   MemoryScopeSchema,
   AgentMemorySchema,
+  AgentNodeMemorySchema,
   AgentMemoryWritesSchema,
   AgentContextSchema,
   RuntimeContextSchema,

@@ -76,7 +76,8 @@ interface Rule {
   re: RegExp;
 }
 
-function globToRegExp(glob: string): string {
+/** Regular expression source for a gitignore-style glob. */
+export function globToRegExp(glob: string): string {
   let out = "";
   for (let i = 0; i < glob.length; i++) {
     const c = glob[i]!;

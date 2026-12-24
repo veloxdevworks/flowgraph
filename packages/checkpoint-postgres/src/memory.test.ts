@@ -9,6 +9,7 @@ import pg from "pg";
 import { PostgresSaver } from "@langchain/langgraph-checkpoint-postgres";
 import { compileGraph, registerFunction, MEMORY_DEFAULT_LIMITS, createScopedMemory, defaultMemoryPolicy, memoryPositionalOpId, type GraphSpec, type NodeRunContext, type MemoryIdentity } from "@flowgraph/core";
 import { describeGraphNameRegistryConformance, describeMemoryBackendConformance, describeMemoryReviewConformance } from "@flowgraph/testing/memory-conformance";
+import { describeNodeNotesConformance } from "@flowgraph/testing/node-notes-conformance";
 import { openPostgresBackend, createPostgresGraphNameRegistry, createPostgresMemoryBackend, createPostgresMemoryReview, migratePostgresMemorySchema, POSTGRES_MEMORY_MIGRATIONS, type PostgresBackend } from "./index.js";
 
 const DB = process.env["FLOWGRAPH_TEST_POSTGRES_URL"];
@@ -76,7 +77,7 @@ describe.skipIf(!DB)("postgres memory backend (integration)", () => {
     };
   });
 
-  describeMemoryBackendConformance("postgres", async () => {
+  for (const describeConformance of [describeMemoryBackendConformance, describeNodeNotesConformance]) describeConformance("postgres", async () => {
     const schema = freshSchema();
     let pool = new pg.Pool({ connectionString: DB, max: 8 });
     return {

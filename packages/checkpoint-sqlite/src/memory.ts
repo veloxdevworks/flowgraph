@@ -16,8 +16,9 @@ import {
   type GraphNameRecord,
   type GraphNameRegistry,
   type MemoryRow,
-  type MemoryScopeName,
+  type StoredMemoryScope,
   AGENT_SCOPE_PROJECT,
+  NODE_NOTES_PROJECT_PREFIX,
   type MemorySimilarQuery,
   type MemoryTable,
   type MemoryThreadBinding,
@@ -579,7 +580,8 @@ export function createSqliteThreadOwnerRegistry(db: SqliteDatabase): ThreadOwner
 // ── host browsing (Desktop's Memory screen, admin tools) ────────────────────
 
 /** The scope a stored row belongs to, derived from which tuple columns are set. */
-export function memoryRowScope(row: Pick<MemoryRow, "project" | "graph" | "usr" | "subjectType">): MemoryScopeName {
+export function memoryRowScope(row: Pick<MemoryRow, "project" | "graph" | "usr" | "subjectType">): StoredMemoryScope {
+  if (row.project.startsWith(NODE_NOTES_PROJECT_PREFIX)) return "node";
   if (row.subjectType) return "subject";
   if (row.usr) return "user";
   if (row.project === AGENT_SCOPE_PROJECT && row.graph) return "agent";
@@ -588,12 +590,16 @@ export function memoryRowScope(row: Pick<MemoryRow, "project" | "graph" | "usr" 
   return "org";
 }
 
+/** SQL: the row is a node's note (see nodeTuple). */
+const NODE_NOTES_ROW = `substr(project, 1, ${NODE_NOTES_PROJECT_PREFIX.length}) = '${NODE_NOTES_PROJECT_PREFIX}'`;
+
 export interface BrowseMemoryOptions {
   /** Only rows of this org. */
   org?: string | undefined;
   /** Only rows of these scopes. */
-  scopes?: readonly MemoryScopeName[] | undefined;
+  scopes?: readonly StoredMemoryScope[] | undefined;
   project?: string | undefined;
+  /** Only this flow's rows, the notes its agent nodes keep included. */
   graph?: string | undefined;
   /** Only this agent's memory (agent scope rows of that AGENT.md name). */
   agent?: string | undefined;
@@ -608,7 +614,7 @@ export interface BrowseMemoryOptions {
 }
 
 export interface BrowsedMemoryItem extends MemoryRow {
-  scope: MemoryScopeName;
+  scope: StoredMemoryScope;
 }
 
 /**
@@ -631,8 +637,9 @@ export function browseMemoryItems(
     params.push(opts.project);
   }
   if (opts.graph !== undefined) {
-    conds.push("graph = ?");
-    params.push(opts.graph);
+    // Node notes keep "<flow>#<node key>" here; a node key has no "#".
+    conds.push(`(graph = ? OR (${NODE_NOTES_ROW} AND substr(graph, 1, length(?) + 1) = ? || '#' AND instr(substr(graph, length(?) + 2), '#') = 0))`);
+    params.push(opts.graph, opts.graph, opts.graph, opts.graph);
   }
   if (opts.agent !== undefined) {
     conds.push("(project = ? AND graph = ? AND usr = '' AND subject_type = '')");
@@ -647,12 +654,14 @@ export function browseMemoryItems(
     params.push(opts.now ?? Date.now());
   }
   if (opts.scopes && opts.scopes.length > 0) {
-    const scopeSql: Record<MemoryScopeName, string> = {
+    const scopeSql: Record<StoredMemoryScope, string> = {
       // Run memory lives in thread state, never in this table.
       run: "0",
       subject: "subject_type <> ''",
       user: "(subject_type = '' AND usr <> '')",
-      graph: `(subject_type = '' AND usr = '' AND graph <> '' AND project <> '${AGENT_SCOPE_PROJECT}')`,
+      graph: `(subject_type = '' AND usr = '' AND graph <> '' AND project <> '${AGENT_SCOPE_PROJECT}' AND NOT ${NODE_NOTES_ROW})`,
+      // Node notes: project "@node:<project>", graph "<flow>#<node key>" (see nodeOfTuple).
+      node: `(${NODE_NOTES_ROW})`,
       // Agent rows: project "@agent", graph = agent name (see AGENT_SCOPE_PROJECT).
       agent: `(subject_type = '' AND usr = '' AND project = '${AGENT_SCOPE_PROJECT}' AND graph <> '')`,
       project: "(subject_type = '' AND graph = '' AND project <> '')",
@@ -712,7 +721,7 @@ function proposalFromRaw(r: RawProposal): MemoryProposal {
   return {
     id: r.id,
     tuple: JSON.parse(r.tuple) as MemoryTuple,
-    scope: r.scope as MemoryScopeName,
+    scope: r.scope as StoredMemoryScope,
     key: r.key,
     kind: r.kind,
     ...(r.value !== null ? { value: JSON.parse(r.value) as unknown } : {}),
@@ -770,7 +779,7 @@ export function createSqliteMemoryReview(db: SqliteDatabase): { journal: MemoryU
         return {
           id: r.id,
           tuple: JSON.parse(r.tuple) as MemoryTuple,
-          scope: r.scope as MemoryScopeName,
+          scope: r.scope as StoredMemoryScope,
           key: r.key,
           version: r.version,
           previous: r.previous === null ? null : (JSON.parse(r.previous) as MemoryUndoEntry["previous"]),

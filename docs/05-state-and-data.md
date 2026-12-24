@@ -507,6 +507,38 @@ This gives the agent a `remember({ scope, key, value, attrs? })` tool. `scope` i
 
 `forget: true` adds a `forget({ scope, key })` tool that deletes one of the agent's own notes (a key under `keyPrefix`) in the same scopes. It counts toward `maxPerRun` with `remember`.
 
+### Notes a node keeps between runs (`with.memory.node`)
+
+An agent that has to work out how to use a script does it again on every run. With `node`, it can keep what it learned, and each note is checked against the files it is about:
+
+```yaml
+- id: analyze
+  type: agent
+  with:
+    prompt: "…"
+    memory:
+      node:
+        key: hair-analysis            # the notes' name; renaming the node keeps them, a new key starts fresh
+        tools:                        # optional: tool name → its files, relative to the folder the agent runs in
+          overlay: [scripts/overlay.py, "scripts/lib/**"]
+          color: [scripts/color.py]
+```
+
+**Before the run.** Every declared tool is hashed (SHA-256 of each file's path and bytes) in the folder the agent runs in, so a node in a worktree is checked against that worktree. MCP tools the node has are tracked automatically by name, description and input schema. A note is current while every tool it is about still has the hash it was saved with; no model decides. The system prompt then gets, as hints to verify and never commands:
+
+- current notes, pinned first and then oldest first, up to about 500 tokens (the names of any left out are listed);
+- up to three outdated notes, one short line each, with what changed.
+
+A change to one script therefore outdates that script's notes and no others. Outdated notes are kept: put the script back and they are current again. A missing file, or a tool removed from `tools`, also makes its notes outdated. Editing the prompt doesn't. A missing file raises a `MEMORY_NODE_TOOL_UNREADABLE` run issue.
+
+**Saving.** The agent gets a `save_note({ name, note, about })` tool. `about` is required: up to four of the node's tools, or `[]` for a note that holds whatever the tools do. An existing name replaces that note, and a note that wasn't shown is returned before it can be replaced. Notes are stored only when the node succeeds; a failed node leaves nothing behind, and notes saved before a pause survive the resume. Files are hashed again at that point, and a note about a tool that changed during the run is stored as outdated. If two parallel runs save different notes under one name, both are kept (`usage`, `usage-2`). Limits: 3 notes per run, 30 per node, 1 KB each; over 30, outdated notes go first.
+
+**Who sees them.** Notes are shared by everyone who runs the flow in the project, and belong to the top-level flow: a subgraph used by two flows learns separately in each. Give every node, including those in subgraphs, its own `key` (a repeat within one graph is `MEMORY_NODE_KEY_DUPLICATE`). Nothing that skips the hash check can read them: they are not part of recall, `search_memory`, `ctx.memory`, memory nodes or consolidation. A [sandbox profile](#sandbox-profiles-and-memory) must list `node` under `memory`. `node` can't be set in `AGENT.md`.
+
+**What it can't see.** A file you didn't declare can change without outdating anything, and so can an MCP server that behaves differently behind the same definition. The agent picks `about`, so a wrong pick can outlive a change. Globs and folders skip what running a script leaves behind (`__pycache__`, `*.pyc`, `node_modules`, `.git`, `.flowgraph`, `.DS_Store`).
+
+`flowgraph memory notes <graph>` lists each node's notes with their status, author and date. Runs emit `memory.notes` (counts, and what is outdated and why; no note text) and a `memory.write` with scope `node` for each stored note, with an `undoId` when the host keeps an undo journal. Notes are stored under the reserved project `@node:<project>` with no schema change. A server from before this feature would keep them as ordinary flow memory, so the client asks first and fails with `MEMORY_NODE_UNSUPPORTED`; a custom `MemoryBackend` opts in with `supportsNodeNotes()`.
+
 ### `search_memory` (`tools.search`)
 
 ```yaml
@@ -519,7 +551,7 @@ Recall decides up front what the model sees; `search_memory({ prefix?, attrs?, s
 
 ### Memory defaults in `AGENT.md`
 
-An agent definition can carry `memory:` in its front-matter with the same fields as `with.memory` (`recall`, `agentWrites`, `tools`, `maxTokens`, `maxItems`). Every agent node that uses the definition starts from them, and each field the node sets in its own `with.memory` replaces the definition's. Without `runtime.memory` in the graph, only run-scope parts of these defaults work.
+An agent definition can carry `memory:` in its front-matter with the same fields as `with.memory` (`recall`, `agentWrites`, `tools`, `maxTokens`, `maxItems`). (`node` is the exception: notes belong to a node.) Every agent node that uses the definition starts from them, and each field the node sets in its own `with.memory` replaces the definition's. Without `runtime.memory` in the graph, only run-scope parts of these defaults work.
 
 ### Sandbox profiles and memory
 
@@ -532,7 +564,7 @@ sandboxes:
     memory: { read: [graph, agent, project], write: [agent] }   # omitted: run memory only
 ```
 
-Writable scopes are readable too. Default reads skip scopes the profile does not allow; naming one, or writing outside `write`, is `MEMORY_SCOPE_FORBIDDEN` (returned to the model as a tool error by `remember`, `forget` and `search_memory`). Nested profiles all apply, as for paths.
+`node` in either list allows an agent node [its own notes](#notes-a-node-keeps-between-runs-withmemorynode); under `read` alone it can use but not save them. Without it, a node with `with.memory.node` fails with `MEMORY_SCOPE_FORBIDDEN`. Writable scopes are readable too. Default reads skip scopes the profile does not allow; naming one, or writing outside `write`, is `MEMORY_SCOPE_FORBIDDEN` (returned to the model as a tool error by `remember`, `forget` and `search_memory`). Nested profiles all apply, as for paths.
 
 ### Pinned items and eviction
 
@@ -584,6 +616,7 @@ A server with durable memory (`FLOWGRAPH_MEMORY_BACKEND=sqlite` or `postgres`) s
 
 | Route | Purpose |
 |---|---|
+| `GET /v1/memory/capabilities` | What the server's memory supports: `{ nodeNotes: true }` |
 | `POST /v1/memory/get`, `/list`, `/write`, `/similar` | Backend reads and writes |
 | `POST /v1/memory/threads`, `GET /v1/memory/threads/:id` | Thread bindings |
 | `POST /v1/memory/undo/:id` | Undo a write (the server records an undo entry for each write) |

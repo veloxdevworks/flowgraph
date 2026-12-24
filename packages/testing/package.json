@@ -15,6 +15,10 @@
       "import": "./dist/memory-conformance.js",
       "types": "./dist/memory-conformance.d.ts"
     },
+    "./node-notes-conformance": {
+      "import": "./dist/node-notes-conformance.js",
+      "types": "./dist/node-notes-conformance.d.ts"
+    },
     "./thread-owner-conformance": {
       "import": "./dist/thread-owner-conformance.js",
       "types": "./dist/thread-owner-conformance.d.ts"

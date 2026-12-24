@@ -373,6 +373,14 @@ export const MemoryScopeSchema = z.enum(["run", "org", "project", "graph", "agen
       : { message: ctx.defaultError },
 });
 
+/** Scopes a sandbox profile can grant: the ones above, and `node`, an agent node's own notes. */
+export const SandboxMemoryScopeSchema = z.enum([...MemoryScopeSchema.options, "node"], {
+  errorMap: (issue, ctx) =>
+    issue.code === "invalid_enum_value"
+      ? { message: `must be one of run | org | project | graph | agent | subject | node (got "${String(issue.received)}")` }
+      : { message: ctx.defaultError },
+});
+
 // ── agent memory (recall + remember) ──────────────────────────────────────
 
 /** Identifier usable as `{{ memory.<id> }}`. */
@@ -459,6 +467,46 @@ export const AgentMemoryToolsSchema = z
   })
   .strict();
 
+/** Names a note can depend on and the keys they are stored under: letters, digits, `.`, `_`, `-`. */
+const NODE_MEMORY_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+
+/** A file or glob inside the workspace: relative, forward slashes, no `..`, no template. */
+const NodeMemoryPathSchema = z
+  .string()
+  .min(1)
+  .max(512)
+  .superRefine((p, ctx) => {
+    const problem = /^(?:[/~]|[A-Za-z]:)/.test(p)
+      ? "must be relative to the workspace"
+      : p.includes("\\")
+        ? "must use forward slashes"
+        : p.split("/").includes("..")
+          ? 'may not contain ".."'
+          : p.includes("{{")
+            ? "may not be a template: the files a note depends on are fixed"
+            : undefined;
+    if (problem) ctx.addIssue({ code: z.ZodIssueCode.custom, message: `${JSON.stringify(p)} ${problem}` });
+  });
+
+/**
+ * Notes this node keeps between runs about how to do its job. A note names the
+ * tools it is about and is used only while their files are byte-identical.
+ */
+export const AgentNodeMemorySchema = z
+  .object({
+    /** What the notes are stored under. Stays the same when the node is renamed; a new key starts fresh. */
+    key: z.string().regex(NODE_MEMORY_NAME_RE, "must be 1 to 64 letters, digits, dots, dashes or underscores, starting with a letter or digit"),
+    /** Tool name → the files it is made of (paths or globs, relative to the folder the agent runs in). */
+    tools: z
+      .record(
+        z.string().regex(NODE_MEMORY_NAME_RE, "a tool name must be 1 to 64 letters, digits, dots, dashes or underscores"),
+        z.array(NodeMemoryPathSchema).min(1).max(20),
+      )
+      .refine((t) => Object.keys(t).length <= 20, "at most 20 tools")
+      .optional(),
+  })
+  .strict();
+
 export const AgentMemorySchema = z
   .object({
     /** Token budget for all recalled memory in this node (estimated bytes/4; default 1000, cap 4000). */
@@ -470,6 +518,8 @@ export const AgentMemorySchema = z
     agentWrites: AgentMemoryWritesSchema.optional(),
     /** Builtin memory tools: `search_memory`. */
     tools: AgentMemoryToolsSchema.optional(),
+    /** Notes this node keeps between runs, checked against the tools they are about. */
+    node: AgentNodeMemorySchema.optional(),
   })
   .strict();
 
@@ -1378,8 +1428,8 @@ export const SandboxProfileSchema = z
     network: z.array(SandboxHostSchema).optional().describe("Network hosts, e.g. api.github.com, *.npmjs.org, or *"),
     memory: z
       .object({
-        read: z.array(MemoryScopeSchema).optional().describe("Long-term memory scopes the node may read"),
-        write: z.array(MemoryScopeSchema).optional().describe("Long-term memory scopes the node may write"),
+        read: z.array(SandboxMemoryScopeSchema).optional().describe("Long-term memory scopes the node may read; `node` is its own notes (with.memory.node)"),
+        write: z.array(SandboxMemoryScopeSchema).optional().describe("Long-term memory scopes the node may write; `node` is its own notes (with.memory.node)"),
       })
       .strict()
       .optional()
