@@ -360,6 +360,8 @@ docker run --rm -p 8080:8080 -e FLOWGRAPH_AUTH_TOKEN=dev flowgraph-server
 curl -s http://127.0.0.1:8080/ping
 ```
 
+The **Server image** workflow (`.github/workflows/server-image.yml`, started by hand) builds the image for arm64 and amd64, runs the smoke test against each, and pushes `ghcr.io/veloxdevworks/flowgraph-server:<commit>`. Tick `latest` to also move the tag Desktop deploys by default.
+
 ### Request and failure diagnostics
 
 Malformed JSON request bodies return 400 `INVALID_JSON`. `GET /runs/:threadId` includes `error.message` for failed
