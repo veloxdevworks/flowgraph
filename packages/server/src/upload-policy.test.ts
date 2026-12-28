@@ -668,7 +668,7 @@ runtime:
       // A trusted resume leaves a placeholder in a node body literal; only declared config values expand.
       await second.resumeRun({ threadId: "t3", resume: { approved: true } }, tina);
       expect(await settle(second, "t3", ["interrupted", "completed", "error"])).toBe("interrupted");
-      const events = JSON.stringify(second.registry.get("t3")?.events);
+      const events = JSON.stringify(second.registry.eventsOf("t3"));
       expect(events).toContain("key=${FG_UPLOAD_TEST_SECRET}");
       expect(events).not.toContain("s3cr3t");
       expect(await fs.readFile(path.join(dir, "t3.graph.yaml"), "utf-8")).not.toContain("config-value");
@@ -711,7 +711,7 @@ edges:
     const blocked = await svc();
     await blocked.startRun({ threadId: "s1", yaml: yaml("u-ssrf"), input: { url: `http://127.0.0.1:${port}/admin` } }, ursula);
     expect(await settle(blocked, "s1", ["completed", "error"])).toBe("error");
-    expect(JSON.stringify(blocked.registry.get("s1")?.events)).toContain("a loopback address; only public addresses may be reached");
+    expect(JSON.stringify(blocked.registry.eventsOf("s1"))).toContain("a loopback address; only public addresses may be reached");
     expect(hits).toBe(0);
 
     const allowed = await svc({ untrustedHttpAllowHosts: [`127.0.0.1:${port}`] });

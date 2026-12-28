@@ -21,6 +21,7 @@ import {
 import { GraphSpecSchema, diagnosticsFromZodIssues, type GraphSpec, type Diagnostic } from "@flowgraph/spec";
 import { GraphStoreError, isSystemError, ServerRequestError } from "./errors.js";
 import { errorFields, log } from "./metrics.js";
+import { renumberJournal } from "./session-registry.js";
 import type { GraphMeta, PersistedGraph, RunStatus, ServerEvent, ThreadOwner } from "./types.js";
 
 export interface ParseGraphYamlResult {
@@ -406,13 +407,15 @@ export function eventJournalPath(dir: string, threadId: string): string {
   return path.join(dir, `${safeThreadId(threadId)}.events.jsonl`);
 }
 
-/** Append one engine event to the on-disk journal. Best-effort. */
-export function appendEventJournal(dir: string, threadId: string, event: ServerEvent): void {
+/** Append one engine event to the on-disk journal. Best-effort: `false` when it could not be written. */
+export function appendEventJournal(dir: string, threadId: string, event: ServerEvent): boolean {
   try {
     mkdirSync(dir, { recursive: true });
     appendFileSync(eventJournalPath(dir, threadId), `${JSON.stringify(event)}\n`, "utf8");
+    return true;
   } catch (err) {
     log("warn", "event.journal.append.failed", { threadId, ...errorFields(err) });
+    return false;
   }
 }
 
@@ -432,7 +435,7 @@ export function loadEventJournal(dir: string, threadId: string): ServerEvent[] {
         // skip corrupt line
       }
     }
-    return events;
+    return renumberJournal(events);
   } catch (err) {
     log("warn", "event.journal.read.failed", { threadId, ...errorFields(err) });
     return [];
