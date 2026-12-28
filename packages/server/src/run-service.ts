@@ -184,7 +184,7 @@ export class RunService {
     });
     this.registry = new SessionRegistry(config.eventBufferSize, {
       onPersist: (threadId, event) => {
-        appendEventJournal(config.graphStoreDir, threadId, event);
+        return appendEventJournal(config.graphStoreDir, threadId, event);
       },
       loadJournal: (threadId) => loadEventJournal(config.graphStoreDir, threadId),
     });
@@ -952,7 +952,7 @@ export class RunService {
             graph: graphName,
             scope: {},
             data: redacted ? { message, errorId } : { message },
-            seq: -1,
+            seq: -1, // numbered by the registry
           });
         }
       })());
@@ -1239,7 +1239,7 @@ export class RunService {
             graph: graphName,
             scope: {},
             data: redacted ? { message, errorId } : { message },
-            seq: -1,
+            seq: -1, // numbered by the registry
           });
         }
       })());
@@ -1508,7 +1508,7 @@ export class RunService {
   async getJournal(threadId: string, caller?: Principal): Promise<ServerEvent[]> {
     await this.checkThreadAccess(threadId, this.principalFor(caller));
     const live = this.registry.get(threadId);
-    if (live && live.events.length > 0) return live.events;
+    if (live && !live.onDisk && live.events.length > 0) return live.events;
     return loadEventJournal(this.config.graphStoreDir, threadId);
   }
 

@@ -62,8 +62,6 @@ edges:
   - { from: gate, to: END }
 runtime:
   checkpoint: { enabled: true, backend: memory }
-  hitl:
-    onInterrupt: fail
 `;
 
 function assert(cond, msg) {

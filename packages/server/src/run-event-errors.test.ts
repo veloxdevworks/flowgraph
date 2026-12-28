@@ -115,7 +115,7 @@ async function run(yaml: string): Promise<Seen> {
   });
   await service.startRun({ threadId, yaml, input: {} });
   await ended;
-  return { threadId, service, live: service.registry.get(threadId)?.events ?? [], global, journal: loadEventJournal(dir, threadId) };
+  return { threadId, service, live: service.registry.eventsOf(threadId), global, journal: loadEventJournal(dir, threadId) };
 }
 
 const dataOf = (ev: ServerEvent | undefined) => (ev?.data ?? {}) as Record<string, unknown>;

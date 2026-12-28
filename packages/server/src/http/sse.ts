@@ -141,7 +141,7 @@ export function streamEventsUntilTerminal(
     res.on("close", finish);
 
     if (opts.runId) {
-      for (const ev of registry.get(threadId)?.events ?? []) {
+      for (const ev of registry.eventsOf(threadId)) {
         if (ev.runId === opts.runId) write(ev);
         if (done) return;
       }

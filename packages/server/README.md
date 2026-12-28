@@ -265,7 +265,7 @@ A server can act as a worker for graphs whose nodes declare `runsOn`. A coordina
 **Dispatch.** A coordinator runs a placed piece with the existing run routes; there are no dispatch-specific routes. `createHttpTransport()` in `@flowgraph/core` uses them like this:
 
 - `dispatch`: `POST /runs` with `{ threadId, yaml, input?, label? }` (the spec is sent as JSON, which is valid YAML). A thread id that is running or has a stored run answers 409 `THREAD_EXISTS` with `{ threadId, status, active }`; the coordinator then attaches instead of re-sending.
-- `attach`: `GET /runs/:id/events?afterSeq=N`, a Server-Sent Events stream. `afterSeq=-1` replays everything from the start (including seq 0, the first event a fresh process emits); `afterSeq=N` replays events with a greater seq and then streams live. The stream stays open after the run ends; the client stops at the terminal event (`run.end`, `run.error`, `run.aborted`, `run.paused`, or an `interrupt.raised` whose data has `interrupts`). It reconnects with the last seq it saw and drops duplicates. Final state comes from `run.end`'s `data.state`, or `GET /runs/:id/state` (`state.values`, reserved channels stripped) for runs that stopped some other way.
+- `attach`: `GET /runs/:id/events?afterSeq=N`, a Server-Sent Events stream. `afterSeq=-1` replays everything from the start (including seq 0, the first event of a thread); a thread's seq keeps counting up when the server restarts; `afterSeq=N` replays events with a greater seq and then streams live. The stream stays open after the run ends; the client stops at the terminal event (`run.end`, `run.error`, `run.aborted`, `run.paused`, or an `interrupt.raised` whose data has `interrupts`). It reconnects with the last seq it saw and drops duplicates. Final state comes from `run.end`'s `data.state`, or `GET /runs/:id/state` (`state.values`, reserved channels stripped) for runs that stopped some other way.
 - `cancel`: `POST /runs/:id/cancel`. `resume`: `POST /runs/:id/resume` with `{ resume }`.
 
 Child thread ids look like `{parentThreadId}/{nodeId}/{attempt}`. The slashes are percent-encoded in paths (`/runs/parent%2Fnode%2F1/events`), which the route matcher decodes. The graph store maps characters outside `[A-Za-z0-9._-]` to `_` in file names, so `a/b` and `a_b` collide; the second start answers 409 `THREAD_ID_CONFLICT`. A reverse proxy in front of a worker must pass `%2F` through unchanged.
@@ -359,6 +359,8 @@ docker build --platform linux/arm64 -t flowgraph-server -f packages/server/Docke
 docker run --rm -p 8080:8080 -e FLOWGRAPH_AUTH_TOKEN=dev flowgraph-server
 curl -s http://127.0.0.1:8080/ping
 ```
+
+The **Server image** workflow (`.github/workflows/server-image.yml`, started by hand) builds the image for arm64 and amd64, runs the smoke test against each, and pushes `ghcr.io/veloxdevworks/flowgraph-server:<commit>`. Tick `latest` to also move the tag Desktop deploys by default.
 
 ### Request and failure diagnostics
 
